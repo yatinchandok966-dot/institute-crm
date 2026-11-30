@@ -833,6 +833,9 @@ export default function App() {
       };
     });
 
+    // Automatically open the official Fee Receipt modal right after payment is recorded
+    setSelectedReceipt(newReceipt);
+
     fetch('/api/fees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
