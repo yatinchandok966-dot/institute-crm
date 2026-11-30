@@ -196,7 +196,7 @@ authRouter.post('/login', loginLimiterIp, validateBody(loginSchema), async (req,
       return res.json({ mfaRequired: true, purpose: 'verify' });
     }
 
-    if (user.role === 'director') {
+    if (user.role === 'director' && process.env.REQUIRE_DIRECTOR_MFA === 'true') {
       const secret = generateTotpSecret();
       const pendingEnc = encryptSecret(secret);
       const rawChallenge = generateRandomToken(32);
