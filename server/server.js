@@ -1,10 +1,15 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { pool, isConnected } from './db.js';
+import { pool, isConnected, withDbContext } from './db.js';
+import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
+import { authRouter, adminRouter } from './routes/auth.js';
 
 dotenv.config();
 
@@ -15,14 +20,117 @@ const DATA_FILE = path.join(__dirname, 'data_store.json');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(helmet({ contentSecurityPolicy: false }));
+
+const allowedOrigins = (
+  process.env.CORS_ALLOWED_ORIGINS ||
+  'https://institute-crm-eight.vercel.app,http://localhost:3000,http://localhost:5173'
+)
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
+app.use(cookieParser());
+app.use(express.json({ limit: '100kb' }));
+
+// Helper to run queries with RLS context when authenticated
+const dbQuery = (req, sql, params = []) =>
+  req?.user ? withDbContext(req.user, (client) => client.query(sql, params)) : pool.query(sql, params);
+
+// Auth & Director admin routes
+app.use('/api/auth', authRouter);
+app.use('/api/admin', adminRouter);
+
+// Public course catalog (approved public fields only)
+const publicReadLimiter = createRateLimiter({
+  keyPrefix: 'public_courses_ip',
+  windowMs: 5 * 60 * 1000,
+  maxHits: 120,
+  failClosed: false,
+});
+
+app.get('/api/public/courses', publicReadLimiter, async (req, res) => {
+  try {
+    const result = await dbQuery(req, 
+      `SELECT id, name, duration_weeks AS "durationWeeks"
+       FROM courses
+       WHERE COALESCE(is_active, TRUE) = TRUE
+         AND deleted_at IS NULL
+       ORDER BY id ASC`
+    );
+    return res.json(result.rows);
+  } catch (err) {
+    console.error('Public courses error:', err.message);
+    return res.status(500).json({ error: 'Failed to load courses' });
+  }
+});
+
+// Rate limiter for public inquiry submission
+const publicLeadLimiter = createRateLimiter({
+  keyPrefix: 'public_lead_ip',
+  windowMs: 15 * 60 * 1000,
+  maxHits: 15,
+  failClosed: true,
+});
+
+// Rate limiter for general authenticated API traffic
+const apiLimiter = createRateLimiter({
+  keyPrefix: 'api_general',
+  windowMs: 5 * 60 * 1000,
+  maxHits: 600,
+  failClosed: false,
+});
+
+// Global API security gate: protects every private endpoint with Auth + CSRF + RBAC
+app.use('/api', (req, res, next) => {
+  const reqPath = req.path;
+  const method = req.method.toUpperCase();
+
+  if (reqPath === '/health' && method === 'GET') return next();
+  if (reqPath === '/public/courses' && method === 'GET') return next();
+  if (reqPath === '/leads' && method === 'POST') return publicLeadLimiter(req, res, next);
+  if (reqPath.startsWith('/auth/') || reqPath === '/auth') return next();
+  if (reqPath.startsWith('/admin/') || reqPath === '/admin') return next();
+
+  return requireAuth(req, res, () =>
+    apiLimiter(req, res, () =>
+      requireCsrf(req, res, () => {
+        // Role-based access control matrix
+        if (method === 'DELETE') {
+          return requireRole('director')(req, res, next);
+        }
+        if (reqPath.startsWith('/fees') || reqPath.startsWith('/leads') || reqPath.startsWith('/admissions')) {
+          return requireRole('director', 'counselor')(req, res, next);
+        }
+        if (reqPath.startsWith('/trainers') && method !== 'GET') {
+          return requireRole('director')(req, res, next);
+        }
+        if (method !== 'GET') {
+          return requireRole('director', 'counselor')(req, res, next);
+        }
+        return requireRole('director', 'counselor', 'trainer')(req, res, next);
+      })
+    )
+  );
+});
 
 // Health and DB status
 app.get('/api/health', async (req, res) => {
   let dbConnected = isConnected;
   try {
-    await pool.query('SELECT 1');
+    await dbQuery(req, 'SELECT 1');
     dbConnected = true;
   } catch (err) {
     dbConnected = false;
@@ -42,9 +150,9 @@ app.get('/api/health', async (req, res) => {
 // ==========================================
 // Admissions & Students Synchronization
 // ==========================================
-const cleanupDuplicateLeads = async () => {
+const cleanupDuplicateLeads = async (req = null) => {
   try {
-    await pool.query(`
+    await dbQuery(req, `
       DELETE FROM leads
       WHERE id NOT IN (
         SELECT MAX(id)
@@ -56,7 +164,7 @@ const cleanupDuplicateLeads = async () => {
     `);
 
     // Strictly remove any leads that have already been converted into confirmed admissions
-    await pool.query(`
+    await dbQuery(req, `
       DELETE FROM leads
       WHERE (
         phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
@@ -73,12 +181,12 @@ const cleanupDuplicateLeads = async () => {
   }
 };
 
-const syncAdmissionsAndStudents = async () => {
+const syncAdmissionsAndStudents = async (req = null) => {
   try {
-    const adms = await pool.query('SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
+    const adms = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
     for (const adm of adms.rows) {
       const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
-      const stuCheck = await pool.query(
+      const stuCheck = await dbQuery(req, 
         `SELECT id FROM students
          WHERE admission_no = $1
             OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
@@ -87,14 +195,14 @@ const syncAdmissionsAndStudents = async () => {
       );
 
       if (stuCheck.rows.length === 0) {
-        const stuCount = await pool.query('SELECT COUNT(*) FROM students');
+        const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students');
         const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
         const studentCode = `STU-2026-${seq}`;
         const nameParts = (adm.student_name || 'Student').trim().split(' ');
         const firstName = nameParts[0];
         const lastName = nameParts.slice(1).join(' ') || '';
 
-        const insRes = await pool.query(
+        const insRes = await dbQuery(req, 
           `INSERT INTO students (
              student_id_code, first_name, last_name, email, phone,
              guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status
@@ -123,11 +231,11 @@ const syncAdmissionsAndStudents = async () => {
           let courseId = null;
           let batchId = null;
           if (adm.course) {
-            const cRes = await pool.query('SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
+            const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
             courseId = cRes.rows[0]?.id || null;
           }
           if (adm.batch) {
-            const bRes = await pool.query('SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
+            const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
             batchId = bRes.rows[0]?.id || null;
           }
           const totalFee = Number(adm.total_course_fee) || 0;
@@ -135,7 +243,7 @@ const syncAdmissionsAndStudents = async () => {
           const paidFee = Number(adm.admission_fee_paid) || 0;
           const dueFee = Math.max(0, totalFee - discount - paidFee);
 
-          await pool.query(
+          await dbQuery(req, 
             `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [
@@ -156,7 +264,7 @@ const syncAdmissionsAndStudents = async () => {
         const nameParts = (adm.student_name || '').trim().split(/\s+/).filter(Boolean);
         const fName = nameParts[0] || '';
         const lName = nameParts.slice(1).join(' ') || '';
-        await pool.query(
+        await dbQuery(req, 
           `UPDATE students
            SET admission_no = COALESCE(admission_no, $1),
                first_name = CASE WHEN $3 <> '' THEN $3 ELSE first_name END,
@@ -171,11 +279,11 @@ const syncAdmissionsAndStudents = async () => {
         let courseId = null;
         let batchId = null;
         if (adm.course) {
-          const cRes = await pool.query('SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
+          const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
           courseId = cRes.rows[0]?.id || null;
         }
         if (adm.batch) {
-          const bRes = await pool.query('SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
+          const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
           batchId = bRes.rows[0]?.id || null;
         }
         const totalFee = Number(adm.total_course_fee) || 0;
@@ -183,9 +291,9 @@ const syncAdmissionsAndStudents = async () => {
         const paidFee = Number(adm.admission_fee_paid) || 0;
         const dueFee = Math.max(0, totalFee - discount - paidFee);
 
-        const enrollCheck = await pool.query('SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentId]);
+        const enrollCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentId]);
         if (enrollCheck.rows.length > 0) {
-          await pool.query(
+          await dbQuery(req, 
             `UPDATE enrollments SET
                course_id = COALESCE($1, course_id),
                batch_id = COALESCE($2, batch_id),
@@ -197,7 +305,7 @@ const syncAdmissionsAndStudents = async () => {
             [courseId, batchId, totalFee, discount, paidFee, dueFee, studentId]
           );
         } else {
-          await pool.query(
+          await dbQuery(req, 
             `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [studentId, courseId, batchId, totalFee, discount, paidFee, dueFee, adm.admission_date || new Date().toISOString().split('T')[0], dueFee === 0 ? 'Enrolled' : 'Fee Pending']
@@ -207,7 +315,7 @@ const syncAdmissionsAndStudents = async () => {
     }
 
     // Backfill: fix enrollments that have NULL course_id/batch_id
-    await pool.query(`
+    await dbQuery(req, `
       UPDATE enrollments e
       SET course_id = sub.cid
       FROM (
@@ -221,7 +329,7 @@ const syncAdmissionsAndStudents = async () => {
       WHERE e.id = sub.eid
     `).catch(e => console.warn('Backfill course_id warning:', e.message));
 
-    await pool.query(`
+    await dbQuery(req, `
       UPDATE enrollments e
       SET batch_id = sub.bid
       FROM (
@@ -236,7 +344,7 @@ const syncAdmissionsAndStudents = async () => {
     `).catch(e => console.warn('Backfill batch_id warning:', e.message));
 
     // Backfill students.course where NULL/empty from courses or admissions
-    await pool.query(`
+    await dbQuery(req, `
       UPDATE students s
       SET course = sub.resolved_course
       FROM (
@@ -253,7 +361,7 @@ const syncAdmissionsAndStudents = async () => {
     `).catch(e => console.warn('Backfill students.course warning:', e.message));
 
     // Synchronize students.date with admissions.admission_date (and fallback for students without an admission)
-    await pool.query(`
+    await dbQuery(req, `
       UPDATE students s
       SET date = sub.resolved_date
       FROM (
@@ -310,13 +418,13 @@ function isMatchCourse(targetCourse, course) {
 // Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
-    await cleanupDuplicateLeads();
+    await cleanupDuplicateLeads(req);
     const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = await Promise.all([
-      pool.query('SELECT * FROM courses ORDER BY id ASC'),
-      pool.query('SELECT * FROM batches ORDER BY id ASC'),
-      pool.query('SELECT * FROM leads ORDER BY id DESC'),
-      pool.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
-      pool.query(`
+      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
+      dbQuery(req, `
         SELECT
           s.id,
           s.student_id_code AS "studentId",
@@ -366,7 +474,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
         ) ac ON true
         ORDER BY s.id DESC
       `),
-      pool.query(`
+      dbQuery(req, `
         SELECT 
           f.id, 
           f.receipt_no, 
@@ -383,7 +491,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
         LEFT JOIN courses c ON e.course_id = c.id
         ORDER BY f.id DESC
       `),
-      pool.query('SELECT * FROM trainers ORDER BY id ASC')
+      dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC')
     ]);
 
     const courses = coursesRes.rows.map(r => {
@@ -564,8 +672,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
 // ==========================================
 app.get('/api/leads', async (req, res) => {
   try {
-    await cleanupDuplicateLeads();
-    const result = await pool.query('SELECT * FROM leads ORDER BY id DESC');
+    await cleanupDuplicateLeads(req);
+    const result = await dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC');
     const seenPhones = new Set();
     const leads = [];
     for (const r of result.rows) {
@@ -613,7 +721,7 @@ app.post('/api/leads', async (req, res) => {
 
     // Prevent duplicate lead insertion: if lead with same 10-digit phone exists, return it
     if (cleanPhone) {
-      const existing = await pool.query(
+      const existing = await dbQuery(req, 
         `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
         [cleanPhone]
       ).catch(() => null);
@@ -621,7 +729,7 @@ app.post('/api/leads', async (req, res) => {
       if (existing && existing.rows && existing.rows.length > 0) {
         let r = existing.rows[0];
         if (source === 'QR Code (Campus Reception)') {
-          const updated = await pool.query(
+          const updated = await dbQuery(req, 
             `UPDATE leads
              SET full_name = COALESCE(NULLIF($1, ''), full_name),
                  email = COALESCE(NULLIF($2, ''), email),
@@ -637,7 +745,7 @@ app.post('/api/leads', async (req, res) => {
             r = updated.rows[0];
           }
         } else if (!r.interested_course && course) {
-          await pool.query(
+          await dbQuery(req, 
             'UPDATE leads SET interested_course = $1, lead_source = COALESCE(lead_source, $2) WHERE id = $3',
             [course, source || 'QR Code (Campus Reception)', r.id]
           ).catch(() => null);
@@ -664,7 +772,7 @@ app.post('/api/leads', async (req, res) => {
       }
     }
 
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
@@ -691,7 +799,7 @@ app.post('/api/leads', async (req, res) => {
     };
     res.status(201).json({ success: true, lead: newLead });
   } catch (err) {
-    console.warn('⚠️ PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
+    console.warn('âš ï¸ PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
     const fallbackLead = {
       id: Date.now(),
       name: req.body.name,
@@ -718,7 +826,7 @@ app.put('/api/leads/:id', async (req, res) => {
     const leadId = parseInt(req.params.id, 10);
     const { name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate, notes } = req.body;
 
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `UPDATE leads SET
         full_name = COALESCE($1, full_name),
         phone = COALESCE($2, phone),
@@ -750,7 +858,7 @@ app.put('/api/leads/:id', async (req, res) => {
 app.delete('/api/leads/:id', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
-    await pool.query('DELETE FROM leads WHERE id = $1', [leadId]);
+    await dbQuery(req, 'DELETE FROM leads WHERE id = $1', [leadId]);
     res.json({ success: true, message: 'Lead deleted successfully' });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -761,7 +869,7 @@ app.delete('/api/leads/by-phone/:phone', async (req, res) => {
   try {
     const cleanPhone = String(req.params.phone || '').replace(/\D/g, '').slice(-10);
     if (cleanPhone) {
-      await pool.query(
+      await dbQuery(req, 
         `DELETE FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1`,
         [cleanPhone]
       );
@@ -805,7 +913,7 @@ app.post('/api/leads/bulk', async (req, res) => {
       try {
         const cleanPhone = String(lead.phone).replace(/\D/g, '').slice(-10);
         if (cleanPhone.length >= 10) {
-          const existing = await pool.query(
+          const existing = await dbQuery(req, 
             `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
             [cleanPhone]
           );
@@ -835,7 +943,7 @@ app.post('/api/leads/bulk', async (req, res) => {
         }
 
         const safeFollowUp = parseSafeFollowUpDate(lead.nextFollowUpDate);
-        const result = await pool.query(
+        const result = await dbQuery(req, 
           `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            RETURNING *`,
@@ -857,7 +965,7 @@ app.post('/api/leads/bulk', async (req, res) => {
         );
         const r = result.rows[0];
         if (lead.notes && String(lead.notes).trim()) {
-          await pool.query(
+          await dbQuery(req, 
             'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
             [r.id, String(lead.notes).trim(), String(lead.counselor || 'Imported').trim().slice(0, 100)]
           ).catch(() => null);
@@ -896,7 +1004,7 @@ app.post('/api/leads/:id/notes', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
     const { text, author } = req.body;
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
       [leadId, text, author || 'Counselor']
     );
@@ -910,7 +1018,7 @@ app.post('/api/leads/:id/calls', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
     const { outcome, duration, notes, counselor } = req.body;
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
     );
@@ -926,8 +1034,8 @@ app.post('/api/leads/:id/calls', async (req, res) => {
 app.get('/api/courses', async (req, res) => {
   try {
     const [coursesRes, studentsRes, admissionsRes] = await Promise.all([
-      pool.query('SELECT * FROM courses ORDER BY id ASC'),
-      pool.query(`
+      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
+      dbQuery(req, `
         SELECT s.id, s.student_id_code, s.admission_no, s.phone,
                COALESCE(NULLIF(s.course, ''), c.name, a.course) as course
         FROM students s
@@ -935,7 +1043,7 @@ app.get('/api/courses', async (req, res) => {
         LEFT JOIN courses c ON e.course_id = c.id
         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
       `),
-      pool.query('SELECT id, admission_no, phone, student_name, course, status FROM admissions')
+      dbQuery(req, 'SELECT id, admission_no, phone, student_name, course, status FROM admissions')
     ]);
 
     const courses = coursesRes.rows.map(r => {
@@ -969,7 +1077,7 @@ app.post('/api/courses', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
     const courseCode = code || `CRS-${Date.now().toString().slice(-4)}`;
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `INSERT INTO courses (name, code, category, duration_weeks, fee_amount, description)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (code) DO UPDATE SET name = $1, category = $3, duration_weeks = $4, fee_amount = $5, description = $6
@@ -998,7 +1106,7 @@ app.put('/api/courses/:id', async (req, res) => {
   try {
     const courseId = parseInt(req.params.id, 10);
     const { name, category, durationWeeks, fee, description } = req.body;
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `UPDATE courses SET
         name = COALESCE($1, name),
         category = COALESCE($2, category),
@@ -1025,7 +1133,7 @@ app.delete('/api/courses/:id', async (req, res) => {
 
     try {
       // Find all IDs in PostgreSQL matching rawId, courseId, qCode, or qName
-      const findRes = await pool.query(
+      const findRes = await dbQuery(req, 
         `SELECT id FROM courses 
          WHERE (id = $1)
             OR (code = $2 OR code = $3)
@@ -1045,15 +1153,15 @@ app.delete('/api/courses/:id', async (req, res) => {
       }
 
       for (const cid of idsToDelete) {
-        await pool.query('UPDATE enrollments SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
-        await pool.query('UPDATE batches SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
-        await pool.query('UPDATE leads SET interested_course_id = NULL WHERE interested_course_id = $1', [cid]).catch(() => null);
-        await pool.query('DELETE FROM courses WHERE id = $1', [cid]).catch(() => null);
+        await dbQuery(req, 'UPDATE enrollments SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
+        await dbQuery(req, 'UPDATE batches SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
+        await dbQuery(req, 'UPDATE leads SET interested_course_id = NULL WHERE interested_course_id = $1', [cid]).catch(() => null);
+        await dbQuery(req, 'DELETE FROM courses WHERE id = $1', [cid]).catch(() => null);
       }
 
       // Also direct cleanup if not matched by ID
       if (rawId || qCode || qName) {
-        await pool.query(
+        await dbQuery(req, 
           'DELETE FROM courses WHERE code = $1 OR code = $2 OR name ILIKE $3',
           [rawId, qCode || rawId, qName || rawId]
         ).catch(() => null);
@@ -1091,7 +1199,7 @@ app.delete('/api/courses/:id', async (req, res) => {
 // ==========================================
 app.get('/api/batches', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM batches ORDER BY id ASC');
+    const result = await dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC');
     const batches = result.rows.map(r => ({
       id: r.id,
       name: r.batch_name,
@@ -1114,7 +1222,7 @@ app.post('/api/batches', async (req, res) => {
     const { name, instructor, timing, startDate, capacity, mode } = req.body;
     if (!name) return res.status(400).json({ success: false, message: 'Batch name is required' });
 
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `INSERT INTO batches (batch_name, instructor_name, start_date, schedule_time, mode, max_capacity, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
@@ -1144,7 +1252,7 @@ app.put('/api/batches/:id', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
     const { name, instructor, timing, mode, capacity, status } = req.body;
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `UPDATE batches SET
         batch_name = COALESCE($1, batch_name),
         instructor_name = COALESCE($2, instructor_name),
@@ -1166,7 +1274,7 @@ app.put('/api/batches/:id', async (req, res) => {
 app.delete('/api/batches/:id', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
-    await pool.query('DELETE FROM batches WHERE id = $1', [batchId]);
+    await dbQuery(req, 'DELETE FROM batches WHERE id = $1', [batchId]);
     res.json({ success: true, message: 'Batch deleted successfully' });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1178,7 +1286,7 @@ app.delete('/api/batches/:id', async (req, res) => {
 // ==========================================
 app.get('/api/admissions', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
     const formatted = result.rows.map(r => ({
       id: r.id,
       admissionNo: r.admission_no,
@@ -1240,7 +1348,7 @@ app.post('/api/admissions', async (req, res) => {
 
     // Prevent duplicate admission/student creation for the same student + phone + course (or admissionNo)
     const cleanLast10 = String(phone).replace(/\D/g, '').slice(-10);
-    const existingAdmRes = await pool.query(
+    const existingAdmRes = await dbQuery(req, 
       `SELECT * FROM admissions
        WHERE ($1::text IS NOT NULL AND admission_no = $1)
           OR (
@@ -1285,7 +1393,7 @@ app.post('/api/admissions', async (req, res) => {
       });
     }
 
-    const countRes = await pool.query('SELECT COALESCE(MAX(id), 0) AS max_id FROM admissions');
+    const countRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM admissions');
     const nextSeq = String(Number(countRes.rows[0].max_id) + 1).padStart(4, '0');
     const admissionNo = req.body.admissionNo || `ADM-2026-${nextSeq}`;
     const applicationNo = req.body.applicationNo || `APP-2026-${nextSeq}`;
@@ -1297,7 +1405,7 @@ app.post('/api/admissions', async (req, res) => {
     const numDue = Math.max(0, numNetFee - numPaid);
 
     // 1. Insert into admissions table
-    const admResult = await pool.query(
+    const admResult = await dbQuery(req, 
       `INSERT INTO admissions (admission_no, application_no, student_name, phone, email, guardian_name, guardian_phone, address, course, batch, duration, admission_date, total_course_fee, discount, discount_reason, net_fee, admission_fee_paid, fee_due, payment_plan, status, counselor, notes)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
        RETURNING *`,
@@ -1305,14 +1413,14 @@ app.post('/api/admissions', async (req, res) => {
     );
 
     // 2. Insert into students table
-    const stuCountRes = await pool.query('SELECT COALESCE(MAX(id), 0) AS max_id FROM students');
+    const stuCountRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM students');
     const stuSeq = String(Number(stuCountRes.rows[0].max_id) + 1).padStart(4, '0');
     const studentIdCode = req.body.studentId || `STU-2026-${stuSeq}`;
     const nameParts = studentName.trim().split(' ');
     const firstName = nameParts[0];
     const lastName = nameParts.slice(1).join(' ') || '';
 
-    const stuResult = await pool.query(
+    const stuResult = await dbQuery(req, 
       `INSERT INTO students (student_id_code, first_name, last_name, email, phone, guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (student_id_code) DO NOTHING
@@ -1327,15 +1435,15 @@ app.post('/api/admissions', async (req, res) => {
       let courseId = null;
       let batchId = null;
       if (course) {
-        const cRes = await pool.query('SELECT id FROM courses WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1', [course]);
+        const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1', [course]);
         courseId = cRes.rows[0]?.id || null;
       }
       if (batch) {
-        const bRes = await pool.query('SELECT id FROM batches WHERE LOWER(TRIM(batch_name)) = LOWER(TRIM($1)) LIMIT 1', [batch]);
+        const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE LOWER(TRIM(batch_name)) = LOWER(TRIM($1)) LIMIT 1', [batch]);
         batchId = bRes.rows[0]?.id || null;
       }
       // 4. Insert enrollment with course_id and batch_id
-      const enrollResult = await pool.query(
+      const enrollResult = await dbQuery(req, 
         `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
         [studentDbId, courseId, batchId, numTotalFee, numDiscount, numPaid, numDue, admissionDate, numDue === 0 ? 'Enrolled' : 'Fee Pending']
@@ -1345,10 +1453,10 @@ app.post('/api/admissions', async (req, res) => {
 
     // 4. If fee paid, insert receipt
     if (numPaid > 0) {
-      const feeCountRes = await pool.query('SELECT COUNT(*) FROM fee_payments');
+      const feeCountRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
       const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
       const receiptNo = `RCP-2026-${rcpSeq}`;
-      await pool.query(
+      await dbQuery(req, 
         `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (receipt_no) DO NOTHING`,
@@ -1358,7 +1466,7 @@ app.post('/api/admissions', async (req, res) => {
 
     // 5. Remove converted lead from leads table so it never appears in the leads pipeline again
     if (cleanLast10 || studentName) {
-      await pool.query(
+      await dbQuery(req, 
         `DELETE FROM leads
          WHERE ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
             OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))`,
@@ -1459,12 +1567,12 @@ app.delete('/api/admissions/:id', async (req, res) => {
     try {
       let delAdmRes;
       if (isNum) {
-        delAdmRes = await pool.query(
+        delAdmRes = await dbQuery(req, 
           'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone',
           [Number(id), String(id)]
         );
       } else {
-        delAdmRes = await pool.query(
+        delAdmRes = await dbQuery(req, 
           'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone',
           [String(id)]
         );
@@ -1474,15 +1582,15 @@ app.delete('/api/admissions/:id', async (req, res) => {
       // Keep Students Directory in sync: remove linked student & enrollment rows for deleted admissions
       for (const adm of deletedAdmissions) {
         const cleanAdmPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
-        const stuRes = await pool.query(
+        const stuRes = await dbQuery(req, 
           `SELECT id FROM students
            WHERE ($1::text IS NOT NULL AND admission_no = $1)
               OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
           [adm.admission_no || null, cleanAdmPhone]
         );
         for (const stu of stuRes.rows) {
-          await pool.query('DELETE FROM enrollments WHERE student_id = $1', [stu.id]);
-          await pool.query('DELETE FROM students WHERE id = $1', [stu.id]);
+          await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [stu.id]);
+          await dbQuery(req, 'DELETE FROM students WHERE id = $1', [stu.id]);
         }
       }
     } catch (dbErr) {
@@ -1518,7 +1626,7 @@ app.delete('/api/admissions/:id', async (req, res) => {
 // ==========================================
 app.get('/api/students', async (req, res) => {
   try {
-    const result = await pool.query(`
+    const result = await dbQuery(req, `
       SELECT
         s.id,
         s.student_id_code AS "studentId",
@@ -1685,12 +1793,12 @@ app.put('/api/students/:id', async (req, res) => {
 
     try {
       if (isValidInt) {
-        checkStu = await pool.query(
+        checkStu = await dbQuery(req, 
           'SELECT * FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2',
           [numId, String(paramId)]
         );
       } else {
-        checkStu = await pool.query(
+        checkStu = await dbQuery(req, 
           `SELECT * FROM students
            WHERE student_id_code = $1
               OR admission_no = $1
@@ -1701,7 +1809,7 @@ app.put('/api/students/:id', async (req, res) => {
       }
 
       if (checkStu.rows.length === 0 && effectiveAdmissionNo) {
-        checkStu = await pool.query(
+        checkStu = await dbQuery(req, 
           `SELECT * FROM students
            WHERE admission_no = $1
               OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
@@ -1721,11 +1829,11 @@ app.put('/api/students/:id', async (req, res) => {
 
     if (checkStu.rows.length === 0) {
       // Auto-insert student into PostgreSQL so changes definitely persist in database!
-      const stuCount = await pool.query('SELECT COUNT(*) FROM students').catch(() => ({ rows: [{ count: 0 }] }));
+      const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students').catch(() => ({ rows: [{ count: 0 }] }));
       const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
       studentCode = req.body.studentId || (String(paramId).startsWith('STU-') ? paramId : `STU-2026-${seq}`);
 
-      const insRes = await pool.query(
+      const insRes = await dbQuery(req, 
         `INSERT INTO students (
            student_id_code, first_name, last_name, email, phone,
            guardian_name, guardian_phone, address, date_of_birth, gender,
@@ -1759,7 +1867,7 @@ app.put('/api/students/:id', async (req, res) => {
       studentCode = checkStu.rows[0].student_id_code;
 
       // Update students record
-      await pool.query(
+      await dbQuery(req, 
         `UPDATE students
          SET
            first_name = $1,
@@ -1806,17 +1914,17 @@ app.put('/api/students/:id', async (req, res) => {
       let courseId = null;
       let batchId = null;
       if (course) {
-        const cRes = await pool.query('SELECT id FROM courses WHERE name = $1 LIMIT 1', [course]);
+        const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [course]);
         courseId = cRes.rows[0]?.id || null;
       }
       if (batch) {
-        const bRes = await pool.query('SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [batch]);
+        const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [batch]);
         batchId = bRes.rows[0]?.id || null;
       }
 
-      const enrCheck = await pool.query('SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentDbId]);
+      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentDbId]);
       if (enrCheck.rows.length > 0) {
-        await pool.query(
+        await dbQuery(req, 
           `UPDATE enrollments
            SET course_id = COALESCE($1, course_id),
                batch_id = COALESCE($2, batch_id)
@@ -1827,7 +1935,7 @@ app.put('/api/students/:id', async (req, res) => {
     }
 
     // Sync corresponding admission record if exists
-    await pool.query(
+    await dbQuery(req, 
       `UPDATE admissions
        SET student_name = $1,
            phone = $2,
@@ -1859,7 +1967,7 @@ app.put('/api/students/:id', async (req, res) => {
     ).catch(() => null);
 
     // Return the updated student with all joins
-    const updatedResult = await pool.query(`
+    const updatedResult = await dbQuery(req, `
       SELECT
         s.id,
         s.student_id_code AS "studentId",
@@ -1997,12 +2105,12 @@ app.delete('/api/students/:id', async (req, res) => {
     try {
       let delRes;
       if (isValidInt) {
-        delRes = await pool.query(
+        delRes = await dbQuery(req, 
           'DELETE FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2 RETURNING *',
           [numId, String(paramId)]
         );
       } else {
-        delRes = await pool.query(
+        delRes = await dbQuery(req, 
           'DELETE FROM students WHERE student_id_code = $1 OR admission_no = $1 RETURNING *',
           [String(paramId)]
         );
@@ -2013,7 +2121,7 @@ app.delete('/api/students/:id', async (req, res) => {
       for (const stu of deletedRows) {
         const cleanStuPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
         if (stu.admission_no || cleanStuPhone) {
-          await pool.query(
+          await dbQuery(req, 
             `UPDATE admissions
              SET student_deleted = TRUE
              WHERE ($1::text IS NOT NULL AND admission_no = $1)
@@ -2060,7 +2168,7 @@ app.delete('/api/students/:id', async (req, res) => {
 // ==========================================
 app.get('/api/fees', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM fee_payments ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT * FROM fee_payments ORDER BY id DESC');
     res.json({ success: true, data: result.rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -2071,20 +2179,20 @@ app.post('/api/fees', async (req, res) => {
   try {
     const { receiptNo, amount, mode, collectedBy, studentId } = req.body;
     const numAmount = Number(amount) || 0;
-    const countRes = await pool.query('SELECT COUNT(*) FROM fee_payments');
+    const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
     const rcpSeq = String(Number(countRes.rows[0].count) + 1).padStart(4, '0');
     const rNo = receiptNo || `RCP-2026-${rcpSeq}`;
 
     let enrollmentId = null;
     if (studentId) {
-      const stuRes = await pool.query(
+      const stuRes = await dbQuery(req, 
         'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1', 
         [studentId]
       );
       enrollmentId = stuRes.rows[0]?.id || null;
     }
 
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
@@ -2092,7 +2200,7 @@ app.post('/api/fees', async (req, res) => {
     );
 
     if (enrollmentId) {
-      await pool.query(
+      await dbQuery(req, 
         'UPDATE enrollments SET paid_fee = paid_fee + $1, due_fee = GREATEST(0, due_fee - $1) WHERE id = $2',
         [numAmount, enrollmentId]
       );
@@ -2109,7 +2217,7 @@ app.post('/api/fees', async (req, res) => {
 // ==========================================
 app.get('/api/trainers', async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM trainers ORDER BY id ASC');
+    const result = await dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC');
     const trainers = result.rows.map(t => ({
       id: t.id,
       employeeId: t.employee_id,
@@ -2142,7 +2250,7 @@ app.post('/api/trainers', async (req, res) => {
     } = req.body;
     if (!name || !phone) return res.status(400).json({ success: false, message: 'Name and Phone required' });
 
-    const countRes = await pool.query('SELECT COUNT(*) FROM trainers');
+    const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
     const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
     const empId = employeeId || `EMP-2026-${nextSeq}`;
 
@@ -2151,7 +2259,7 @@ app.post('/api/trainers', async (req, res) => {
     const safeBatches = JSON.stringify(Array.isArray(assignedBatches) ? assignedBatches : []);
     const safeSchedule = JSON.stringify(Array.isArray(schedule) ? schedule : []);
 
-    const result = await pool.query(
+    const result = await dbQuery(req, 
       `INSERT INTO trainers (
          employee_id, name, role, department, phone, email, qualification, experience, bio,
          status, skills, assigned_courses, assigned_batches, schedule, joining_date
@@ -2224,7 +2332,7 @@ app.put('/api/trainers/:id', async (req, res) => {
 
     let result;
     if (isValidInt) {
-      result = await pool.query(
+      result = await dbQuery(req, 
         `UPDATE trainers SET
           name = COALESCE($1, name),
           phone = COALESCE($2, phone),
@@ -2248,7 +2356,7 @@ app.put('/api/trainers/:id', async (req, res) => {
         ]
       );
     } else {
-      result = await pool.query(
+      result = await dbQuery(req, 
         `UPDATE trainers SET
           name = COALESCE($1, name),
           phone = COALESCE($2, phone),
@@ -2274,11 +2382,11 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     if (result.rows.length === 0) {
-      const countRes = await pool.query('SELECT COUNT(*) FROM trainers');
+      const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
       const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
       const empId = employeeId || (String(rawId).startsWith('EMP-') ? rawId : `EMP-2026-${nextSeq}`);
 
-      const insRes = await pool.query(
+      const insRes = await dbQuery(req, 
         `INSERT INTO trainers (
            employee_id, name, role, department, phone, email, qualification, experience, bio,
            status, skills, assigned_courses, assigned_batches, schedule
@@ -2328,9 +2436,9 @@ app.delete('/api/trainers/:id', async (req, res) => {
     const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
 
     if (isValidInt) {
-      await pool.query('DELETE FROM trainers WHERE id = $1 OR employee_id = $2', [numId, String(rawId)]);
+      await dbQuery(req, 'DELETE FROM trainers WHERE id = $1 OR employee_id = $2', [numId, String(rawId)]);
     } else {
-      await pool.query('DELETE FROM trainers WHERE employee_id = $1', [String(rawId)]);
+      await dbQuery(req, 'DELETE FROM trainers WHERE employee_id = $1', [String(rawId)]);
     }
     res.json({ success: true, message: 'Trainer deleted successfully' });
   } catch (err) {
@@ -2338,11 +2446,25 @@ app.delete('/api/trainers/:id', async (req, res) => {
   }
 });
 
+app.use((err, req, res, _next) => {
+  if (err?.message === 'Origin not allowed by CORS') {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request payload too large' });
+  }
+  console.error('Unhandled API error:', err?.message || err);
+  if (res.headersSent) return;
+  return res.status(500).json({ error: 'Internal server error' });
+});
+
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    console.log(`ðŸš€ Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
   });
 }
 
 export default app;
 export { app };
+
+
