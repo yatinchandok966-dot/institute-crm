@@ -8,7 +8,10 @@ import {
   CreditCard,
   School,
   ShieldCheck,
-  Users
+  Users,
+  LogOut,
+  UserCog,
+  Layers 
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab }) {
@@ -24,9 +27,10 @@ export default function Sidebar({ activeTab, setActiveTab }) {
     {
       title: 'ACADEMIC OPERATIONS',
       items: [
-        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users },
-        { id: 'students', label: 'Students Directory', icon: GraduationCap }
+        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'batches', label: 'Batches & Cohorts', icon: Layers, roles: ['director', 'counselor', 'trainer'] }, 
+        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] }
       ]
     },
     {
@@ -55,7 +59,7 @@ export default function Sidebar({ activeTab, setActiveTab }) {
         </div>
       </div>
 
-      {/* Navigation Links (All counts removed) */}
+      {/* Navigation Links */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
         {sections.map((section, idx) => (
           <div key={idx}>

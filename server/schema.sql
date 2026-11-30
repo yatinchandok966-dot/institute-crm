@@ -45,6 +45,34 @@ CREATE TABLE IF NOT EXISTS batches (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Purane batches table vich naye columns add karan lyi:
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS batch_code VARCHAR(50);
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS working_days VARCHAR(100);
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS max_capacity INT DEFAULT 25;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS current_enrolled INT DEFAULT 0;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'Upcoming';
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS trainer_id INT REFERENCES trainers(id) ON DELETE SET NULL;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS rescheduled_sessions JSONB DEFAULT '[]'::jsonb;
+
+-- Agar tusi table nawayi bana rahe o, taan eh pura structure use karo:
+CREATE TABLE IF NOT EXISTS batches (
+    id SERIAL PRIMARY KEY,
+    batch_code VARCHAR(50) UNIQUE,
+    batch_name VARCHAR(120) NOT NULL,
+    course_id INT REFERENCES courses(id) ON DELETE CASCADE,
+    trainer_id INT REFERENCES trainers(id) ON DELETE SET NULL,
+    instructor_name VARCHAR(120), -- Fallback lyi
+    start_date DATE NOT NULL,
+    end_date DATE,
+    schedule_time VARCHAR(100) NOT NULL,
+    working_days VARCHAR(100), -- e.g. 'Mon, Wed, Fri'
+    mode VARCHAR(50) DEFAULT 'Classroom',
+    max_capacity INT DEFAULT 25,
+    current_enrolled INT DEFAULT 0,
+    status VARCHAR(50) DEFAULT 'Upcoming',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 4. Leads / Inquiries Table
 CREATE TABLE IF NOT EXISTS leads (
     id SERIAL PRIMARY KEY,

@@ -144,6 +144,50 @@ export default function LeadsModule({
     }
   };
 
+  // Admitted student identifiers to strictly exclude confirmed admissions from Leads page
+  // const admittedPhoneSet = useMemo(() => {
+  //   const s = new Set();
+  //   (admissions || []).forEach(a => {
+  //     const p = String(a.phone || '').replace(/\D/g, '').slice(-10);
+  //     if (p) s.add(p);
+  //   });
+  //   return s;
+  // }, [admissions]);
+
+  // const admittedNameSet = useMemo(() => {
+  //   const s = new Set();
+  //   (admissions || []).forEach(a => {
+  //     const n = (a.studentName || a.student_name || '').trim().toLowerCase();
+  //     if (n) s.add(n);
+  //   });
+  //   return s;
+  // }, [admissions]);
+
+  // // Clean unadmitted leads list (confirmed admissions are never shown on the Leads page)
+  // const unadmittedLeads = useMemo(() => {
+  //   return leads.filter((l) => {
+  //     if (!l) return false;
+  //     const cleanP = String(l.phone || '').replace(/\D/g, '').slice(-10);
+  //     const cleanN = (l.name || '').trim().toLowerCase();
+  //     if (l.status === 'Lead Confirmed (Admitted)' || l.status === 'Admitted' || l.status === 'Converted') return false;
+  //     if (cleanP && admittedPhoneSet.has(cleanP)) return false;
+  //     if (cleanN && admittedNameSet.has(cleanN)) return false;
+  //     return true;
+  //   });
+  // }, [leads, admittedPhoneSet, admittedNameSet]);
+
+  const unadmittedLeads = useMemo(() => {
+    const seenPhones = new Set();
+    return leads.filter((l) => {
+      if (!l) return false;
+      const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
+      const key = cleanPhone ? `phone_${cleanPhone}` : `id_${l.id}`;
+      if (seenPhones.has(key)) return false;
+      seenPhones.add(key);
+      return true;
+    });
+  }, [leads]);
+
   // Follow-up reminder statistics
   const followUpStats = useMemo(() => {
     let overdue = 0;

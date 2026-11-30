@@ -11,6 +11,9 @@ import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import AttendanceModule from './components/AttendanceModule';
 import TrainersModule from './components/TrainersModule';
+import AssignStudentsModal from "./components/AssignStudentsModal";
+import BatchCalendarModal from "./components/BatchCalendarModal";
+import BatchAlerts from './components/BatchAlerts';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -55,77 +58,26 @@ const getInitialTab = () => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [authState, setAuthState] = useState({ checked: false, user: null });
+  const [isUsersAdminOpen, setIsUsersAdminOpen] = useState(false);
+  const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [batchToAssign, setBatchToAssign] = useState(null);
+  const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
+  const [batchForCalendar, setBatchForCalendar] = useState(null);
 
-  // Persistent institute state initialized from localStorage
-  const [instituteData, setInstituteData] = useState(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          const rawDeleted = Array.isArray(parsed.deletedCourseIds) ? parsed.deletedCourseIds : [];
-          const deletedSet = new Set(rawDeleted.map(s => String(s).trim().toLowerCase()));
-          const existingCourses = Array.isArray(parsed.courses) ? parsed.courses : [];
-          
-          const isDeleted = (c) => {
-            if (!c) return true;
-            const cId = String(c.id || '').trim().toLowerCase();
-            const cCode = String(c.code || '').trim().toLowerCase();
-            const cName = String(c.name || c.title || '').trim().toLowerCase();
-            return (
-              (cId && deletedSet.has(cId)) ||
-              (cCode && deletedSet.has(cCode)) ||
-              (cName && deletedSet.has(cName))
-            );
-          };
-
-          let initialCoursesList = [];
-          if (existingCourses.length > 0) {
-            initialCoursesList = existingCourses.filter(c => !isDeleted(c));
-          } else {
-            // No local courses saved — start empty; server will populate via fetchDashboardData
-            initialCoursesList = [];
-          }
-
-          // Fix QR source for Riya if currently Website or missing, and deduplicate by phone/id
-          const rawParsedLeads = Array.isArray(parsed.recentLeads) ? parsed.recentLeads : [];
-          const seenInitPhones = new Set();
-          const deduplicatedLeads = [];
-          for (const l of rawParsedLeads) {
-            if (!l) continue;
-            const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-            const key = cleanPhone ? `phone_${cleanPhone}` : `id_${l.id}`;
-            if (!seenInitPhones.has(key)) {
-              seenInitPhones.add(key);
-              let item = l;
-              if ((item.name === 'Riya' || item.id === 1795421032576) && (!item.source || item.source === 'Website')) {
-                item = { ...item, source: 'QR Code (Campus Reception)' };
-              }
-              deduplicatedLeads.push(item);
-            }
-          }
-
-          return {
-            ...initialInstituteData,
-            ...parsed,
-            recentLeads: deduplicatedLeads,
-            trainers: Array.isArray(parsed.trainers) ? parsed.trainers : [],
-            admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
-            students: Array.isArray(parsed.students) ? parsed.students : [],
-            courses: initialCoursesList,
-            deletedCourseIds: rawDeleted,
-            batches: Array.isArray(parsed.batches) ? parsed.batches : initialInstituteData.batches,
-            feeTransactions: Array.isArray(parsed.feeTransactions) ? parsed.feeTransactions : [],
-            revenueTimeline: Array.isArray(parsed.revenueTimeline) ? parsed.revenueTimeline : [],
-            stats: parsed.stats || initialInstituteData.stats
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('Could not read from localStorage:', err);
-    }
-    return initialInstituteData;
-  });
+  // Server-authoritative institute state (never persisted in localStorage)
+  const [instituteData, setInstituteData] = useState(() => ({
+    ...initialInstituteData,
+    recentLeads: [],
+    trainers: [],
+    admissions: [],
+    students: [],
+    courses: [],
+    deletedCourseIds: [],
+    batches: [],
+    feeTransactions: [],
+    revenueTimeline: [],
+  }));
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dbStatus, setDbStatus] = useState({
@@ -208,6 +160,7 @@ export default function App() {
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchToEdit, setBatchToEdit] = useState(null);
   const [isCourseModalOpen, setIsCourseModalOpen] = useState(false);
   const [courseForEdit, setCourseForEdit] = useState(null);
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -508,24 +461,73 @@ export default function App() {
     }).catch(() => null);
   };
 
-  const handleBatchLeadsImported = (newLeads) => {
-    if (!newLeads || newLeads.length === 0) return;
-    setInstituteData(prev => {
-      const updatedLeads = [...newLeads, ...prev.recentLeads];
-      return {
-        ...prev,
-        recentLeads: updatedLeads,
-        stats: {
-          ...prev.stats,
-          newLeadsThisMonth: updatedLeads.length
-        }
-      };
-    });
-    fetch('/api/leads/bulk', {
+  const handleBatchLeadsImported = async (newLeads) => {
+    if (!newLeads || newLeads.length === 0) return { success: false, error: 'No leads to import' };
+    try {
+      const res = await apiFetch('/api/leads/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leads: newLeads })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || data?.message || 'Failed to save imported leads to database');
+      }
+      const savedLeads = Array.isArray(data.leads) && data.leads.length > 0 ? data.leads : newLeads;
+      setInstituteData(prev => {
+        const existingIds = new Set(prev.recentLeads.map(l => String(l.id)));
+        const uniqueSaved = savedLeads.filter(l => !existingIds.has(String(l.id)));
+        const updatedLeads = [...uniqueSaved, ...prev.recentLeads];
+        return {
+          ...prev,
+          recentLeads: updatedLeads,
+          stats: {
+            ...prev.stats,
+            newLeadsThisMonth: updatedLeads.length
+          }
+        };
+      });
+      return { success: true, count: savedLeads.length };
+    } catch (err) {
+      console.error('Bulk import DB error:', err);
+      throw err;
+    }
+  };
+
+  const handleRescheduleClass = async (batchId, originalDate, newTime, newRoom, isCancelled) => {
+    
+    // Helper function to update a specific batch
+    const updateBatchState = (b) => {
+      if (b.id === batchId) {
+        let sessions = Array.isArray(b.rescheduledSessions) ? b.rescheduledSessions : [];
+        const idx = sessions.findIndex(s => s.originalDate === originalDate);
+        const newSession = { originalDate, newTime, newRoom, isCancelled };
+        
+        // Copy array to trigger React re-render
+        let newSessions = [...sessions];
+        if (idx > -1) newSessions[idx] = newSession;
+        else newSessions.push(newSession);
+        
+        return { ...b, rescheduledSessions: newSessions };
+      }
+      return b;
+    };
+
+    // 1. Update main instituteData
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.map(updateBatchState)
+    }));
+
+    // 2. Update batchForCalendar (taan jo modal turant update hove)
+    setBatchForCalendar(prev => prev ? updateBatchState(prev) : null);
+
+    // 3. API Call
+    apiFetch(`/api/batches/${batchId}/reschedule`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ leads: newLeads })
-    }).catch(() => null);
+      body: JSON.stringify({ originalDate, newTime, newRoom, isCancelled })
+    }).catch(console.warn);
   };
 
   const handleUpdateLeadStatus = (leadId, newStatus) => {
@@ -643,21 +645,61 @@ export default function App() {
     };
 
     setInstituteData((prev) => {
-      // 1. Mark corresponding lead as converted
+      const leadPhone = String(safeAdmission.phone || '').replace(/\D/g, '').slice(-10);
+      const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
+      const targetLeadName = (safeAdmission.studentName || leadForConversion?.name || '').trim().toLowerCase();
+
       const updatedLeads = (prev.recentLeads || []).map((l) => {
-        if (
-          l.id === safeAdmission.leadId ||
-          l.name === safeAdmission.studentName
-        ) {
-          return { ...l, status: "Lead Confirmed (Admitted)" };
+        if (!l) return l;
+        const isMatch = 
+          (targetLeadId && l.id === targetLeadId) ||
+          (leadForConversion && (l.id === leadForConversion.id || l.name === leadForConversion.name)) ||
+          (leadPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === leadPhone) ||
+          (l.name && targetLeadName && l.name.trim().toLowerCase() === targetLeadName);
+          
+        if (isMatch) {
+          return { ...l, status: 'Lead Confirmed (Admitted)' }; // Status badal ditta
         }
         return l;
       });
 
-      // 2. Add to students roster if not present
-      const updatedStudents =
-        newStudent ? [newStudent, ...(prev.students || [])] : (prev.students || []);
-      const updatedAdmissions = [safeAdmission, ...(prev.admissions || [])];
+      // 2. Add to students roster if not present (deduplicated by studentId / admissionNo)
+      const existingStudents = prev.students || [];
+      
+      // Fallback in case API didn't return student object properly
+      const finalStudent = newStudent || {
+        id: Date.now(),
+        studentId: `STU-${String(safeAdmission.admissionNo || Date.now()).replace(/\D/g, '') || 'NEW'}`,
+        name: safeAdmission.studentName,
+        phone: safeAdmission.phone,
+        email: safeAdmission.email,
+        guardian: safeAdmission.guardianName,
+        guardianPhone: safeAdmission.guardianPhone,
+        course: safeAdmission.course,
+        batch: safeAdmission.batch,
+        date: safeAdmission.admissionDate || safeAdmission.admission_date || new Date().toISOString().split('T')[0],
+        feeTotal: safeTotal,
+        feePaid: safePaid,
+        feeDue: safeDue,
+        feeStatus: safeDue === 0 ? 'Paid' : 'Partial',
+        attendance: 100,
+        status: 'Active'
+      };
+
+      const updatedStudents = !existingStudents.some(s =>
+        (finalStudent.studentId && s.studentId === finalStudent.studentId) ||
+        (finalStudent.admissionNo && s.admissionNo === finalStudent.admissionNo)
+      )
+        ? [finalStudent, ...existingStudents]
+        : existingStudents;
+
+      const existingAdmissions = prev.admissions || [];
+      const updatedAdmissions = !existingAdmissions.some(a =>
+        (safeAdmission.id && a.id === safeAdmission.id) ||
+        (safeAdmission.admissionNo && (a.admissionNo === safeAdmission.admissionNo || a.admission_no === safeAdmission.admissionNo))
+      )
+        ? [safeAdmission, ...existingAdmissions]
+        : existingAdmissions;
 
       // 3. Add to fee transactions if an admission fee was collected
       const updatedFees = [...(prev.feeTransactions || [])];
@@ -705,6 +747,20 @@ export default function App() {
         },
       };
     });
+
+    // Delete the converted lead from server so it never returns on dashboard refresh
+    const leadIdToDelete = safeAdmission.leadId || leadForConversion?.id;
+    if (leadIdToDelete) {
+      apiFetch(`/api/leads/${leadIdToDelete}`, { 
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Lead Confirmed (Admitted)' })
+      }).catch(() => null);
+    }
+    const leadPhoneToDelete = String(safeAdmission.phone || leadForConversion?.phone || '').replace(/\D/g, '').slice(-10);
+    // if (leadPhoneToDelete) {
+    //   apiFetch(`/api/leads/by-phone/${leadPhoneToDelete}`, { method: 'DELETE' }).catch(() => null);
+    // }
 
     setLeadForConversion(null);
     // Show official admission confirmation letter modal
@@ -843,24 +899,79 @@ export default function App() {
     }).catch(() => null);
   };
 
-  const handleBatchCreated = (newBatch) => {
+  const handleBatchCreated = (batchData, isEdit = false) => {
     setInstituteData((prev) => {
-      const updatedBatches = [newBatch, ...prev.batches];
+      const updatedBatches = isEdit
+        ? prev.batches.map(b => b.id === batchData.id ? batchData : b)
+        : [batchData, ...prev.batches];
+      
       return {
         ...prev,
         batches: updatedBatches,
-        stats: {
-          ...prev.stats,
-          activeBatches: updatedBatches.length,
-        },
+        stats: { ...prev.stats, activeBatches: updatedBatches.length },
       };
     });
 
-    fetch('/api/batches', {
+    const method = isEdit ? 'PUT' : 'POST';
+    const url = isEdit ? `/api/batches/${batchData.id}` : '/api/batches';
+
+    apiFetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batchData)
+    }).catch(() => null);
+    
+    setBatchToEdit(null); // Modal band hone te edit state clear karo
+  };
+
+  // Naya Function Delete lyi
+  const handleDeleteBatch = (batch) => {
+    if(!window.confirm(`Are you sure you want to delete batch "${batch.name}"?`)) return;
+    
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.filter(b => b.id !== batch.id)
+    }));
+
+    apiFetch(`/api/batches/${batch.id}`, { method: 'DELETE' }).catch(() => null);
+  };
+
+    const handleAssignStudents = async (batchId, studentIds) => {
+    // Optimistic UI update
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === batchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s => 
+        studentIds.includes(s.id) ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    // API Call
+    apiFetch(`/api/batches/${batchId}/assign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newBatch)
-    }).catch(() => null);
+      body: JSON.stringify({ studentIds })
+    }).then(() => fetchDashboardData()).catch(console.warn);
+  };
+
+  const handleTransferStudent = async (studentId, newBatchId) => {
+    // Optimistic UI update
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === newBatchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s => 
+        s.id === studentId ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    // API Call
+    apiFetch(`/api/batches/transfer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId, newBatchId })
+    }).then(() => fetchDashboardData()).catch(console.warn);
   };
 
   const handleCourseCreated = (courseData, isEdit) => {
@@ -1218,15 +1329,33 @@ export default function App() {
         );
       case "batches":
         return (
-          <BatchesModule
+            <BatchesModule
             batches={instituteData.batches}
             courses={instituteData.courses}
             admissions={instituteData.admissions}
             students={instituteData.students}
-            onOpenNewBatch={() => setIsBatchModalOpen(true)}
+            trainers={instituteData.trainers}
+            onOpenNewBatch={() => {
+              setBatchToEdit(null);
+              setIsBatchModalOpen(true);
+            }}
+            onEditBatch={(batch) => {
+              setBatchToEdit(batch);
+              setIsBatchModalOpen(true);
+            }}
+            onDeleteBatch={handleDeleteBatch}
+            onViewCalendar={(batch) => {
+              setBatchForCalendar(batch);
+              setIsCalendarModalOpen(true);
+            }}
+            onManageStudents={(batch) => { // <-- EH NAYA ADD KARO
+              setBatchToAssign(batch);
+              setIsAssignModalOpen(true);
+            }}
           />
         );
-      case 'trainers':
+
+        case 'trainers':
         return (
           <TrainersModule
             trainers={instituteData.trainers || []}
@@ -1376,6 +1505,12 @@ export default function App() {
           onNavigate={handleTabChange}
         />
 
+        <BatchAlerts 
+          batches={instituteData.batches} 
+          onNavigateToBatches={() => handleTabChange('batches')} 
+        />
+
+
         <main className="flex-1 overflow-y-auto">{renderContent()}</main>
       </div>
 
@@ -1417,11 +1552,39 @@ export default function App() {
         courses={instituteData.courses}
       />
 
+      {/* Modals */}
       <NewBatchModal
         isOpen={isBatchModalOpen}
-        onClose={() => setIsBatchModalOpen(false)}
+        onClose={() => {
+          setIsBatchModalOpen(false);
+          setBatchToEdit(null);
+        }}
         onBatchCreated={handleBatchCreated}
         courses={instituteData.courses}
+        trainers={instituteData.trainers} // <-- Pass trainers here
+        batchToEdit={batchToEdit} // <-- Pass edit data here
+      />
+
+      <BatchCalendarModal
+        isOpen={isCalendarModalOpen}
+        onClose={() => {
+          setIsCalendarModalOpen(false);
+          setBatchForCalendar(null);
+        }}
+        batch={batchForCalendar}
+        onReschedule={handleRescheduleClass}
+      />
+
+      <AssignStudentsModal
+        isOpen={isAssignModalOpen}
+        onClose={() => {
+          setIsAssignModalOpen(false);
+          setBatchToAssign(null);
+        }}
+        batch={batchToAssign}
+        allStudents={instituteData.students}
+        onAssign={handleAssignStudents}
+        onTransfer={handleTransferStudent}
       />
 
       <NewCourseModal
