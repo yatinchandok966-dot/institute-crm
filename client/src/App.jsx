@@ -153,8 +153,12 @@ export default function App() {
         const response = await fetch("/api/students");
         const result = await response.json();
 
-        if (result.success) {
+        if (result.success && Array.isArray(result.data)) {
           setStudents(result.data);
+          setInstituteData(prev => ({
+            ...prev,
+            students: result.data
+          }));
         }
       } catch (error) {
         console.error("Error fetching students:", error);
@@ -603,6 +607,7 @@ export default function App() {
         guardianPhone: safeAdmission.guardianPhone,
         course: safeAdmission.course,
         batch: safeAdmission.batch,
+        date: safeAdmission.admissionDate || safeAdmission.admission_date || new Date().toISOString().split('T')[0],
         feeTotal: safeTotal,
         feePaid: safePaid,
         feeDue: safeDue,
@@ -1351,6 +1356,7 @@ export default function App() {
           <StudentsModule
             students={instituteData.students}
             courses={instituteData.courses}
+            admissions={instituteData.admissions}
             onOpenStudentID={(student) => setSelectedStudentID(student)}
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenStudentProfile={handleOpenStudentProfile}
