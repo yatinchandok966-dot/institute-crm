@@ -1547,7 +1547,6 @@ app.get('/api/students', async (req, res) => {
         ) AS "feeDue",
         COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
         COALESCE(b.batch_name, a.batch) AS batch,
-        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date,
         TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
       FROM students s
       LEFT JOIN enrollments e ON s.id = e.student_id
