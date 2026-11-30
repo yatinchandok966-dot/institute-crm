@@ -75,9 +75,6 @@ const cleanupDuplicateLeads = async () => {
 
 const syncAdmissionsAndStudents = async () => {
   try {
-    await pool.query('ALTER TABLE admissions ADD COLUMN IF NOT EXISTS student_deleted BOOLEAN DEFAULT FALSE');
-    await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS course VARCHAR(150)');
-    await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS date DATE DEFAULT CURRENT_DATE');
     const adms = await pool.query('SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
     for (const adm of adms.rows) {
       const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
@@ -1998,8 +1995,6 @@ app.delete('/api/students/:id', async (req, res) => {
 
     let deletedRows = [];
     try {
-      await pool.query('ALTER TABLE admissions ADD COLUMN IF NOT EXISTS student_deleted BOOLEAN DEFAULT FALSE');
-
       let delRes;
       if (isValidInt) {
         delRes = await pool.query(
