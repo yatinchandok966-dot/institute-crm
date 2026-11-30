@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, CheckCircle2, UserCheck, Calculator, ShieldCheck, Clock, Calendar, Check, ChevronDown } from 'lucide-react';
 import { OFFICIAL_TRAINERS } from '../data/constants';
 import { COUNTRY_CODES, splitPhoneAndCountryCode, formatPhoneWithCountryCode } from '../utils/phone';
+import { apiFetch } from '../utils/api';
 
 export default function AdmissionModal({
   isOpen,
@@ -688,9 +689,8 @@ export default function AdmissionModal({
     };
 
     try {
-      const res = await fetch('/api/admissions', {
+      const res = await apiFetch('/api/admissions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
       const data = await res.json();
