@@ -186,6 +186,7 @@ const initDb = async (client) => {
         passing_year VARCHAR(10),
         admission_no VARCHAR(50),
         course VARCHAR(150),
+        date DATE DEFAULT CURRENT_DATE,
         enrollment_status VARCHAR(30) DEFAULT 'Active',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
@@ -197,6 +198,7 @@ const initDb = async (client) => {
       ALTER TABLE students ADD COLUMN IF NOT EXISTS passing_year VARCHAR(10);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS admission_no VARCHAR(50);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS course VARCHAR(150);
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS date DATE DEFAULT CURRENT_DATE;
 
       CREATE TABLE IF NOT EXISTS enrollments (
         id SERIAL PRIMARY KEY,

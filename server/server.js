@@ -77,6 +77,7 @@ const syncAdmissionsAndStudents = async () => {
   try {
     await pool.query('ALTER TABLE admissions ADD COLUMN IF NOT EXISTS student_deleted BOOLEAN DEFAULT FALSE');
     await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS course VARCHAR(150)');
+    await pool.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS date DATE DEFAULT CURRENT_DATE');
     const adms = await pool.query('SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
     for (const adm of adms.rows) {
       const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
@@ -99,9 +100,9 @@ const syncAdmissionsAndStudents = async () => {
         const insRes = await pool.query(
           `INSERT INTO students (
              student_id_code, first_name, last_name, email, phone,
-             guardian_name, guardian_phone, address, admission_no, course, enrollment_status
+             guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT DO NOTHING
            RETURNING id`,
           [
@@ -115,6 +116,7 @@ const syncAdmissionsAndStudents = async () => {
             adm.address || '',
             adm.admission_no,
             adm.course || null,
+            adm.admission_date || new Date().toISOString().split('T')[0],
             'Active'
           ]
         );
@@ -162,9 +164,10 @@ const syncAdmissionsAndStudents = async () => {
            SET admission_no = COALESCE(admission_no, $1),
                first_name = CASE WHEN $3 <> '' THEN $3 ELSE first_name END,
                last_name = CASE WHEN $4 <> '' THEN $4 ELSE last_name END,
-               course = COALESCE(NULLIF(course, ''), NULLIF($5, ''))
+               course = COALESCE(NULLIF(course, ''), NULLIF($5, '')),
+               date = COALESCE($6::date, date)
            WHERE id = $2`,
-          [adm.admission_no, studentId, fName, lName, adm.course || '']
+          [adm.admission_no, studentId, fName, lName, adm.course || '', adm.admission_date || null]
         );
 
         // FIX: Ensure enrollment exists/updates for existing students as well
@@ -251,6 +254,29 @@ const syncAdmissionsAndStudents = async () => {
       ) sub
       WHERE s.id = sub.sid
     `).catch(e => console.warn('Backfill students.course warning:', e.message));
+
+    // Synchronize students.date with admissions.admission_date (and fallback for students without an admission)
+    await pool.query(`
+      UPDATE students s
+      SET date = sub.resolved_date
+      FROM (
+        SELECT s2.id AS sid,
+               COALESCE(a.admission_date, s2.date, e.enrollment_date, s2.created_at::date, CURRENT_DATE) AS resolved_date
+        FROM students s2
+        LEFT JOIN enrollments e ON e.student_id = s2.id
+        LEFT JOIN LATERAL (
+          SELECT admission_date
+          FROM admissions
+          WHERE admission_no = s2.admission_no
+             OR (s2.phone IS NOT NULL AND s2.phone <> '' AND phone = s2.phone)
+          ORDER BY (admission_no = s2.admission_no) DESC, id DESC
+          LIMIT 1
+        ) a ON true
+        WHERE (a.admission_date IS NOT NULL AND s2.date IS DISTINCT FROM a.admission_date)
+           OR s2.date IS NULL
+      ) sub
+      WHERE s.id = sub.sid
+    `).catch(e => console.warn('Sync students.date warning:', e.message));
   } catch (err) {
     console.warn('Sync admissions to students warning:', err.message);
   }
@@ -321,13 +347,14 @@ app.get('/api/dashboard/stats', async (req, res) => {
             0
           ) AS "feeDue",
           COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-          COALESCE(b.batch_name, a.batch) AS batch
+          COALESCE(b.batch_name, a.batch) AS batch,
+          TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
         FROM students s
         LEFT JOIN enrollments e ON s.id = e.student_id
         LEFT JOIN courses c ON e.course_id = c.id
         LEFT JOIN batches b ON e.batch_id = b.id
         LEFT JOIN LATERAL (
-          SELECT admission_no, course, batch, total_course_fee, admission_fee_paid, fee_due
+          SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
           FROM admissions
           WHERE admission_no = s.admission_no
              OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
@@ -1289,11 +1316,11 @@ app.post('/api/admissions', async (req, res) => {
     const lastName = nameParts.slice(1).join(' ') || '';
 
     const stuResult = await pool.query(
-      `INSERT INTO students (student_id_code, first_name, last_name, email, phone, guardian_name, guardian_phone, address, admission_no, course, enrollment_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO students (student_id_code, first_name, last_name, email, phone, guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (student_id_code) DO NOTHING
        RETURNING id`,
-      [studentIdCode, firstName, lastName, email, phone, guardianName, guardianPhone, address, admissionNo, course || null, 'Active']
+      [studentIdCode, firstName, lastName, email, phone, guardianName, guardianPhone, address, admissionNo, course || null, admissionDate || new Date().toISOString().split('T')[0], 'Active']
     );
 
     const studentDbId = stuResult.rows[0]?.id;
@@ -1498,13 +1525,15 @@ app.get('/api/students', async (req, res) => {
           0
         ) AS "feeDue",
         COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-        COALESCE(b.batch_name, a.batch) AS batch
+        COALESCE(b.batch_name, a.batch) AS batch,
+        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date,
+        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
       FROM students s
       LEFT JOIN enrollments e ON s.id = e.student_id
       LEFT JOIN courses c ON e.course_id = c.id
       LEFT JOIN batches b ON e.batch_id = b.id
       LEFT JOIN LATERAL (
-        SELECT admission_no, course, batch, total_course_fee, admission_fee_paid, fee_due
+        SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
         FROM admissions
         WHERE admission_no = s.admission_no
            OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
@@ -1560,7 +1589,8 @@ app.put('/api/students/:id', async (req, res) => {
       admissionNo,
       status,
       course,
-      batch
+      batch,
+      date
     } = req.body;
 
     // Backend Validations
@@ -1666,6 +1696,7 @@ app.put('/api/students/:id', async (req, res) => {
     let studentCode;
 
     const effectiveCourse = (course || '').trim() || null;
+    const effectiveDate = date ? String(date).split('T')[0] : null;
 
     if (checkStu.rows.length === 0) {
       // Auto-insert student into PostgreSQL so changes definitely persist in database!
@@ -1677,9 +1708,9 @@ app.put('/api/students/:id', async (req, res) => {
         `INSERT INTO students (
            student_id_code, first_name, last_name, email, phone,
            guardian_name, guardian_phone, address, date_of_birth, gender,
-           qualification, college, passing_year, admission_no, course, enrollment_status
+           qualification, college, passing_year, admission_no, course, date, enrollment_status
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          RETURNING id, student_id_code`,
         [
           studentCode,
@@ -1697,6 +1728,7 @@ app.put('/api/students/:id', async (req, res) => {
           cleanPassingYear || null,
           effectiveAdmissionNo,
           effectiveCourse,
+          effectiveDate || new Date().toISOString().split('T')[0],
           effectiveStatus
         ]
       );
@@ -1723,8 +1755,9 @@ app.put('/api/students/:id', async (req, res) => {
            passing_year = $12,
            admission_no = $13,
            course = COALESCE($14, course),
-           enrollment_status = $15
-         WHERE id = $16`,
+           date = COALESCE($15::date, date),
+           enrollment_status = $16
+         WHERE id = $17`,
         [
           firstName,
           lastName,
@@ -1740,6 +1773,7 @@ app.put('/api/students/:id', async (req, res) => {
           cleanPassingYear || null,
           effectiveAdmissionNo,
           effectiveCourse,
+          effectiveDate,
           effectiveStatus,
           studentDbId
         ]
@@ -1781,7 +1815,8 @@ app.put('/api/students/:id', async (req, res) => {
            guardian_phone = COALESCE(NULLIF($5, ''), guardian_phone),
            address = COALESCE(NULLIF($6, ''), address),
            course = COALESCE(NULLIF($7, ''), course),
-           batch = COALESCE(NULLIF($8, ''), batch)
+           batch = COALESCE(NULLIF($8, ''), batch),
+           admission_date = COALESCE($12::date, admission_date)
        WHERE admission_no = $9
           OR admission_no = $10
           OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $11)
@@ -1797,7 +1832,8 @@ app.put('/api/students/:id', async (req, res) => {
         batch || null,
         effectiveAdmissionNo,
         studentCode,
-        cleanPhone
+        cleanPhone,
+        effectiveDate
       ]
     ).catch(() => null);
 
@@ -1825,7 +1861,8 @@ app.put('/api/students/:id', async (req, res) => {
         COALESCE(e.paid_fee, 0) AS "feePaid",
         COALESCE(e.due_fee, 0) AS "feeDue",
         COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-        COALESCE(b.batch_name, a.batch) AS batch
+        COALESCE(b.batch_name, a.batch) AS batch,
+        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
       FROM students s
       LEFT JOIN enrollments e ON s.id = e.student_id
       LEFT JOIN courses c ON e.course_id = c.id
