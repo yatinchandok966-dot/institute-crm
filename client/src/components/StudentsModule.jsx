@@ -5,6 +5,7 @@ import { GraduationCap, Search, Mail, CreditCard, Pencil, Trash2, AlertTriangle,
 export default function StudentsModule({
   students = [],
   courses = [],
+  admissions = [],
   onOpenPayment,
   onOpenStudentProfile, // Change By Deepak 
   onEditStudent,
@@ -53,6 +54,35 @@ export default function StudentsModule({
     return String(rawDate).split("T")[0];
   };
 
+  const getStudentDate = (student) => {
+    if (!student) return "";
+    if (student.date) return student.date;
+    if (student.admissionDate) return student.admissionDate;
+    if (student.admission_date) return student.admission_date;
+    if (student.enrollmentDate) return student.enrollmentDate;
+    if (student.enrollment_date) return student.enrollment_date;
+    if (student.createdAt) return student.createdAt;
+    if (student.created_at) return student.created_at;
+
+    if (Array.isArray(admissions) && admissions.length > 0) {
+      const match = admissions.find((a) => {
+        if (
+          student.admissionNo &&
+          (a.admissionNo === student.admissionNo || a.admission_no === student.admissionNo)
+        ) {
+          return true;
+        }
+        const sPhone = String(student.phone || "").replace(/\D/g, "").slice(-10);
+        const aPhone = String(a.phone || "").replace(/\D/g, "").slice(-10);
+        return Boolean(sPhone && aPhone && sPhone === aPhone);
+      });
+      if (match) {
+        return match.admissionDate || match.admission_date || match.createdAt || match.created_at || "";
+      }
+    }
+    return "";
+  };
+
   const formatDisplayDate = (rawDate) => {
     const clean = normalizeStudentDate(rawDate);
     if (!clean) return "—";
@@ -77,7 +107,7 @@ export default function StudentsModule({
       (s.phone && s.phone.includes(searchQuery));
     const matchesFee = feeFilter === "All" || getEffectiveFeeStatus(s) === feeFilter;
 
-    const studentDate = normalizeStudentDate(s.date);
+    const studentDate = normalizeStudentDate(getStudentDate(s));
     let matchesDate = true;
     if (dateFilterMode === "specific" && specificDate) {
       matchesDate = studentDate === specificDate;
@@ -408,7 +438,7 @@ export default function StudentsModule({
                       {student.admissionNo || "—"}
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                      {formatDisplayDate(student.date)}
+                      {formatDisplayDate(getStudentDate(student))}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-800">
