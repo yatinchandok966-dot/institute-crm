@@ -898,13 +898,10 @@ app.put('/api/leads/:id', async (req, res) => {
 app.delete('/api/leads/:id', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
-    await dbQuery(req, 'UPDATE leads SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL', [
-      req.user?.id ?? null,
-      leadId,
-    ]);
+    await dbQuery(req, 'DELETE FROM leads WHERE id = $1', [leadId]);
     await recordAudit(pool, {
       actor: req.user,
-      action: 'lead_soft_deleted',
+      action: 'lead_deleted',
       entityType: 'leads',
       entityId: leadId,
       req,
@@ -922,13 +919,12 @@ app.delete('/api/leads/by-phone/:phone', async (req, res) => {
     if (cleanPhone) {
       await dbQuery(
         req,
-        `UPDATE leads SET deleted_at = NOW(), deleted_by = $1
-         WHERE deleted_at IS NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2`,
-        [req.user?.id ?? null, cleanPhone]
+        `DELETE FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1`,
+        [cleanPhone]
       );
       await recordAudit(pool, {
         actor: req.user,
-        action: 'lead_soft_deleted_by_phone',
+        action: 'lead_deleted_by_phone',
         entityType: 'leads',
         changes: { phoneLast4: cleanPhone.slice(-4) },
         req,
@@ -1212,13 +1208,12 @@ app.delete('/api/courses/:id', async (req, res) => {
     }
 
     for (const cid of idsToDelete) {
-      await dbQuery(req, 'UPDATE courses SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL', [
-        req.user?.id ?? null,
-        cid,
-      ]);
+      await dbQuery(req, 'UPDATE enrollments SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
+      await dbQuery(req, 'UPDATE batches SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
+      await dbQuery(req, 'DELETE FROM courses WHERE id = $1', [cid]);
       await recordAudit(pool, {
         actor: req.user,
-        action: 'course_soft_deleted',
+        action: 'course_deleted',
         entityType: 'courses',
         entityId: cid,
         req,
@@ -1312,13 +1307,10 @@ app.put('/api/batches/:id', async (req, res) => {
 app.delete('/api/batches/:id', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
-    await dbQuery(req, 'UPDATE batches SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL', [
-      req.user?.id ?? null,
-      batchId,
-    ]);
+    await dbQuery(req, 'DELETE FROM batches WHERE id = $1', [batchId]);
     await recordAudit(pool, {
       actor: req.user,
-      action: 'batch_soft_deleted',
+      action: 'batch_deleted',
       entityType: 'batches',
       entityId: batchId,
       req,
@@ -1629,38 +1621,33 @@ app.delete('/api/admissions/:id', async (req, res) => {
       let delAdmRes;
       if (isNum) {
         delAdmRes = await dbQuery(req, 
-          `UPDATE admissions SET deleted_at = NOW(), deleted_by = $1, student_deleted = TRUE
-           WHERE (id = $2 OR admission_no = $3) AND deleted_at IS NULL
-           RETURNING id, admission_no, phone`,
-          [req.user?.id ?? null, Number(id), String(id)]
+          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone',
+          [Number(id), String(id)]
         );
       } else {
         delAdmRes = await dbQuery(req, 
-          `UPDATE admissions SET deleted_at = NOW(), deleted_by = $1, student_deleted = TRUE
-           WHERE admission_no = $2 AND deleted_at IS NULL
-           RETURNING id, admission_no, phone`,
-          [req.user?.id ?? null, String(id)]
+          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone',
+          [String(id)]
         );
       }
       deletedAdmissions = delAdmRes.rows || [];
 
-      // Keep Students Directory in sync: soft-delete linked student & enrollment rows
+      // Keep Students Directory in sync: remove linked student & enrollment rows
       for (const stu of deletedAdmissions) {
         const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
         const stuRes = await dbQuery(req, 
           `SELECT id FROM students
-           WHERE deleted_at IS NULL
-             AND (($1::text IS NOT NULL AND admission_no = $1)
-               OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2))`,
+           WHERE ($1::text IS NOT NULL AND admission_no = $1)
+              OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
           [stu.admission_no || null, cleanAdmPhone]
         );
         for (const sRow of stuRes.rows) {
-          await dbQuery(req, 'UPDATE enrollments SET deleted_at = NOW(), deleted_by = $1 WHERE student_id = $2 AND deleted_at IS NULL', [req.user?.id ?? null, sRow.id]);
-          await dbQuery(req, 'UPDATE students SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2 AND deleted_at IS NULL', [req.user?.id ?? null, sRow.id]);
+          await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [sRow.id]);
+          await dbQuery(req, 'DELETE FROM students WHERE id = $1', [sRow.id]);
         }
         await recordAudit(pool, {
           actor: req.user,
-          action: 'admission_soft_deleted',
+          action: 'admission_deleted',
           entityType: 'admissions',
           entityId: stu.id,
           changes: { admissionNo: stu.admission_no },
@@ -2181,27 +2168,18 @@ app.delete('/api/students/:id', async (req, res) => {
       let delRes;
       if (isValidInt) {
         delRes = await dbQuery(req, 
-          `UPDATE students SET deleted_at = NOW(), deleted_by = $1
-           WHERE (id = $2 OR student_id_code = $3 OR admission_no = $3) AND deleted_at IS NULL
-           RETURNING *`,
-          [req.user?.id ?? null, numId, String(paramId)]
+          'DELETE FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2 RETURNING *',
+          [numId, String(paramId)]
         );
       } else {
         delRes = await dbQuery(req, 
-          `UPDATE students SET deleted_at = NOW(), deleted_by = $1
-           WHERE (student_id_code = $2 OR admission_no = $2) AND deleted_at IS NULL
-           RETURNING *`,
-          [req.user?.id ?? null, String(paramId)]
+          'DELETE FROM students WHERE student_id_code = $1 OR admission_no = $1 RETURNING *',
+          [String(paramId)]
         );
       }
       deletedRows = delRes.rows || [];
 
-      // Soft-delete enrollments & mark admission student_deleted = TRUE (preserving fee_payments)
       for (const stu of deletedRows) {
-        await dbQuery(req, 'UPDATE enrollments SET deleted_at = NOW(), deleted_by = $1 WHERE student_id = $2 AND deleted_at IS NULL', [
-          req.user?.id ?? null,
-          stu.id,
-        ]);
         const cleanStuPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
         if (stu.admission_no || cleanStuPhone) {
           await dbQuery(req, 
@@ -2214,7 +2192,7 @@ app.delete('/api/students/:id', async (req, res) => {
         }
         await recordAudit(pool, {
           actor: req.user,
-          action: 'student_soft_deleted',
+          action: 'student_deleted',
           entityType: 'students',
           entityId: stu.id,
           changes: { studentIdCode: stu.student_id_code, admissionNo: stu.admission_no },
@@ -2622,20 +2600,13 @@ app.delete('/api/trainers/:id', async (req, res) => {
     const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
 
     if (isValidInt) {
-      await dbQuery(req, 'UPDATE trainers SET deleted_at = NOW(), deleted_by = $1 WHERE (id = $2 OR employee_id = $3) AND deleted_at IS NULL', [
-        req.user?.id ?? null,
-        numId,
-        String(rawId),
-      ]);
+      await dbQuery(req, 'DELETE FROM trainers WHERE id = $1 OR employee_id = $2', [numId, String(rawId)]);
     } else {
-      await dbQuery(req, 'UPDATE trainers SET deleted_at = NOW(), deleted_by = $1 WHERE employee_id = $2 AND deleted_at IS NULL', [
-        req.user?.id ?? null,
-        String(rawId),
-      ]);
+      await dbQuery(req, 'DELETE FROM trainers WHERE employee_id = $1', [String(rawId)]);
     }
     await recordAudit(pool, {
       actor: req.user,
-      action: 'trainer_soft_deleted',
+      action: 'trainer_deleted',
       entityType: 'trainers',
       entityId: rawId,
       req,
