@@ -68,7 +68,6 @@ app.get('/api/public/courses', publicReadLimiter, async (req, res) => {
       `SELECT id, name, duration_weeks AS "durationWeeks"
        FROM courses
        WHERE COALESCE(is_active, TRUE) = TRUE
-         AND deleted_at IS NULL
        ORDER BY id ASC`
     );
     return res.json(result.rows);
@@ -154,37 +153,28 @@ app.get('/api/health', async (req, res) => {
 const cleanupDuplicateLeads = async (req = null) => {
   try {
     await dbQuery(req, `
-      UPDATE leads
-      SET deleted_at = NOW(), deleted_by = $1
-      WHERE deleted_at IS NULL
-      AND id NOT IN (
+      DELETE FROM leads
+      WHERE id NOT IN (
         SELECT MAX(id)
         FROM leads
-        WHERE deleted_at IS NULL
         GROUP BY RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
       )
       AND phone IS NOT NULL
       AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
-    `, [req?.user?.id ?? null]);
+    `);
 
-    // Mark any leads that have already been converted into confirmed admissions
+    // Strictly remove any leads that have already been converted into confirmed admissions
     await dbQuery(req, `
-      UPDATE leads
-      SET converted_at = COALESCE(converted_at, NOW()),
-          lead_status = 'Converted'
-      WHERE deleted_at IS NULL
-      AND converted_at IS NULL
-      AND (
-        (
-          phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
-          RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
-            SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
-            FROM admissions
-            WHERE deleted_at IS NULL AND phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
-          )
+      DELETE FROM leads
+      WHERE (
+        phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
+        RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
+          SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
+          FROM admissions
+          WHERE phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
         )
-        OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
       )
+      OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
     `).catch(() => null);
   } catch (err) {
     console.warn('Cleanup duplicate leads warning:', err.message);
@@ -430,10 +420,10 @@ app.get('/api/dashboard/stats', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
     const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM courses WHERE deleted_at IS NULL ORDER BY id ASC'),
-      dbQuery(req, 'SELECT * FROM batches WHERE deleted_at IS NULL ORDER BY id ASC'),
-      dbQuery(req, 'SELECT * FROM leads WHERE deleted_at IS NULL AND converted_at IS NULL ORDER BY id DESC'),
-      dbQuery(req, 'SELECT * FROM admissions WHERE deleted_at IS NULL AND student_deleted IS NOT TRUE ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
       dbQuery(req, `
         SELECT
           s.id,
@@ -476,13 +466,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
           ORDER BY (admission_no = s.admission_no) DESC, id DESC
           LIMIT 1
         ) a ON true
-          LEFT JOIN LATERAL (
+        LEFT JOIN LATERAL (
           SELECT fee_amount
           FROM courses
-          WHERE deleted_at IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
+          WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
           LIMIT 1
         ) ac ON true
-        WHERE s.deleted_at IS NULL
         ORDER BY s.id DESC
       `),
       dbQuery(req, `
@@ -502,7 +491,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
         LEFT JOIN courses c ON e.course_id = c.id
         ORDER BY f.id DESC
       `),
-      dbQuery(req, 'SELECT * FROM trainers WHERE deleted_at IS NULL ORDER BY id ASC')
+      dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC')
     ]);
 
     const courses = coursesRes.rows.map(r => {
@@ -684,7 +673,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
 app.get('/api/leads', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const result = await dbQuery(req, 'SELECT * FROM leads WHERE deleted_at IS NULL AND converted_at IS NULL ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC');
     const seenPhones = new Set();
     const leads = [];
     for (const r of result.rows) {
@@ -1091,17 +1080,16 @@ app.post('/api/leads/:id/calls', async (req, res) => {
 app.get('/api/courses', async (req, res) => {
   try {
     const [coursesRes, studentsRes, admissionsRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM courses WHERE deleted_at IS NULL ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
       dbQuery(req, `
         SELECT s.id, s.student_id_code, s.admission_no, s.phone,
                COALESCE(NULLIF(s.course, ''), c.name, a.course) as course
         FROM students s
-        LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+        LEFT JOIN enrollments e ON s.id = e.student_id
         LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN admissions a ON a.deleted_at IS NULL AND (s.admission_no = a.admission_no OR s.phone = a.phone)
-        WHERE s.deleted_at IS NULL
+        LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
       `),
-      dbQuery(req, 'SELECT id, admission_no, phone, student_name, course, status FROM admissions WHERE deleted_at IS NULL')
+      dbQuery(req, 'SELECT id, admission_no, phone, student_name, course, status FROM admissions')
     ]);
 
     const courses = coursesRes.rows.map(r => {
@@ -1232,7 +1220,7 @@ app.delete('/api/courses/:id', async (req, res) => {
 // ==========================================
 app.get('/api/batches', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM batches WHERE deleted_at IS NULL ORDER BY id ASC');
+    const result = await dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC');
     const batches = result.rows.map(r => ({
       id: r.id,
       name: r.batch_name,
@@ -1327,7 +1315,7 @@ app.delete('/api/batches/:id', async (req, res) => {
 // ==========================================
 app.get('/api/admissions', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE deleted_at IS NULL AND COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
     const formatted = result.rows.map(r => ({
       id: r.id,
       admissionNo: r.admission_no,
@@ -1505,18 +1493,14 @@ app.post('/api/admissions', async (req, res) => {
       );
     }
 
-    // 5. Mark converted lead so it never appears in the active leads pipeline again
+    // 5. Remove converted lead from leads table so it never appears in the leads pipeline again
     if (cleanLast10 || studentName) {
       await dbQuery(req, 
-        `UPDATE leads
-         SET converted_at = NOW(), lead_status = 'Converted'
-         WHERE deleted_at IS NULL
-         AND (
-           ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
-           OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))
-         )`,
+        `DELETE FROM leads
+         WHERE ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
+            OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))`,
         [cleanLast10 || '', studentName || '']
-      ).catch(e => console.warn('Lead conversion update error upon admission:', e.message));
+      ).catch(e => console.warn('Lead removal error upon admission:', e.message));
     }
 
     const admRow = admResult.rows[0];
@@ -1718,25 +1702,23 @@ app.get('/api/students', async (req, res) => {
         COALESCE(b.batch_name, a.batch) AS batch,
         TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
       FROM students s
-      LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+      LEFT JOIN enrollments e ON s.id = e.student_id
       LEFT JOIN courses c ON e.course_id = c.id
       LEFT JOIN batches b ON e.batch_id = b.id
       LEFT JOIN LATERAL (
         SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
         FROM admissions
-        WHERE deleted_at IS NULL
-          AND (admission_no = s.admission_no
-           OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone))
+        WHERE admission_no = s.admission_no
+           OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
         ORDER BY (admission_no = s.admission_no) DESC, id DESC
         LIMIT 1
       ) a ON true
       LEFT JOIN LATERAL (
         SELECT fee_amount
         FROM courses
-        WHERE deleted_at IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
+        WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
         LIMIT 1
       ) ac ON true
-      WHERE s.deleted_at IS NULL
       ORDER BY s.id DESC
     `);
 
@@ -2381,7 +2363,7 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
 // ==========================================
 app.get('/api/trainers', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM trainers WHERE deleted_at IS NULL ORDER BY id ASC');
+    const result = await dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC');
     const trainers = result.rows.map(t => ({
       id: t.id,
       employeeId: t.employee_id,
