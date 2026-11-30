@@ -702,7 +702,7 @@ app.get('/api/leads', async (req, res) => {
     }
     res.json({ success: true, data: leads });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -845,7 +845,7 @@ app.post('/api/leads', async (req, res) => {
       },
     });
   } catch (err) {
-    console.warn('âš ï¸ PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
+    console.warn('Ã¢Å¡Â Ã¯Â¸Â PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to submit inquiry' });
   }
 });
@@ -880,7 +880,7 @@ app.put('/api/leads/:id', async (req, res) => {
     }
     res.json({ success: true, lead: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1042,7 +1042,7 @@ app.post('/api/leads/bulk', async (req, res) => {
     }
     res.status(201).json({ success: true, count: added.length, leads: added, errors });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1056,7 +1056,7 @@ app.post('/api/leads/:id/notes', async (req, res) => {
     );
     res.status(201).json({ success: true, note: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1070,7 +1070,7 @@ app.post('/api/leads/:id/calls', async (req, res) => {
     );
     res.status(201).json({ success: true, call: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1112,7 +1112,7 @@ app.get('/api/courses', async (req, res) => {
     });
     res.json({ success: true, data: courses });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1144,7 +1144,7 @@ app.post('/api/courses', async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1166,7 +1166,7 @@ app.put('/api/courses/:id', async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
     res.json({ success: true, course: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1234,7 +1234,7 @@ app.get('/api/batches', async (req, res) => {
     }));
     res.json({ success: true, data: batches });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1265,7 +1265,7 @@ app.post('/api/batches', async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1288,7 +1288,7 @@ app.put('/api/batches/:id', async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
     res.json({ success: true, batch: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1662,7 +1662,7 @@ app.delete('/api/admissions/:id', async (req, res) => {
     res.json({ success: true, message: 'Admission deleted successfully' });
   } catch (err) {
     console.error('Error deleting admission:', err.message);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1736,7 +1736,7 @@ app.get('/api/students', async (req, res) => {
 
     res.json({ success: true, count: students.length, data: students });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2135,7 +2135,7 @@ app.put('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error updating student:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2183,7 +2183,7 @@ app.delete('/api/students/:id', async (req, res) => {
       }
     } catch (dbErr) {
       console.error('PostgreSQL student delete error:', dbErr.message);
-      return res.status(500).json({ success: false, error: dbErr.message });
+      return res.status(500).json({ success: false, error: 'Failed to delete student' });
     }
 
     if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
@@ -2210,7 +2210,7 @@ app.delete('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error deleting student:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2222,7 +2222,7 @@ app.get('/api/fees', async (req, res) => {
     const result = await dbQuery(req, 'SELECT * FROM fee_payments ORDER BY id DESC');
     res.json({ success: true, data: result.rows });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2384,7 +2384,7 @@ app.get('/api/trainers', async (req, res) => {
     }));
     res.json({ success: true, data: trainers });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2456,7 +2456,7 @@ app.post('/api/trainers', async (req, res) => {
 
     res.status(201).json({ success: true, trainer: trainerFormatted });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2571,7 +2571,7 @@ app.put('/api/trainers/:id', async (req, res) => {
     res.json({ success: true, trainer: trainerFormatted });
   } catch (err) {
     console.error('Error updating trainer:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2614,7 +2614,7 @@ app.use((err, req, res, _next) => {
 
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`ðŸš€ Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    console.log(`Ã°Å¸Å¡â‚¬ Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
   });
 }
 
