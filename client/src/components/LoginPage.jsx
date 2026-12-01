@@ -14,8 +14,13 @@ import {
   EyeOff,
   Users,
   GraduationCap,
-  CreditCard,
   ArrowRight,
+  TrendingUp,
+  CalendarCheck,
+  Receipt,
+  MessagesSquare,
+  ArrowUpRight,
+  Sparkles,
 } from 'lucide-react';
 import { setCsrfToken } from '../utils/api';
 
@@ -24,6 +29,8 @@ export default function LoginPage({ onLoginSuccess }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [keepSignedIn, setKeepSignedIn] = useState(true);
+  const [showForgotNote, setShowForgotNote] = useState(false);
   const [code, setCode] = useState('');
   const [enrollData, setEnrollData] = useState(null);
   const [recoveryCodes, setRecoveryCodes] = useState([]);
@@ -133,93 +140,145 @@ export default function LoginPage({ onLoginSuccess }) {
   };
 
   return (
-    <div className="min-h-screen w-full bg-white grid grid-cols-1 lg:grid-cols-12">
-      {/* Left Full-Height Brand Hero Panel */}
-      <div className="lg:col-span-7 bg-gradient-to-br from-indigo-600 via-indigo-800 to-slate-950 p-8 sm:p-12 xl:p-16 text-white flex flex-col justify-between relative overflow-hidden">
-        {/* Subtle decorative grid & ambient glows */}
+    <div className="min-h-screen w-full bg-white grid grid-cols-1 lg:grid-cols-2">
+      {/* Left 50% — Orbital CRM Showcase */}
+      <div className="relative overflow-hidden bg-[#211955] text-white p-8 sm:p-10 xl:p-12 flex flex-col justify-between min-h-[420px] lg:min-h-screen">
+        {/* Layered ambient radial glows */}
         <div
-          className="pointer-events-none absolute inset-0 opacity-15"
+          className="pointer-events-none absolute inset-0"
           style={{
-            backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.35) 1px, transparent 0)',
-            backgroundSize: '28px 28px',
+            background:
+              'radial-gradient(circle at 50% 42%, rgba(99, 70, 215, 0.42) 0%, rgba(45, 33, 118, 0.55) 45%, rgba(22, 16, 63, 0.96) 100%)',
           }}
         />
-        <div className="pointer-events-none absolute -right-24 -top-24 w-96 h-96 rounded-full bg-indigo-400/25 blur-3xl" />
-        <div className="pointer-events-none absolute -left-24 -bottom-24 w-96 h-96 rounded-full bg-violet-500/20 blur-3xl" />
+        <div className="pointer-events-none absolute -top-28 -left-28 w-80 h-80 rounded-full bg-violet-500/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 -right-28 w-96 h-96 rounded-full bg-indigo-500/20 blur-3xl" />
 
-        <div className="relative flex items-center justify-between">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-xl">
-              <School className="w-6 h-6 text-white" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">EduPulse CRM</h1>
-              <p className="text-xs text-indigo-200 font-medium">Institute Management Platform</p>
-            </div>
-          </div>
-          <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-indigo-100 backdrop-blur-xs">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            Production Secure
+        {/* Top-left eyebrow */}
+        <div className="relative z-10">
+          <span className="text-[11px] font-semibold tracking-[0.2em] uppercase text-indigo-200/75">
+            Your Connected CRM Workspace
           </span>
         </div>
 
-        <div className="relative my-10 lg:my-0 max-w-xl">
-          <h2 className="text-3xl sm:text-4xl xl:text-[42px] font-extrabold leading-[1.15] tracking-tight">
-            Manage admissions, batches, and fees{' '}
-            <span className="text-indigo-200">in one unified workspace.</span>
-          </h2>
-          <p className="mt-4 text-sm sm:text-base text-indigo-100/80 leading-relaxed">
-            Built for directors, counselors, and faculty to track every inquiry from first call to graduation.
-          </p>
+        {/* Center Orbital Constellation */}
+        <div className="relative z-10 flex flex-col items-center justify-center my-8 lg:my-0">
+          <div className="relative w-[300px] h-[300px] sm:w-[370px] sm:h-[370px] flex items-center justify-center">
+            {/* Outer & inner orbital rings */}
+            <div className="absolute inset-3 sm:inset-4 rounded-full border border-white/15" />
+            <div className="absolute inset-12 sm:inset-14 rounded-full border border-white/10" />
 
-          <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="bg-white/10 border border-white/15 rounded-2xl p-4 backdrop-blur-sm">
-              <div className="w-9 h-9 rounded-xl bg-indigo-500/40 flex items-center justify-center mb-3">
-                <Users className="w-4 h-4 text-white" />
-              </div>
-              <p className="text-xs font-bold">Leads Pipeline</p>
-              <p className="text-[11px] text-indigo-100/75 mt-1">QR capture & follow-up tracking</p>
+            {/* Subtle 4-point sparkles on the orbit */}
+            <Sparkles className="w-3.5 h-3.5 text-indigo-200/60 absolute top-2 left-1/2 -translate-x-1/2" />
+            <Sparkles className="w-3 h-3 text-violet-200/50 absolute bottom-3 left-1/2 -translate-x-1/2" />
+            <Sparkles className="w-3 h-3 text-indigo-200/45 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Sparkles className="w-3.5 h-3.5 text-violet-200/55 absolute right-3 top-1/2 -translate-y-1/2" />
+
+            {/* 6 Floating 3D Lavender Icon Tiles */}
+            {/* Top-left: Leads */}
+            <div
+              title="Leads & Inquiries"
+              className="absolute top-[6%] left-[15%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center -rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <Users className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
             </div>
 
-            <div className="bg-white/10 border border-white/15 rounded-2xl p-4 backdrop-blur-sm">
-              <div className="w-9 h-9 rounded-xl bg-indigo-500/40 flex items-center justify-center mb-3">
-                <GraduationCap className="w-4 h-4 text-white" />
-              </div>
-              <p className="text-xs font-bold">Students & Batches</p>
-              <p className="text-[11px] text-indigo-100/75 mt-1">Role-scoped academic records</p>
+            {/* Top-right: Analytics */}
+            <div
+              title="Conversion Analytics"
+              className="absolute top-[6%] right-[15%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <TrendingUp className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
             </div>
 
-            <div className="bg-white/10 border border-white/15 rounded-2xl p-4 backdrop-blur-sm">
-              <div className="w-9 h-9 rounded-xl bg-indigo-500/40 flex items-center justify-center mb-3">
-                <CreditCard className="w-4 h-4 text-white" />
-              </div>
-              <p className="text-xs font-bold">Fee & Receipts</p>
-              <p className="text-[11px] text-indigo-100/75 mt-1">Immutable ledger & audit trail</p>
+            {/* Mid-left: Students */}
+            <div
+              title="Students & Batches"
+              className="absolute top-[41%] left-[1%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center -rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <GraduationCap className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
             </div>
+
+            {/* Mid-right: Schedule / Follow-ups */}
+            <div
+              title="Follow-ups & Schedules"
+              className="absolute top-[41%] right-[1%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <CalendarCheck className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
+            </div>
+
+            {/* Bottom-left: Fee Receipts */}
+            <div
+              title="Fees & Receipts"
+              className="absolute bottom-[6%] left-[17%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <Receipt className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
+            </div>
+
+            {/* Bottom-right: Communications */}
+            <div
+              title="Lead Timeline & Messaging"
+              className="absolute bottom-[6%] right-[17%] w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#f3efff] border border-white/80 flex items-center justify-center -rotate-6 shadow-[0_7px_0_0_#c4b5fd,0_18px_30px_-6px_rgba(12,8,40,0.65)] transition-transform duration-300 hover:-translate-y-1"
+            >
+              <MessagesSquare className="w-6 h-6 sm:w-7 sm:h-7 text-[#6344e6]" strokeWidth={1.8} />
+            </div>
+
+            {/* Center Brand Hub */}
+            <div className="relative z-10 flex flex-col items-center text-center">
+              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#7c5cff] to-[#5a3de0] border border-white/25 flex items-center justify-center shadow-[0_14px_35px_-5px_rgba(99,68,230,0.75)]">
+                <School className="w-7 h-7 text-white" strokeWidth={1.9} />
+              </div>
+              <h1 className="mt-3 text-xl font-bold tracking-tight text-white">EduPulse CRM</h1>
+              <p className="text-[11px] font-medium text-indigo-200/80">Institute Management Platform</p>
+            </div>
+          </div>
+
+          {/* Centered Hero Copy */}
+          <div className="mt-6 text-center max-w-md px-4">
+            <h2 className="text-2xl sm:text-3xl xl:text-[34px] font-bold leading-[1.18] tracking-tight text-white">
+              Good relationships. Great outcomes.
+            </h2>
+            <p className="mt-2.5 text-sm text-indigo-200/75">
+              Your people, pipeline, and progress — connected.
+            </p>
           </div>
         </div>
 
-        <div className="relative pt-6 border-t border-white/15 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-200/80">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
-            <span>Protected by Argon2id Auth, CSRF & Row-Level Security</span>
-          </div>
-          <span className="text-[11px] text-indigo-200/60">EduPulse Academy</span>
+        {/* Bottom-left footer */}
+        <div className="relative z-10 flex items-center justify-between text-xs text-indigo-200/65">
+          <span>EduPulse Academy</span>
+          <span className="hidden sm:inline text-[11px] text-indigo-200/50">Argon2id &bull; RLS Protected</span>
         </div>
       </div>
 
-      {/* Right Full-Height Sign-In Panel */}
-      <div className="lg:col-span-5 p-8 sm:p-12 xl:p-16 flex flex-col justify-center bg-slate-50/40">
-        <div className="max-w-md w-full mx-auto bg-white p-7 sm:p-9 rounded-3xl border border-slate-200/80 shadow-xl shadow-slate-200/50">
+      {/* Right 50% — Crisp Minimalist Sign-In Canvas */}
+      <div className="bg-white p-6 sm:p-10 xl:p-12 flex flex-col justify-between min-h-screen">
+        {/* Top-right helper link */}
+        <div className="flex justify-end">
+          <div className="text-xs text-slate-400 flex items-center gap-1.5">
+            <span>Need a hand?</span>
+            <a
+              href="#inquire"
+              className="inline-flex items-center gap-0.5 font-semibold text-slate-700 hover:text-[#6344e6] transition-colors"
+            >
+              Get help <ArrowUpRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+
+        {/* Centered Form */}
+        <div className="w-full max-w-[380px] mx-auto my-8">
           {step === 'credentials' && (
             <>
               <div className="mb-7">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-semibold border border-indigo-100 mb-3">
-                  <Lock className="w-3 h-3" /> Staff Portal
+                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#f4f1fe] text-[#6344e6] text-[11px] font-semibold">
+                  Staff Portal
                 </span>
-                <h2 className="text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight">Welcome back</h2>
+                <h2 className="mt-3.5 text-[26px] sm:text-[28px] font-bold text-slate-900 tracking-tight leading-tight">
+                  Sign in to your workspace
+                </h2>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1.5">
-                  Sign in with your staff email and password to continue.
+                  Welcome back. Let&apos;s pick where you left off.
                 </p>
               </div>
 
@@ -230,31 +289,27 @@ export default function LoginPage({ onLoginSuccess }) {
                 </div>
               )}
 
-              <form onSubmit={handleLogin} className="space-y-5">
+              <form onSubmit={handleLogin} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Staff Email
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Staff email
                   </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@edupulse.org"
-                      className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition-all"
-                    />
-                  </div>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@edupulse.org"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6] transition-all"
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     Password
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
@@ -262,7 +317,7 @@ export default function LoginPage({ onLoginSuccess }) {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
-                      className="w-full pl-10 pr-11 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition-all"
+                      className="w-full pl-3.5 pr-10 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6] transition-all"
                     />
                     <button
                       type="button"
@@ -275,10 +330,35 @@ export default function LoginPage({ onLoginSuccess }) {
                   </div>
                 </div>
 
+                <div className="flex items-center justify-between pt-0.5">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-500 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepSignedIn}
+                      onChange={(e) => setKeepSignedIn(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-[#6344e6] focus:ring-[#6344e6]"
+                    />
+                    Keep me signed in
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotNote((prev) => !prev)}
+                    className="text-xs font-medium text-[#6344e6] hover:text-[#5235cc] transition-colors"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+
+                {showForgotNote && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 leading-relaxed">
+                    Please contact your Institute Director to reset your staff password from Staff Management.
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-3 px-4 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 disabled:opacity-60 text-white font-semibold text-sm rounded-xl shadow-lg shadow-indigo-600/25 transition-all flex items-center justify-center gap-2"
+                  className="w-full mt-1 py-2.5 px-4 bg-[#6344e6] hover:bg-[#5335d4] disabled:opacity-60 text-white font-semibold text-sm rounded-xl shadow-md shadow-[#6344e6]/20 transition-all flex items-center justify-center gap-2"
                 >
                   {loading ? (
                     <>
@@ -287,20 +367,25 @@ export default function LoginPage({ onLoginSuccess }) {
                     </>
                   ) : (
                     <>
-                      Sign In
+                      Sign in
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
                 </button>
               </form>
 
-              <div className="mt-7 pt-5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                <span>Prospective student?</span>
+              <p className="mt-4 text-center text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
+                <Lock className="w-3 h-3" />
+                Secure access for institute staff
+              </p>
+
+              <div className="mt-6 px-4 py-3.5 rounded-xl bg-[#faf9fe] border border-slate-100 flex items-center justify-between text-xs">
+                <span className="text-slate-500">Prospective student?</span>
                 <a
                   href="#inquire"
-                  className="font-semibold text-indigo-600 hover:text-indigo-700 transition-colors"
+                  className="inline-flex items-center gap-1 font-semibold text-[#6344e6] hover:text-[#5335d4] transition-colors"
                 >
-                  Open Inquiry Form →
+                  Open Inquiry Form <ArrowUpRight className="w-3.5 h-3.5" />
                 </a>
               </div>
             </>
@@ -442,8 +527,14 @@ export default function LoginPage({ onLoginSuccess }) {
                 </button>
               </div>
             )}
-          </div>
+        </div>
+
+        {/* Bottom centered production indicator */}
+        <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          <span>Production Secure</span>
         </div>
       </div>
+    </div>
   );
 }
