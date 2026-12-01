@@ -5,6 +5,19 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool, isConnected } from './db.js';
+import {
+  createNotification,
+  markAsRead,
+  markAllAsRead,
+  ensureNotificationsTable,
+  checkLeadFollowUpNotification,
+  syncDueAndOverdueNotifications,
+  isValidEmployeeAssignee,
+  isConvertedLeadStatus,
+  isTerminalLeadStatus,
+  formatINR,
+  toISTDateStr
+} from './notificationHelper.js';
 
 dotenv.config();
 
@@ -664,14 +677,58 @@ app.post('/api/leads', async (req, res) => {
       }
     }
 
+    const safeNewFollowUp = parseSafeFollowUpDate(nextFollowUpDate);
     const result = await pool.query(
       `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
-      [name, phone, email || '', city || '', qualification || '', college || '', course || '', source || 'Website', counselor || 'Admissions Desk', status || 'New', priority || 'Warm', nextFollowUpDate || null, notes || '']
+      [name, phone, email || '', city || '', qualification || '', college || '', course || '', source || 'Website', counselor || 'Admissions Desk', status || 'New', priority || 'Warm', safeNewFollowUp, notes || '']
     );
 
     const r = result.rows[0];
+
+    // Notification triggers for newly created lead
+    try {
+      const leadCourse = r.interested_course || 'Program Inquiry';
+      const leadMeta = {
+        leadId: r.id,
+        leadName: r.full_name,
+        phone: r.phone,
+        course: r.interested_course || '',
+        counselor: r.assigned_counsellor || ''
+      };
+
+      await createNotification({
+        type: 'lead',
+        title: `New lead received: ${r.full_name}`,
+        description: `${leadCourse} via ${r.lead_source || 'Website'}${r.phone ? ` • ${r.phone}` : ''}`,
+        category: 'Leads & Admissions',
+        related_id: r.id,
+        entity_type: 'lead',
+        event_key: `lead_received:${r.id}`,
+        metadata: leadMeta
+      });
+
+      if (isValidEmployeeAssignee(r.assigned_counsellor)) {
+        await createNotification({
+          type: 'lead',
+          title: `New lead assigned: ${r.full_name}`,
+          description: `Assigned to ${r.assigned_counsellor}${r.interested_course ? ` for ${r.interested_course}` : ''}.`,
+          category: 'Leads & Admissions',
+          related_id: r.id,
+          entity_type: 'lead',
+          event_key: `lead_assigned:${r.id}:${r.assigned_counsellor.trim().toLowerCase()}`,
+          metadata: leadMeta
+        });
+      }
+
+      if (r.next_follow_up_date) {
+        await checkLeadFollowUpNotification(r);
+      }
+    } catch (notifErr) {
+      console.warn('Lead creation notification warning:', notifErr.message);
+    }
+
     const newLead = {
       id: r.id,
       name: r.full_name,
@@ -718,6 +775,16 @@ app.put('/api/leads/:id', async (req, res) => {
     const leadId = parseInt(req.params.id, 10);
     const { name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate, notes } = req.body;
 
+    const prevRes = await pool.query('SELECT * FROM leads WHERE id = $1', [leadId]);
+    if (prevRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+    const oldLead = prevRes.rows[0];
+
+    const parsedFollowUp = nextFollowUpDate !== undefined && nextFollowUpDate !== null && String(nextFollowUpDate).trim() !== ''
+      ? parseSafeFollowUpDate(nextFollowUpDate)
+      : null;
+
     const result = await pool.query(
       `UPDATE leads SET
         full_name = COALESCE($1, full_name),
@@ -735,13 +802,77 @@ app.put('/api/leads/:id', async (req, res) => {
         notes = COALESCE($13, notes)
        WHERE id = $14
        RETURNING *`,
-      [name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate || null, notes, leadId]
+      [
+        name ?? null,
+        phone ?? null,
+        email ?? null,
+        city ?? null,
+        qualification ?? null,
+        college ?? null,
+        course ?? null,
+        source ?? null,
+        counselor ?? null,
+        status ?? null,
+        priority ?? null,
+        parsedFollowUp,
+        notes ?? null,
+        leadId
+      ]
     );
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Lead not found' });
+    const updatedLead = result.rows[0];
+
+    try {
+      const leadMeta = {
+        leadId: updatedLead.id,
+        leadName: updatedLead.full_name,
+        phone: updatedLead.phone,
+        course: updatedLead.interested_course || '',
+        counselor: updatedLead.assigned_counsellor || ''
+      };
+
+      // Trigger assignment notification ONLY if counselor actually changed to a valid employee
+      const oldCounselor = String(oldLead.assigned_counsellor || '').trim();
+      const newCounselor = String(updatedLead.assigned_counsellor || '').trim();
+      if (newCounselor.toLowerCase() !== oldCounselor.toLowerCase() && isValidEmployeeAssignee(newCounselor)) {
+        await createNotification({
+          type: 'lead',
+          title: `New lead assigned: ${updatedLead.full_name}`,
+          description: `Lead assigned to ${newCounselor}${updatedLead.interested_course ? ` (${updatedLead.interested_course})` : ''}.`,
+          category: 'Leads & Admissions',
+          related_id: updatedLead.id,
+          entity_type: 'lead',
+          metadata: leadMeta
+        });
+      }
+
+      // Trigger conversion notification ONLY on transition into converted/admitted status
+      const wasConverted = isConvertedLeadStatus(oldLead.lead_status);
+      const isNowConverted = isConvertedLeadStatus(updatedLead.lead_status);
+      if (!wasConverted && isNowConverted) {
+        await pool.query('UPDATE leads SET converted_at = COALESCE(converted_at, now()) WHERE id = $1', [updatedLead.id]).catch(() => null);
+        await createNotification({
+          type: 'admission',
+          title: `Lead converted into admission: ${updatedLead.full_name}`,
+          description: `${updatedLead.interested_course || 'Program'} inquiry converted to admission.`,
+          category: 'Leads & Admissions',
+          related_id: updatedLead.id,
+          entity_type: 'lead',
+          event_key: `lead_converted:${updatedLead.id}`,
+          metadata: leadMeta
+        });
+      } else {
+        const oldFollowUp = toISTDateStr(oldLead.next_follow_up_date);
+        const newFollowUp = toISTDateStr(updatedLead.next_follow_up_date);
+        if (newFollowUp && newFollowUp !== oldFollowUp && !isTerminalLeadStatus(updatedLead.lead_status)) {
+          await checkLeadFollowUpNotification(updatedLead);
+        }
+      }
+    } catch (notifErr) {
+      console.warn('Lead update notification warning:', notifErr.message);
     }
-    res.json({ success: true, lead: result.rows[0] });
+
+    res.json({ success: true, lead: updatedLead });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -862,6 +993,45 @@ app.post('/api/leads/bulk', async (req, res) => {
             [r.id, String(lead.notes).trim(), String(lead.counselor || 'Imported').trim().slice(0, 100)]
           ).catch(() => null);
         }
+
+        // Trigger notifications for newly inserted bulk lead
+        try {
+          const leadMeta = {
+            leadId: r.id,
+            leadName: r.full_name,
+            phone: r.phone,
+            course: r.interested_course || '',
+            counselor: r.assigned_counsellor || ''
+          };
+          await createNotification({
+            type: 'lead',
+            title: `New lead received: ${r.full_name}`,
+            description: `${r.interested_course || 'Program Inquiry'} via ${r.lead_source || 'Website'}${r.phone ? ` • ${r.phone}` : ''}`,
+            category: 'Leads & Admissions',
+            related_id: r.id,
+            entity_type: 'lead',
+            event_key: `lead_received:${r.id}`,
+            metadata: leadMeta
+          });
+          if (isValidEmployeeAssignee(r.assigned_counsellor)) {
+            await createNotification({
+              type: 'lead',
+              title: `New lead assigned: ${r.full_name}`,
+              description: `Assigned to ${r.assigned_counsellor}${r.interested_course ? ` for ${r.interested_course}` : ''}.`,
+              category: 'Leads & Admissions',
+              related_id: r.id,
+              entity_type: 'lead',
+              event_key: `lead_assigned:${r.id}:${r.assigned_counsellor.trim().toLowerCase()}`,
+              metadata: leadMeta
+            });
+          }
+          if (r.next_follow_up_date) {
+            await checkLeadFollowUpNotification(r);
+          }
+        } catch (notifErr) {
+          console.warn('Bulk lead notification warning:', notifErr.message);
+        }
+
         added.push({
           id: r.id,
           name: r.full_name,
@@ -909,11 +1079,26 @@ app.post('/api/leads/:id/notes', async (req, res) => {
 app.post('/api/leads/:id/calls', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
-    const { outcome, duration, notes, counselor } = req.body;
+    const { outcome, duration, notes, counselor, nextFollowUpDate } = req.body;
     const result = await pool.query(
       'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
     );
+
+    if (nextFollowUpDate) {
+      const parsedNext = parseSafeFollowUpDate(nextFollowUpDate);
+      if (parsedNext) {
+        const updatedLeadRes = await pool.query(
+          'UPDATE leads SET next_follow_up_date = $1 WHERE id = $2 RETURNING *',
+          [parsedNext, leadId]
+        );
+        const leadRow = updatedLeadRes.rows[0];
+        if (leadRow && !isTerminalLeadStatus(leadRow.lead_status)) {
+          await checkLeadFollowUpNotification(leadRow).catch(() => null);
+        }
+      }
+    }
+
     res.status(201).json({ success: true, call: result.rows[0] });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1296,6 +1481,28 @@ app.post('/api/admissions', async (req, res) => {
     const numPaid = Number(admissionFeePaid) || 0;
     const numDue = Math.max(0, numNetFee - numPaid);
 
+    // Check BEFORE deleting whether this admission is a lead conversion
+    let matchedLead = null;
+    try {
+      const leadIdNum = req.body.leadId && Number.isFinite(Number(req.body.leadId)) ? Number(req.body.leadId) : null;
+      const leadCheck = await pool.query(
+        `SELECT id, full_name, phone, interested_course
+         FROM leads
+         WHERE deleted_at IS NULL
+           AND (
+             ($1::int IS NOT NULL AND id = $1)
+             OR ($2 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
+             OR ($2 = '' AND $3 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($3)))
+           )
+         ORDER BY (CASE WHEN $1::int IS NOT NULL AND id = $1 THEN 0 ELSE 1 END), id DESC
+         LIMIT 1`,
+        [leadIdNum, cleanLast10 || '', studentName || '']
+      );
+      matchedLead = leadCheck.rows[0] || null;
+    } catch (leadLookupErr) {
+      console.warn('Lead lookup before admission warning:', leadLookupErr.message);
+    }
+
     // 1. Insert into admissions table
     const admResult = await pool.query(
       `INSERT INTO admissions (admission_no, application_no, student_name, phone, email, guardian_name, guardian_phone, address, course, batch, duration, admission_date, total_course_fee, discount, discount_reason, net_fee, admission_fee_paid, fee_due, payment_plan, status, counselor, notes)
@@ -1344,15 +1551,16 @@ app.post('/api/admissions', async (req, res) => {
     }
 
     // 4. If fee paid, insert receipt
+    let admissionReceiptNo = null;
     if (numPaid > 0) {
       const feeCountRes = await pool.query('SELECT COUNT(*) FROM fee_payments');
       const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
-      const receiptNo = `RCP-2026-${rcpSeq}`;
+      admissionReceiptNo = `RCP-2026-${rcpSeq}`;
       await pool.query(
-        `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, notes, student_id_code_snapshot, student_name_snapshot, course_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (receipt_no) DO NOTHING`,
-        [enrollmentId, receiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT']
+        [enrollmentId, admissionReceiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT', studentIdCode, studentName, course]
       );
     }
 
@@ -1367,6 +1575,84 @@ app.post('/api/admissions', async (req, res) => {
     }
 
     const admRow = admResult.rows[0];
+
+    // Emit admission / conversion / payment notifications
+    try {
+      const admMeta = {
+        admissionId: admRow.id,
+        admissionNo: admRow.admission_no,
+        studentId: studentDbId || null,
+        studentIdCode,
+        studentName: admRow.student_name,
+        phone: admRow.phone,
+        course: admRow.course,
+        batch: admRow.batch
+      };
+
+      const isLeadConversion = Boolean(matchedLead || req.body.leadId);
+      if (isLeadConversion) {
+        await createNotification({
+          type: 'admission',
+          title: `Lead converted into admission: ${admRow.student_name}`,
+          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
+          category: 'Leads & Admissions',
+          related_id: admRow.id,
+          entity_type: 'admission',
+          event_key: `lead_converted:${matchedLead ? matchedLead.id : admRow.admission_no}`,
+          metadata: admMeta
+        });
+      } else {
+        await createNotification({
+          type: 'admission',
+          title: `New admission recorded: ${admRow.student_name}`,
+          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
+          category: 'Leads & Admissions',
+          related_id: admRow.id,
+          entity_type: 'admission',
+          event_key: `admission_recorded:${admRow.admission_no}`,
+          metadata: admMeta
+        });
+      }
+
+      if (numPaid > 0) {
+        const payKeySuffix = admissionReceiptNo || admRow.admission_no;
+        if (numDue > 0) {
+          await createNotification({
+            type: 'payment',
+            title: `Partial payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
+            description: `Admission payment recorded for ${admRow.course}. Remaining due: ₹${formatINR(numDue)}.`,
+            category: 'Fees & Payment',
+            related_id: studentDbId || admRow.id,
+            entity_type: 'fee',
+            event_key: `payment_partial:${payKeySuffix}`,
+            metadata: {
+              ...admMeta,
+              receiptNo: admissionReceiptNo,
+              amount: numPaid,
+              remainingDue: numDue
+            }
+          });
+        } else {
+          await createNotification({
+            type: 'payment',
+            title: `Payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
+            description: `Full fee payment cleared for ${admRow.course}${admissionReceiptNo ? ` (${admissionReceiptNo})` : ''}.`,
+            category: 'Fees & Payment',
+            related_id: studentDbId || admRow.id,
+            entity_type: 'fee',
+            event_key: `payment_received:${payKeySuffix}`,
+            metadata: {
+              ...admMeta,
+              receiptNo: admissionReceiptNo,
+              amount: numPaid,
+              remainingDue: 0
+            }
+          });
+        }
+      }
+    } catch (notifErr) {
+      console.warn('Admission notification warning:', notifErr.message);
+    }
     const formattedAdm = {
       id: admRow.id,
       admissionNo: admRow.admission_no,
@@ -2067,38 +2353,177 @@ app.get('/api/fees', async (req, res) => {
 });
 
 app.post('/api/fees', async (req, res) => {
+  let resolvedStudent = null;
+  const { receiptNo, amount, mode, collectedBy, studentId, studentName, transactionId, status } = req.body;
+  const numAmount = Number(amount) || 0;
+
   try {
-    const { receiptNo, amount, mode, collectedBy, studentId } = req.body;
-    const numAmount = Number(amount) || 0;
+    // Resolve student & active enrollment
+    const numStuId = Number(studentId);
+    const isIntStuId = Number.isInteger(numStuId) && numStuId > 0 && numStuId <= 2147483647;
+    if (studentId || studentName) {
+      const stuRes = await pool.query(
+        `SELECT
+           s.id AS student_db_id,
+           s.student_id_code,
+           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+           COALESCE(NULLIF(s.course, ''), c.name) AS course,
+           e.id AS enrollment_id,
+           COALESCE(e.paid_fee, 0) AS paid_fee,
+           COALESCE(e.due_fee, 0) AS due_fee
+         FROM students s
+         LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+         LEFT JOIN courses c ON e.course_id = c.id
+         WHERE s.deleted_at IS NULL
+           AND (
+             ($1::text <> '' AND s.student_id_code = $1)
+             OR ($2::int IS NOT NULL AND s.id = $2)
+             OR ($1::text = '' AND $3::text <> '' AND LOWER(TRIM(CONCAT_WS(' ', s.first_name, s.last_name))) = LOWER(TRIM($3)))
+           )
+         ORDER BY e.id DESC NULLS LAST
+         LIMIT 1`,
+        [studentId ? String(studentId).trim() : '', isIntStuId ? numStuId : null, studentName ? String(studentName).trim() : '']
+      );
+      resolvedStudent = stuRes.rows[0] || null;
+    }
+
+    const effectiveStudentName = (resolvedStudent?.student_name || studentName || 'Student').trim();
+    const effectiveStudentCode = resolvedStudent?.student_id_code || (studentId ? String(studentId) : '');
+    const effectiveCourse = resolvedStudent?.course || req.body.course || 'Tuition Fee';
+    const enrollmentId = resolvedStudent?.enrollment_id || null;
+    const rawStatus = String(status || 'Success').trim().toLowerCase();
+    const isExplicitFailure = ['failed', 'fail', 'error', 'declined', 'rejected'].includes(rawStatus);
+
+    // Handle explicit failed payments or invalid fee amounts
+    if (isExplicitFailure || numAmount <= 0 || (enrollmentId && numAmount > Number(resolvedStudent.due_fee || 0) + 0.01)) {
+      const failReason = isExplicitFailure
+        ? `Payment status was ${status || 'Failed'} via ${mode || 'UPI'}.`
+        : numAmount <= 0
+          ? 'Payment amount must be greater than ₹0.'
+          : `Payment amount ₹${formatINR(numAmount)} exceeds remaining fee due ₹${formatINR(resolvedStudent.due_fee)}.`;
+
+      await createNotification({
+        type: 'payment',
+        title: `Payment failed for ${effectiveStudentName}`,
+        description: `${failReason}${effectiveCourse ? ` (${effectiveCourse})` : ''}`,
+        category: 'Fees & Payment',
+        related_id: resolvedStudent?.student_db_id || null,
+        entity_type: 'fee',
+        metadata: {
+          studentId: resolvedStudent?.student_db_id || null,
+          studentIdCode: effectiveStudentCode,
+          studentName: effectiveStudentName,
+          course: effectiveCourse,
+          amount: numAmount,
+          mode: mode || 'UPI',
+          status: 'Failed'
+        }
+      }).catch(() => null);
+
+      return res.status(400).json({ success: false, message: failReason });
+    }
+
     const countRes = await pool.query('SELECT COUNT(*) FROM fee_payments');
     const rcpSeq = String(Number(countRes.rows[0].count) + 1).padStart(4, '0');
     const rNo = receiptNo || `RCP-2026-${rcpSeq}`;
 
-    let enrollmentId = null;
-    if (studentId) {
-      const stuRes = await pool.query(
-        'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1', 
-        [studentId]
-      );
-      enrollmentId = stuRes.rows[0]?.id || null;
-    }
-
     const result = await pool.query(
-      `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO fee_payments (
+         receipt_no, amount, payment_mode, received_by, enrollment_id, notes,
+         student_id_code_snapshot, student_name_snapshot, course_snapshot
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
-      [rNo, numAmount, mode || 'UPI', collectedBy || 'Finance Desk', enrollmentId]
+      [
+        rNo,
+        numAmount,
+        mode || 'UPI',
+        collectedBy || 'Finance Desk',
+        enrollmentId,
+        transactionId || null,
+        effectiveStudentCode || null,
+        effectiveStudentName || null,
+        effectiveCourse || null
+      ]
     );
 
+    let afterDue = Math.max(0, Number(resolvedStudent?.due_fee || 0) - numAmount);
     if (enrollmentId) {
-      await pool.query(
-        'UPDATE enrollments SET paid_fee = paid_fee + $1, due_fee = GREATEST(0, due_fee - $1) WHERE id = $2',
+      const updRes = await pool.query(
+        `UPDATE enrollments
+         SET paid_fee = paid_fee + $1,
+             due_fee = GREATEST(0, due_fee - $1),
+             status = CASE WHEN GREATEST(0, due_fee - $1) <= 0 THEN 'Enrolled' ELSE 'Fee Pending' END
+         WHERE id = $2
+         RETURNING due_fee`,
         [numAmount, enrollmentId]
       );
+      if (updRes.rows[0]) {
+        afterDue = Number(updRes.rows[0].due_fee) || 0;
+      }
     }
 
-    res.status(201).json({ success: true, receipt: result.rows[0] });
+    // Trigger full or partial payment notification
+    try {
+      const payMeta = {
+        studentId: resolvedStudent?.student_db_id || null,
+        studentIdCode: effectiveStudentCode,
+        studentName: effectiveStudentName,
+        course: effectiveCourse,
+        receiptNo: result.rows[0].receipt_no,
+        amount: numAmount,
+        remainingDue: afterDue,
+        mode: mode || 'UPI'
+      };
+
+      if (afterDue > 0) {
+        await createNotification({
+          type: 'payment',
+          title: `Partial payment received: ₹${formatINR(numAmount)} from ${effectiveStudentName}`,
+          description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'}. Remaining due: ₹${formatINR(afterDue)}.`,
+          category: 'Fees & Payment',
+          related_id: resolvedStudent?.student_db_id || null,
+          entity_type: 'fee',
+          event_key: `payment_partial:${result.rows[0].receipt_no}`,
+          metadata: payMeta
+        });
+      } else {
+        await createNotification({
+          type: 'payment',
+          title: `Payment received: ₹${formatINR(numAmount)} from ${effectiveStudentName}`,
+          description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'} cleared full balance for ${effectiveCourse}.`,
+          category: 'Fees & Payment',
+          related_id: resolvedStudent?.student_db_id || null,
+          entity_type: 'fee',
+          event_key: `payment_received:${result.rows[0].receipt_no}`,
+          metadata: payMeta
+        });
+      }
+    } catch (notifErr) {
+      console.warn('Fee payment notification warning:', notifErr.message);
+    }
+
+    res.status(201).json({ success: true, receipt: result.rows[0], remainingDue: afterDue });
   } catch (err) {
+    const failedStudentName = (resolvedStudent?.student_name || studentName || '').trim();
+    if (failedStudentName) {
+      await createNotification({
+        type: 'payment',
+        title: `Payment failed for ${failedStudentName}`,
+        description: `Could not record payment of ₹${formatINR(numAmount)}: ${err.message}`,
+        category: 'Fees & Payment',
+        related_id: resolvedStudent?.student_db_id || null,
+        entity_type: 'fee',
+        metadata: {
+          studentId: resolvedStudent?.student_db_id || null,
+          studentIdCode: resolvedStudent?.student_id_code || (studentId ? String(studentId) : ''),
+          studentName: failedStudentName,
+          amount: numAmount,
+          mode: mode || 'UPI',
+          status: 'Failed'
+        }
+      }).catch(() => null);
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -2337,9 +2762,65 @@ app.delete('/api/trainers/:id', async (req, res) => {
   }
 });
 
+// ----- Notification Router -----
+app.get('/api/notifications', async (req, res) => {
+  try {
+    const { filter, unread, sync } = req.query;
+    await ensureNotificationsTable();
+    await syncDueAndOverdueNotifications(sync === 'true');
+
+    let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
+    const vals = [];
+    if (filter === 'leads_admissions') {
+      sql += ` AND type IN ('lead', 'admission')`;
+    } else if (filter === 'fees_payment') {
+      sql += ` AND type IN ('payment', 'overdue')`;
+    } else if (filter && filter !== 'all') {
+      vals.push(filter);
+      sql += ` AND type = $${vals.length}`;
+    }
+    if (unread === 'true') {
+      sql += ` AND read_at IS NULL`;
+    }
+    sql += ' ORDER BY created_at DESC, id DESC LIMIT 100';
+    const { rows } = await pool.query(sql, vals);
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.patch('/api/notifications/read-all', async (req, res) => {
+  try {
+    const updated = await markAllAsRead();
+    res.json({ success: true, notifications: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.patch('/api/notifications/:id/read', async (req, res) => {
+  try {
+    const updated = await markAsRead(req.params.id);
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Notification not found' });
+    }
+    res.json({ success: true, notification: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+// ----- End Notification Router -----
+
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    setTimeout(() => {
+      syncDueAndOverdueNotifications(true).catch(() => null);
+    }, 2500);
+    setInterval(() => {
+      syncDueAndOverdueNotifications(true).catch(() => null);
+    }, 15 * 60 * 1000);
   });
 }
 

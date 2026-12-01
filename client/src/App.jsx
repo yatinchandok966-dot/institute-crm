@@ -226,6 +226,15 @@ export default function App() {
 
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
+  const [focusedLeadRecord, setFocusedLeadRecord] = useState(null);
+  const [focusedAdmissionRecord, setFocusedAdmissionRecord] = useState(null);
+  const [focusedFeeRecord, setFocusedFeeRecord] = useState(null);
+
+  const triggerNotificationsRefresh = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('crm:notifications-refresh'));
+    }
+  };
 
   // Changes  By Deepak -->
   const [selectedStudentProfile, setSelectedStudentProfile] = useState(null);
@@ -396,6 +405,7 @@ export default function App() {
           },
         };
       });
+      triggerNotificationsRefresh();
     } catch (err) {
       console.error('Error creating lead:', err);
     }
@@ -410,7 +420,9 @@ export default function App() {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedLead)
-    }).catch(() => null);
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
   };
 
   const handleLeadDeleted = (leadId) => {
@@ -456,6 +468,7 @@ export default function App() {
           }
         };
       });
+      triggerNotificationsRefresh();
       return { success: true, count: savedLeads.length };
     } catch (err) {
       console.error('Bulk import DB error:', err);
@@ -474,7 +487,9 @@ export default function App() {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
-    }).catch(() => null);
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
   };
 
   const handleAssignCounsellor = (leadId, counselor) => {
@@ -486,7 +501,9 @@ export default function App() {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ counselor })
-    }).catch(() => null);
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
   };
 
   const handleUpdateLeadPriority = (leadId, priority) => {
@@ -538,7 +555,9 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...call, nextFollowUpDate: nextFollowUp })
-    }).catch(() => null);
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
   };
 
   // Convert Lead to Admission trigger
@@ -707,7 +726,11 @@ export default function App() {
           studentId: newStudent?.studentId,
           admissionFeePaid: newAdmission.admissionFeePaid
         })
-      }).catch(() => null);
+      })
+        .then(() => triggerNotificationsRefresh())
+        .catch(() => null);
+    } else {
+      triggerNotificationsRefresh();
     }
   };
 
@@ -929,7 +952,9 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newReceipt)
-    }).catch(() => null);
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => triggerNotificationsRefresh());
   };
 
   const handleBatchCreated = (newBatch) => {
@@ -1235,6 +1260,132 @@ export default function App() {
     setActiveTab('students');
   };
 
+  const handleOpenNotificationRecord = (notification) => {
+    if (!notification) return;
+    const meta = (notification.metadata && typeof notification.metadata === 'object') ? notification.metadata : {};
+    const titleStr = String(notification.title || '');
+    const nType = String(notification.type || '').toLowerCase();
+    const entityType = String(notification.entity_type || '').toLowerCase();
+
+    const extractNameFromTitle = (t) => {
+      if (!t) return '';
+      const fromMatch = t.match(/\bfrom\s+(.+)$/i);
+      if (fromMatch) return fromMatch[1].trim();
+      const forMatch = t.match(/^Payment failed for\s+(.+)$/i);
+      if (forMatch) return forMatch[1].trim();
+      const colonIdx = t.indexOf(':');
+      if (colonIdx !== -1) return t.slice(colonIdx + 1).trim();
+      return '';
+    };
+
+    const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
+    const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
+
+    // 1. Lead notification -> open Leads module (and Follow-up modal if due/overdue)
+    if (entityType === 'lead' || nType === 'lead') {
+      const matchedLead = (instituteData.recentLeads || []).find((l) => {
+        if (!l) return false;
+        if ((notification.related_id || meta.leadId) && String(l.id) === String(meta.leadId || notification.related_id)) return true;
+        const lp = String(l.phone || '').replace(/\D/g, '').slice(-10);
+        if (cleanPhone && lp && cleanPhone === lp) return true;
+        if (inferredName && (l.name || '').trim().toLowerCase() === inferredName.toLowerCase()) return true;
+        return false;
+      });
+
+      if (matchedLead) {
+        handleTabChange('leads');
+        setFocusedLeadRecord({
+          query: matchedLead.name || matchedLead.phone || '',
+          lead: matchedLead,
+          openNotes: titleStr.toLowerCase().includes('follow-up'),
+          ts: Date.now()
+        });
+        return;
+      }
+
+      // Fallback: if lead was already converted into an admission, open its Admission record
+      const convertedAdm = (instituteData.admissions || []).find((a) => {
+        const ap = String(a.phone || '').replace(/\D/g, '').slice(-10);
+        if (cleanPhone && ap && cleanPhone === ap) return true;
+        if (inferredName && (a.studentName || a.student_name || '').trim().toLowerCase() === inferredName.toLowerCase()) return true;
+        return false;
+      });
+
+      if (convertedAdm) {
+        handleTabChange('admissions');
+        setFocusedAdmissionRecord({
+          query: convertedAdm.admissionNo || convertedAdm.studentName || '',
+          ts: Date.now()
+        });
+        setConfirmedAdmissionLetter(convertedAdm);
+        return;
+      }
+
+      handleTabChange('leads');
+      setFocusedLeadRecord({
+        query: inferredName || meta.phone || '',
+        lead: null,
+        openNotes: false,
+        ts: Date.now()
+      });
+      return;
+    }
+
+    // 2. Admission / Conversion notification -> open Admissions & Admission Letter
+    if (entityType === 'admission' || nType === 'admission') {
+      const matchedAdm = (instituteData.admissions || []).find((a) => {
+        if (!a) return false;
+        if (meta.admissionNo && (a.admissionNo === meta.admissionNo || a.admission_no === meta.admissionNo)) return true;
+        if ((meta.admissionId || notification.related_id) && String(a.id) === String(meta.admissionId || notification.related_id)) return true;
+        const ap = String(a.phone || '').replace(/\D/g, '').slice(-10);
+        if (cleanPhone && ap && cleanPhone === ap) return true;
+        if (inferredName && (a.studentName || a.student_name || '').trim().toLowerCase() === inferredName.toLowerCase()) return true;
+        return false;
+      });
+
+      if (matchedAdm) {
+        handleTabChange('admissions');
+        setFocusedAdmissionRecord({
+          query: matchedAdm.admissionNo || matchedAdm.studentName || '',
+          ts: Date.now()
+        });
+        setConfirmedAdmissionLetter(matchedAdm);
+        return;
+      }
+
+      handleTabChange('admissions');
+      setFocusedAdmissionRecord({
+        query: meta.admissionNo || inferredName || '',
+        ts: Date.now()
+      });
+      return;
+    }
+
+    // 3. Fees / Payment / Overdue notification -> open Fees module & Student Fee Ledger modal
+    const matchedStudent = (instituteData.students || []).find((s) => {
+      if (!s) return false;
+      if ((meta.studentId || notification.related_id) && String(s.id) === String(meta.studentId || notification.related_id)) return true;
+      if (meta.studentIdCode && s.studentId && s.studentId.toLowerCase() === String(meta.studentIdCode).toLowerCase()) return true;
+      if (meta.admissionNo && s.admissionNo && s.admissionNo.toLowerCase() === String(meta.admissionNo).toLowerCase()) return true;
+      if (inferredName && s.name && s.name.trim().toLowerCase() === inferredName.toLowerCase()) return true;
+      return false;
+    });
+
+    handleTabChange('fees');
+    setFocusedFeeRecord({
+      query: matchedStudent?.studentId || matchedStudent?.name || meta.studentIdCode || inferredName || '',
+      ts: Date.now()
+    });
+
+    if (matchedStudent) {
+      const payments = (instituteData.feeTransactions || []).filter((tx) =>
+        (matchedStudent.studentId && tx.studentId && matchedStudent.studentId.toLowerCase() === tx.studentId.toLowerCase()) ||
+        (matchedStudent.name && tx.studentName && matchedStudent.name.toLowerCase() === tx.studentName.toLowerCase())
+      );
+      setSelectedReceipt({ student: matchedStudent, transactions: payments });
+    }
+  };
+
   // Render Module Content
   const renderContent = () => {
     switch (activeTab) {
@@ -1272,6 +1423,7 @@ export default function App() {
             onUpdateLeadPriority={handleUpdateLeadPriority}
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
+            focusedRecord={focusedLeadRecord}
           />
         );
       case "admissions":
@@ -1286,6 +1438,7 @@ export default function App() {
             onUpdateAdmissionStatus={handleUpdateAdmissionStatus}
             onOpenStudentProfile={handleOpenStudentProfile}
             onDeleteAdmission={handleDeleteAdmission}
+            focusedRecord={focusedAdmissionRecord}
           />
         );
       case "courses":
@@ -1373,6 +1526,7 @@ export default function App() {
             students={instituteData.students}
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenReceipt={(receipt) => setSelectedReceipt(receipt)}
+            focusedRecord={focusedFeeRecord}
           />
         );
       case "attendance":
@@ -1472,6 +1626,7 @@ export default function App() {
           dbStatus={dbStatus}
           data={instituteData}
           onNavigate={handleTabChange}
+          onOpenNotificationRecord={handleOpenNotificationRecord}
         />
 
         <main className="flex-1 overflow-y-auto">{renderContent()}</main>

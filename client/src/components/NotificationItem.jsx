@@ -1,0 +1,102 @@
+import React from 'react';
+import { Check, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
+
+const TYPE_CONFIG = {
+  lead: {
+    icon: UserPlus,
+    color: 'text-blue-600 bg-blue-50',
+    chip: 'bg-blue-100 text-blue-700',
+    label: 'Lead',
+  },
+  admission: {
+    icon: GraduationCap,
+    color: 'text-emerald-600 bg-emerald-50',
+    chip: 'bg-emerald-100 text-emerald-700',
+    label: 'Admission',
+  },
+  payment: {
+    icon: CreditCard,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Payment',
+  },
+  overdue: {
+    icon: AlertTriangle,
+    color: 'text-red-600 bg-red-50',
+    chip: 'bg-red-100 text-red-700',
+    label: 'Overdue',
+  },
+};
+
+function timeAgo(dateStr) {
+  const diff = Date.now() - new Date(dateStr).getTime();
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(dateStr).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+export default function NotificationItem({ notification, onMarkRead, onSelect }) {
+  const { id, title, description, created_at, type, read_at } = notification;
+  const isUnread = !read_at;
+  const config = TYPE_CONFIG[type] || TYPE_CONFIG.lead;
+  const Icon = config.icon;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect && onSelect(notification)}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && onSelect) {
+          e.preventDefault();
+          onSelect(notification);
+        }
+      }}
+      className={`flex items-start gap-3 px-5 py-3.5 transition-colors cursor-pointer ${
+        isUnread ? 'bg-indigo-50/40 hover:bg-indigo-50/70' : 'hover:bg-slate-50'
+      }`}
+    >
+      {/* Type icon */}
+      <div className={`mt-0.5 flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${config.color}`}>
+        <Icon className="w-4 h-4" />
+      </div>
+
+      {/* Content */}
+      <div className="flex-1 min-w-0">
+        <div className="flex items-start justify-between gap-2">
+          <h4 className={`text-[13px] leading-tight ${isUnread ? 'font-semibold text-slate-900' : 'font-medium text-slate-700'}`}>
+            {title}
+          </h4>
+          <span className="flex-shrink-0 text-[10px] text-slate-400 mt-0.5">{timeAgo(created_at)}</span>
+        </div>
+        <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{description}</p>
+        <div className="flex items-center gap-2 mt-1.5">
+          <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
+            {config.label}
+          </span>
+          {isUnread && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onMarkRead(id); }}
+              className="flex items-center gap-0.5 text-[10px] text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
+            >
+              <Check className="w-3 h-3" />
+              Mark read
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Unread indicator dot */}
+      {isUnread && (
+        <div className="flex-shrink-0 mt-2">
+          <span className="block w-2 h-2 rounded-full bg-indigo-600" />
+        </div>
+      )}
+    </div>
+  );
+}
