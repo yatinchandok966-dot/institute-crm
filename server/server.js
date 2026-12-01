@@ -11,6 +11,20 @@ import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import { recordAudit } from './utils/audit.js';
+import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
+import {
+  createNotification,
+  markAsRead,
+  markAllAsRead,
+  ensureNotificationsTable,
+  checkLeadFollowUpNotification,
+  syncDueAndOverdueNotifications,
+  isValidEmployeeAssignee,
+  isConvertedLeadStatus,
+  isTerminalLeadStatus,
+  formatINR,
+  toISTDateStr
+} from './notificationHelper.js';
 
 dotenv.config();
 
@@ -415,6 +429,99 @@ function isMatchCourse(targetCourse, course) {
   return false;
 }
 
+const TIMELINE_PREFIX = '__TIMELINE__:';
+const TIMELINE_META_PREFIX = '__TIMELINE_META__:';
+
+function mapUrgencyFromPriority(priority) {
+  const p = String(priority || 'Warm').toLowerCase();
+  if (p === 'hot' || p === 'urgent' || p === 'high') return 'High';
+  if (p === 'cold' || p === 'low') return 'Low';
+  return 'Medium';
+}
+
+function mapPriorityFromUrgency(urgency) {
+  const u = String(urgency || '').toLowerCase();
+  if (u === 'critical' || u === 'urgent' || u === 'high' || u === 'hot') return 'Hot';
+  if (u === 'low' || u === 'cold') return 'Cold';
+  return 'Warm';
+}
+
+function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
+  const byLead = new Map();
+  const ensure = (leadId) => {
+    const key = Number(leadId);
+    if (!byLead.has(key)) {
+      byLead.set(key, {
+        notesList: [],
+        communications: [],
+        callHistory: [],
+        meta: null,
+      });
+    }
+    return byLead.get(key);
+  };
+
+  for (const row of noteRows) {
+    if (!row || row.lead_id == null) continue;
+    const bucket = ensure(row.lead_id);
+    const raw = String(row.note_text || '');
+    const createdIso = row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString();
+    const formattedDate = createdIso.replace('T', ' ').substring(0, 16);
+
+    if (raw.startsWith(TIMELINE_META_PREFIX)) {
+      try {
+        const parsedMeta = JSON.parse(raw.slice(TIMELINE_META_PREFIX.length));
+        if (!bucket.meta) {
+          bucket.meta = parsedMeta;
+        }
+      } catch {}
+    } else if (raw.startsWith(TIMELINE_PREFIX)) {
+      try {
+        const parsedComm = JSON.parse(raw.slice(TIMELINE_PREFIX.length));
+        bucket.communications.push({
+          id: row.id,
+          direction: parsedComm.direction === 'received' ? 'received' : 'sent',
+          channel: parsedComm.channel || 'WhatsApp',
+          subject: parsedComm.subject || '',
+          message: parsedComm.message || '',
+          category: parsedComm.category || 'Course Inquiry',
+          urgency: parsedComm.urgency || 'Medium',
+          author: parsedComm.author || row.author || 'Counselor',
+          fromName: parsedComm.fromName || parsedComm.author || row.author || 'Admissions Desk',
+          fromEmail: parsedComm.fromEmail || '',
+          toName: parsedComm.toName || '',
+          toEmail: parsedComm.toEmail || '',
+          date: parsedComm.date || formattedDate,
+          timestamp: createdIso,
+        });
+      } catch {}
+    } else if (raw.trim()) {
+      bucket.notesList.push({
+        id: row.id,
+        text: raw,
+        date: formattedDate,
+        author: row.author || 'Counselor',
+      });
+    }
+  }
+
+  for (const c of callRows) {
+    if (!c || c.lead_id == null) continue;
+    const bucket = ensure(c.lead_id);
+    const callIso = c.call_time ? new Date(c.call_time).toISOString() : new Date().toISOString();
+    bucket.callHistory.push({
+      id: c.id,
+      date: callIso.replace('T', ' ').substring(0, 16),
+      duration: c.duration || '2m 00s',
+      outcome: c.call_outcome || 'Connected',
+      notes: c.remarks || '',
+      counselor: c.counselor || 'Counselor',
+    });
+  }
+
+  return byLead;
+}
+
 // Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
@@ -492,10 +599,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
         ORDER BY f.id DESC
       `);
       const trainersRes = await client.query('SELECT * FROM trainers ORDER BY id ASC');
-      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes];
+      const leadNotesRes = await client.query('SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
+      const leadCallsRes = await client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] }));
+      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes];
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = req.user
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes] = req.user
       ? await withDbContext(req.user, runDashboardQueries)
       : await runDashboardQueries(pool);
 
@@ -530,6 +639,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       status: r.status
     }));
 
+    const leadActivityMap = parseLeadActivityByLeadId(leadNotesRes.rows, leadCallsRes.rows);
     const seenLeadPhones = new Set();
     const recentLeads = [];
     for (const r of leadsRes.rows) {
@@ -537,6 +647,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
       if (!seenLeadPhones.has(key)) {
         seenLeadPhones.add(key);
+        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
         recentLeads.push({
           id: r.id,
           name: r.full_name,
@@ -552,8 +663,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
-          notesList: [],
-          callHistory: [],
+          notesList: activity.notesList,
+          communications: activity.communications,
+          callHistory: activity.callHistory,
+          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
+          category: activity.meta?.category || 'Course Inquiry',
+          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
           createdAt: r.created_date || new Date().toISOString().split('T')[0]
         });
       }
@@ -678,7 +793,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
 app.get('/api/leads', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const result = await dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC');
+    const [result, notesRes, callsRes] = await Promise.all([
+      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
+    ]);
+    const leadActivityMap = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
     const seenPhones = new Set();
     const leads = [];
     for (const r of result.rows) {
@@ -686,6 +806,7 @@ app.get('/api/leads', async (req, res) => {
       const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
       if (!seenPhones.has(key)) {
         seenPhones.add(key);
+        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
         leads.push({
           id: r.id,
           name: r.full_name,
@@ -701,6 +822,12 @@ app.get('/api/leads', async (req, res) => {
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
+          notesList: activity.notesList,
+          communications: activity.communications,
+          callHistory: activity.callHistory,
+          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
+          category: activity.meta?.category || 'Course Inquiry',
+          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
           createdAt: r.created_date
         });
       }
@@ -825,6 +952,43 @@ app.post('/api/leads', async (req, res) => {
     );
 
     const r = result.rows[0];
+    try {
+      const leadMeta = {
+        leadId: r.id,
+        leadName: r.full_name,
+        phone: r.phone,
+        course: r.interested_course || '',
+        counselor: r.assigned_counsellor || '',
+      };
+      await createNotification({
+        type: 'lead',
+        title: `New lead received: ${r.full_name}`,
+        description: `${r.interested_course || 'Program Inquiry'} via ${r.lead_source || 'Website'}${r.phone ? ` • ${r.phone}` : ''}`,
+        category: 'Leads & Admissions',
+        related_id: r.id,
+        entity_type: 'lead',
+        event_key: `lead_received:${r.id}`,
+        metadata: leadMeta,
+      });
+      if (isValidEmployeeAssignee(r.assigned_counsellor)) {
+        await createNotification({
+          type: 'lead',
+          title: `New lead assigned: ${r.full_name}`,
+          description: `Assigned to ${r.assigned_counsellor}${r.interested_course ? ` for ${r.interested_course}` : ''}.`,
+          category: 'Leads & Admissions',
+          related_id: r.id,
+          entity_type: 'lead',
+          event_key: `lead_assigned:${r.id}:${r.assigned_counsellor.trim().toLowerCase()}`,
+          metadata: leadMeta,
+        });
+      }
+      if (r.next_follow_up_date) {
+        await checkLeadFollowUpNotification(r);
+      }
+    } catch (notifErr) {
+      console.warn('Lead creation notification warning:', notifErr.message);
+    }
+
     if (!isStaff) {
       return res.status(201).json({ success: true, message: 'Inquiry submitted successfully' });
     }
@@ -860,6 +1024,12 @@ app.put('/api/leads/:id', async (req, res) => {
     const leadId = parseInt(req.params.id, 10);
     const { name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate, notes } = req.body;
 
+    const prevRes = await dbQuery(req, 'SELECT * FROM leads WHERE id = $1', [leadId]);
+    const oldLead = prevRes.rows[0];
+    if (!oldLead) {
+      return res.status(404).json({ success: false, message: 'Lead not found' });
+    }
+
     const result = await dbQuery(req, 
       `UPDATE leads SET
         full_name = COALESCE($1, full_name),
@@ -883,7 +1053,54 @@ app.put('/api/leads/:id', async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
-    res.json({ success: true, lead: result.rows[0] });
+    const updatedLead = result.rows[0];
+    try {
+      const leadMeta = {
+        leadId: updatedLead.id,
+        leadName: updatedLead.full_name,
+        phone: updatedLead.phone,
+        course: updatedLead.interested_course || '',
+        counselor: updatedLead.assigned_counsellor || '',
+      };
+      const oldCounselor = String(oldLead.assigned_counsellor || '').trim();
+      const newCounselor = String(updatedLead.assigned_counsellor || '').trim();
+      if (newCounselor.toLowerCase() !== oldCounselor.toLowerCase() && isValidEmployeeAssignee(newCounselor)) {
+        await createNotification({
+          type: 'lead',
+          title: `New lead assigned: ${updatedLead.full_name}`,
+          description: `Lead assigned to ${newCounselor}${updatedLead.interested_course ? ` (${updatedLead.interested_course})` : ''}.`,
+          category: 'Leads & Admissions',
+          related_id: updatedLead.id,
+          entity_type: 'lead',
+          metadata: leadMeta,
+        });
+      }
+      const wasConverted = isConvertedLeadStatus(oldLead.lead_status);
+      const isNowConverted = isConvertedLeadStatus(updatedLead.lead_status);
+      if (!wasConverted && isNowConverted) {
+        await dbQuery(req, 'UPDATE leads SET converted_at = COALESCE(converted_at, now()) WHERE id = $1', [updatedLead.id]).catch(() => null);
+        await createNotification({
+          type: 'admission',
+          title: `Lead converted into admission: ${updatedLead.full_name}`,
+          description: `${updatedLead.interested_course || 'Program'} inquiry converted to admission.`,
+          category: 'Leads & Admissions',
+          related_id: updatedLead.id,
+          entity_type: 'lead',
+          event_key: `lead_converted:${updatedLead.id}`,
+          metadata: leadMeta,
+        });
+      } else {
+        const oldFollowUp = toISTDateStr(oldLead.next_follow_up_date);
+        const newFollowUp = toISTDateStr(updatedLead.next_follow_up_date);
+        if (newFollowUp && newFollowUp !== oldFollowUp && !isTerminalLeadStatus(updatedLead.lead_status)) {
+          await checkLeadFollowUpNotification(updatedLead);
+        }
+      }
+    } catch (notifErr) {
+      console.warn('Lead update notification warning:', notifErr.message);
+    }
+
+    res.json({ success: true, lead: updatedLead });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
@@ -1068,14 +1285,194 @@ app.post('/api/leads/:id/notes', async (req, res) => {
 app.post('/api/leads/:id/calls', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
-    const { outcome, duration, notes, counselor } = req.body;
+    const { outcome, duration, notes, counselor, nextFollowUpDate } = req.body;
     const result = await dbQuery(req, 
       'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
     );
+    if (nextFollowUpDate) {
+      const parsedNext = parseSafeFollowUpDate(nextFollowUpDate);
+      if (parsedNext) {
+        const updatedLeadRes = await dbQuery(
+          req,
+          'UPDATE leads SET next_follow_up_date = $1 WHERE id = $2 RETURNING *',
+          [parsedNext, leadId]
+        );
+        const leadRow = updatedLeadRes.rows[0];
+        if (leadRow && !isTerminalLeadStatus(leadRow.lead_status)) {
+          await checkLeadFollowUpNotification(leadRow).catch(() => null);
+        }
+      }
+    }
     res.status(201).json({ success: true, call: result.rows[0] });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+app.get('/api/leads/:id/timeline', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(leadId)) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const [notesRes, callsRes] = await Promise.all([
+      dbQuery(req, 'SELECT * FROM lead_notes WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_call_history WHERE lead_id = $1 ORDER BY call_time DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+    ]);
+    const map = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
+    const activity = map.get(leadId) || { notesList: [], communications: [], callHistory: [], meta: null };
+    return res.json({
+      success: true,
+      notesList: activity.notesList,
+      communications: activity.communications,
+      callHistory: activity.callHistory,
+      meta: activity.meta,
+      emailConfigured: isEmailDeliveryConfigured(),
+    });
+  } catch (err) {
+    console.error('API route error:', err.message);
+    return res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+app.post('/api/leads/:id/timeline', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(leadId)) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const {
+      name,
+      urgency,
+      category,
+      channel,
+      direction,
+      subject,
+      message,
+      author,
+      fromName,
+      fromEmail,
+      toName,
+      toEmail,
+      updateLeadFields,
+      updateMeta,
+      sendRealEmail,
+    } = req.body || {};
+
+    const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : null;
+    const cleanUrgency = typeof urgency === 'string' && urgency.trim() ? urgency.trim().slice(0, 40) : null;
+    const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 80) : null;
+    const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim().slice(0, 50) : null;
+    const cleanAuthor = String(fromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
+    const cleanMsg = typeof message === 'string' ? message.trim() : '';
+    const cleanSubj = typeof subject === 'string' ? subject.trim() : '';
+
+    let emailDelivery = { sent: false, configured: isEmailDeliveryConfigured(), provider: 'none' };
+    if (sendRealEmail === true && cleanChannel === 'Email' && (cleanMsg || cleanSubj)) {
+      emailDelivery = await sendRealLeadEmail({
+        toEmail: typeof toEmail === 'string' ? toEmail.trim() : '',
+        toName: typeof toName === 'string' ? toName.trim() : (cleanName || ''),
+        fromName: typeof fromName === 'string' ? fromName.trim() : cleanAuthor,
+        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim() : '',
+        subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — EduPulse Academy`,
+        body: cleanMsg || cleanSubj,
+      });
+
+      if (emailDelivery.configured && !emailDelivery.sent) {
+        return res.status(502).json({
+          success: false,
+          emailSent: false,
+          configured: true,
+          provider: emailDelivery.provider,
+          error: emailDelivery.error || 'Failed to deliver email to student',
+        });
+      }
+    }
+
+    let updatedLeadRow = null;
+    if (updateLeadFields !== false && (cleanName || cleanUrgency)) {
+      const mappedPriority = cleanUrgency ? mapPriorityFromUrgency(cleanUrgency) : null;
+      const upd = await dbQuery(
+        req,
+        `UPDATE leads
+         SET full_name = COALESCE($1, full_name),
+             priority = COALESCE($2, priority)
+         WHERE id = $3
+         RETURNING *`,
+        [cleanName, mappedPriority, leadId]
+      );
+      if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
+    }
+
+    if (updateMeta !== false && (cleanUrgency || cleanCategory || cleanChannel)) {
+      const metaPayload = {
+        urgency: cleanUrgency || 'Medium',
+        category: cleanCategory || 'Course Inquiry',
+        channel: cleanChannel || 'WhatsApp',
+        updatedAt: new Date().toISOString(),
+      };
+      await dbQuery(
+        req,
+        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
+        [leadId, `${TIMELINE_META_PREFIX}${JSON.stringify(metaPayload)}`, cleanAuthor]
+      );
+    }
+
+    let createdComm = null;
+    if (cleanMsg || cleanSubj) {
+      const nowIso = new Date().toISOString();
+      const formattedDate = nowIso.replace('T', ' ').substring(0, 16);
+      const commPayload = {
+        direction: direction === 'received' ? 'received' : 'sent',
+        channel: cleanChannel || 'WhatsApp',
+        subject: cleanSubj || `${cleanCategory || 'Follow-up'} via ${cleanChannel || 'WhatsApp'}`,
+        message: cleanMsg || cleanSubj,
+        category: cleanCategory || 'Course Inquiry',
+        urgency: cleanUrgency || 'Medium',
+        author: cleanAuthor,
+        fromName: typeof fromName === 'string' ? fromName.trim().slice(0, 120) : cleanAuthor,
+        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim().slice(0, 150) : '',
+        toName: typeof toName === 'string' ? toName.trim().slice(0, 120) : (cleanName || ''),
+        toEmail: typeof toEmail === 'string' ? toEmail.trim().slice(0, 150) : '',
+        emailDelivered: Boolean(emailDelivery.sent),
+        date: formattedDate,
+      };
+      const ins = await dbQuery(
+        req,
+        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
+        [leadId, `${TIMELINE_PREFIX}${JSON.stringify(commPayload)}`, cleanAuthor]
+      );
+      const insertedRow = ins.rows[0];
+      createdComm = {
+        id: insertedRow?.id || Date.now(),
+        ...commPayload,
+        timestamp: nowIso,
+      };
+    }
+
+    return res.status(201).json({
+      success: true,
+      emailSent: Boolean(emailDelivery.sent),
+      emailConfigured: Boolean(emailDelivery.configured),
+      provider: emailDelivery.provider,
+      messageId: emailDelivery.messageId || null,
+      emailReason: emailDelivery.sent ? undefined : emailDelivery.error,
+      communication: createdComm,
+      lead: updatedLeadRow
+        ? {
+            id: updatedLeadRow.id,
+            name: updatedLeadRow.full_name,
+            priority: updatedLeadRow.priority,
+            urgency: cleanUrgency || mapUrgencyFromPriority(updatedLeadRow.priority),
+            category: cleanCategory || 'Course Inquiry',
+            communicationChannel: cleanChannel || 'WhatsApp',
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Timeline POST error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to save timeline communication' });
   }
 });
 
@@ -1517,6 +1914,69 @@ app.post('/api/admissions', async (req, res) => {
       changes: { admissionNo: admRow?.admission_no, course, netFee, paidNow: numPaid },
       req,
     });
+
+    try {
+      const admMeta = {
+        admissionId: admRow.id,
+        admissionNo: admRow.admission_no,
+        studentId: studentDbId || null,
+        studentName: admRow.student_name,
+        phone: admRow.phone,
+        course: admRow.course,
+        batch: admRow.batch,
+      };
+      const isLeadConversion = Boolean(req.body.leadId || cleanLast10);
+      if (isLeadConversion) {
+        await createNotification({
+          type: 'admission',
+          title: `Lead converted into admission: ${admRow.student_name}`,
+          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
+          category: 'Leads & Admissions',
+          related_id: admRow.id,
+          entity_type: 'admission',
+          event_key: `lead_converted:${req.body.leadId || admRow.admission_no}`,
+          metadata: admMeta,
+        });
+      } else {
+        await createNotification({
+          type: 'admission',
+          title: `New admission recorded: ${admRow.student_name}`,
+          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
+          category: 'Leads & Admissions',
+          related_id: admRow.id,
+          entity_type: 'admission',
+          event_key: `admission_recorded:${admRow.admission_no}`,
+          metadata: admMeta,
+        });
+      }
+      if (numPaid > 0) {
+        if (numDue > 0) {
+          await createNotification({
+            type: 'payment',
+            title: `Partial payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
+            description: `Admission payment recorded for ${admRow.course}. Remaining due: ₹${formatINR(numDue)}.`,
+            category: 'Fees & Payment',
+            related_id: studentDbId || admRow.id,
+            entity_type: 'fee',
+            event_key: `payment_partial:${admRow.admission_no}`,
+            metadata: { ...admMeta, amount: numPaid, remainingDue: numDue },
+          });
+        } else {
+          await createNotification({
+            type: 'payment',
+            title: `Payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
+            description: `Full fee payment cleared for ${admRow.course}.`,
+            category: 'Fees & Payment',
+            related_id: studentDbId || admRow.id,
+            entity_type: 'fee',
+            event_key: `payment_received:${admRow.admission_no}`,
+            metadata: { ...admMeta, amount: numPaid, remainingDue: 0 },
+          });
+        }
+      }
+    } catch (notifErr) {
+      console.warn('Admission notification warning:', notifErr.message);
+    }
     const formattedAdm = {
       id: admRow.id,
       admissionNo: admRow.admission_no,
@@ -2271,6 +2731,26 @@ app.post('/api/fees', async (req, res) => {
       req,
     });
 
+    try {
+      await createNotification({
+        type: 'payment',
+        title: `Payment received: ₹${formatINR(numAmount)}${studentId ? ` (${studentId})` : ''}`,
+        description: `Receipt ${rNo} via ${mode || 'UPI'}.`,
+        category: 'Fees & Payment',
+        related_id: result.rows[0]?.id || null,
+        entity_type: 'fee',
+        event_key: `payment_received:${rNo}`,
+        metadata: {
+          studentIdCode: studentId ? String(studentId) : '',
+          receiptNo: rNo,
+          amount: numAmount,
+          mode: mode || 'UPI',
+        },
+      });
+    } catch (notifErr) {
+      console.warn('Fee payment notification warning:', notifErr.message);
+    }
+
     res.status(201).json({ success: true, receipt: result.rows[0] });
   } catch (err) {
     console.error('Fee payment error:', err.message);
@@ -2617,9 +3097,68 @@ app.use((err, req, res, _next) => {
   return res.status(500).json({ error: 'Internal server error' });
 });
 
+// ----- Notification Router -----
+app.get('/api/notifications', async (req, res) => {
+  try {
+    const { filter, unread, sync } = req.query;
+    await ensureNotificationsTable();
+    await syncDueAndOverdueNotifications(sync === 'true');
+
+    let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
+    const vals = [];
+    if (filter === 'leads_admissions') {
+      sql += ` AND type IN ('lead', 'admission')`;
+    } else if (filter === 'fees_payment') {
+      sql += ` AND type IN ('payment', 'overdue')`;
+    } else if (filter && filter !== 'all') {
+      vals.push(filter);
+      sql += ` AND type = $${vals.length}`;
+    }
+    if (unread === 'true') {
+      sql += ` AND read_at IS NULL`;
+    }
+    sql += ' ORDER BY created_at DESC, id DESC LIMIT 100';
+    const { rows } = await dbQuery(req, sql, vals);
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    console.error('Notifications fetch error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to load notifications' });
+  }
+});
+
+app.patch('/api/notifications/read-all', async (req, res) => {
+  try {
+    const updated = await markAllAsRead();
+    res.json({ success: true, notifications: updated });
+  } catch (err) {
+    console.error('Notifications read-all error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to mark notifications as read' });
+  }
+});
+
+app.patch('/api/notifications/:id/read', async (req, res) => {
+  try {
+    const updated = await markAsRead(req.params.id);
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Notification not found' });
+    }
+    res.json({ success: true, notification: updated });
+  } catch (err) {
+    console.error('Notification mark read error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to mark notification as read' });
+  }
+});
+// ----- End Notification Router -----
+
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`Ã°Å¸Å¡â‚¬ Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    setTimeout(() => {
+      syncDueAndOverdueNotifications(true).catch(() => null);
+    }, 2500);
+    setInterval(() => {
+      syncDueAndOverdueNotifications(true).catch(() => null);
+    }, 15 * 60 * 1000);
   });
 }
 

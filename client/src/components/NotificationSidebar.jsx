@@ -1,0 +1,176 @@
+import React, { useEffect, useState } from 'react';
+import { X, Bell, BellOff, CheckCheck, Users, CreditCard } from 'lucide-react';
+import NotificationItem from './NotificationItem';
+
+const FILTERS = [
+  { key: 'all', label: 'All', icon: Bell },
+  { key: 'leads_admissions', label: 'Leads & Admissions', icon: Users },
+  { key: 'fees_payment', label: 'Fees & Payment', icon: CreditCard },
+];
+
+export default function NotificationSidebar({ onClose, refreshUnread, onOpenNotificationRecord }) {
+  const [notifications, setNotifications] = useState([]);
+  const [filter, setFilter] = useState('all');
+  const [loading, setLoading] = useState(true);
+
+  const fetchNotifications = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch('/api/notifications');
+      const data = await res.json();
+      if (data.success) setNotifications(data.data);
+    } catch (e) {
+      console.error('Failed to load notifications', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchNotifications();
+  }, []);
+
+  const handleMarkRead = async (id) => {
+    try {
+      await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      await fetchNotifications();
+      if (refreshUnread) refreshUnread();
+    } catch (e) {
+      console.error('Mark read error', e);
+    }
+  };
+
+  const handleSelectNotification = async (notification) => {
+    if (!notification) return;
+    if (!notification.read_at) {
+      try {
+        await fetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
+        if (refreshUnread) refreshUnread();
+      } catch (e) {
+        console.error('Mark read on open error', e);
+      }
+    }
+    if (onClose) onClose();
+    if (onOpenNotificationRecord) onOpenNotificationRecord(notification);
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await fetch('/api/notifications/read-all', { method: 'PATCH' });
+      await fetchNotifications();
+      if (refreshUnread) refreshUnread();
+    } catch (e) {
+      console.error('Mark all read error', e);
+    }
+  };
+
+  const filtered = notifications.filter((n) => {
+    if (filter === 'all') return true;
+    if (filter === 'leads_admissions') return ['lead', 'admission'].includes(n.type);
+    if (filter === 'fees_payment') return ['payment', 'overdue'].includes(n.type);
+    return true;
+  });
+
+  const unreadCount = notifications.filter((n) => !n.read_at).length;
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      {/* Backdrop overlay */}
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+
+      {/* Slide-out panel */}
+      <aside className="relative w-[380px] max-w-full bg-white shadow-2xl flex flex-col animate-slide-in-right">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-indigo-600 to-indigo-700">
+          <div className="flex items-center gap-2">
+            <Bell className="w-5 h-5 text-white" />
+            <h2 className="text-base font-semibold text-white">Notifications</h2>
+            {unreadCount > 0 && (
+              <span className="ml-1 px-2 py-0.5 text-[10px] font-bold bg-red-500 text-white rounded-full">
+                {unreadCount} new
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {unreadCount > 0 && (
+              <button
+                onClick={handleMarkAllRead}
+                className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-100 hover:text-white hover:bg-indigo-500/40 rounded transition-colors"
+                title="Mark all as read"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark All Read
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-1 text-indigo-200 hover:text-white hover:bg-indigo-500/40 rounded transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Tabs */}
+        <div className="flex border-b border-slate-200 bg-slate-50">
+          {FILTERS.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              onClick={() => setFilter(key)}
+              className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 text-[11px] font-semibold transition-colors border-b-2 ${
+                filter === key
+                  ? 'text-indigo-700 border-indigo-600 bg-white'
+                  : 'text-slate-500 border-transparent hover:text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Notification List */}
+        <div className="flex-1 overflow-y-auto">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center h-full py-16">
+              <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+              <p className="mt-3 text-xs text-slate-400">Loading notifications...</p>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full py-16 px-6">
+              <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center mb-4">
+                <BellOff className="w-7 h-7 text-slate-300" />
+              </div>
+              <p className="text-sm font-medium text-slate-500">No notifications yet</p>
+              <p className="text-xs text-slate-400 mt-1 text-center">
+                {filter === 'all'
+                  ? 'When new leads, admissions, or payments come in, you\'ll see them here.'
+                  : filter === 'leads_admissions'
+                  ? 'No lead or admission notifications to show right now.'
+                  : 'No fee or payment notifications to show right now.'}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filtered.map((n) => (
+                <NotificationItem
+                  key={n.id}
+                  notification={n}
+                  onMarkRead={handleMarkRead}
+                  onSelect={handleSelectNotification}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 text-center">
+          <span className="text-[11px] text-slate-400">
+            {notifications.length} total · {unreadCount} unread
+          </span>
+        </div>
+      </aside>
+    </div>
+  );
+}

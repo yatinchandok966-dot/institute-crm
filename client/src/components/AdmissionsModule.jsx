@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { formatWhatsAppPhone } from '../utils/phone';
 import {
   UserCheck,
@@ -27,12 +27,20 @@ export default function AdmissionsModule({
   onOpenConfirmationLetter,
   onUpdateAdmissionStatus,
   onOpenStudentProfile,
-  onDeleteAdmission
+  onDeleteAdmission,
+  focusedRecord = null
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [courseFilter, setCourseFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [admissionToDelete, setAdmissionToDelete] = useState(null);
+
+  useEffect(() => {
+    if (!focusedRecord || !focusedRecord.ts) return;
+    setCourseFilter('All');
+    setStatusFilter('All');
+    setSearchQuery(focusedRecord.query || '');
+  }, [focusedRecord]);
 
   const pipelineStages = [
     { id: 'Application Submitted', label: 'Application Submitted', border: 'border-blue-500', bg: 'bg-blue-50 text-blue-800' },

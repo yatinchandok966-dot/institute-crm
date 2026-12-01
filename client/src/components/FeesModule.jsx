@@ -1,11 +1,16 @@
 // FeesModule.jsx
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { CreditCard, Search, Plus, Printer, AlertCircle, Eye, X, FileText, CheckCircle2 } from 'lucide-react';
 
-export default function FeesModule({ feeTransactions, stats, students, onOpenPayment, onOpenReceipt }) {
+export default function FeesModule({ feeTransactions, stats, students, onOpenPayment, onOpenReceipt, focusedRecord = null }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState(null);
+
+  useEffect(() => {
+    if (!focusedRecord || !focusedRecord.ts) return;
+    setSearchQuery(focusedRecord.query || '');
+  }, [focusedRecord]);
 
   // Overdue Students Logic
   const overdueStudents = students.filter(s => {

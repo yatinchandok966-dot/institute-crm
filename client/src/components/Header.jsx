@@ -4,12 +4,14 @@ import {
   Calendar,
   RefreshCw
 } from 'lucide-react';
+import NotificationBell from './NotificationBell';
 
 export default function Header({
   onRefresh,
   isRefreshing,
   data,
-  onNavigate
+  onNavigate,
+  onOpenNotificationRecord
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -133,6 +135,9 @@ export default function Header({
           <Calendar className="w-3.5 h-3.5 text-slate-500" />
           <span>{todayFormatted}</span>
         </div>
+
+        {/* Notification Bell */}
+        <NotificationBell onOpenNotificationRecord={onOpenNotificationRecord} />
 
         {/* Refresh Button */}
         <button
