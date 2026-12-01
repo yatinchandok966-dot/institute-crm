@@ -191,7 +191,6 @@ export default function App() {
 
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
-<<<<<<< HEAD
   const [selectedLeadForTimeline, setSelectedLeadForTimeline] = useState(null);
   const [selectedLeadForTimelineId, setSelectedLeadForTimelineId] = useState(() => {
     if (typeof window === 'undefined') return null;
@@ -222,7 +221,9 @@ export default function App() {
       const url = new URL(window.location.href);
       url.searchParams.delete('timeline');
       window.history.replaceState({ tab: 'leads' }, '', url);
-=======
+    }
+  };
+
   const [focusedLeadRecord, setFocusedLeadRecord] = useState(null);
   const [focusedAdmissionRecord, setFocusedAdmissionRecord] = useState(null);
   const [focusedFeeRecord, setFocusedFeeRecord] = useState(null);
@@ -230,7 +231,6 @@ export default function App() {
   const triggerNotificationsRefresh = () => {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('crm:notifications-refresh'));
->>>>>>> 812695bdb8f7448a1fc1564a4eccbfa9f189da99
     }
   };
 
@@ -1476,11 +1476,8 @@ export default function App() {
             onUpdateLeadPriority={handleUpdateLeadPriority}
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
-<<<<<<< HEAD
             onOpenLeadTimeline={openLeadTimeline}
-=======
             focusedRecord={focusedLeadRecord}
->>>>>>> 812695bdb8f7448a1fc1564a4eccbfa9f189da99
           />
         );
       }

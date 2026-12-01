@@ -68,11 +68,8 @@ export default function LeadsModule({
   onUpdateLeadPriority,
   onAddLeadNote,
   onLogLeadCall,
-<<<<<<< HEAD
-  onOpenLeadTimeline
-=======
+  onOpenLeadTimeline,
   focusedRecord = null
->>>>>>> 812695bdb8f7448a1fc1564a4eccbfa9f189da99
 }) {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -926,36 +923,10 @@ export default function LeadsModule({
                         </div>
                       </td>
 
-                      {/* 2. Phone & Quick Connect */}
+                      {/* 2. Phone */}
                       <td className="px-3.5 py-3.5 align-middle whitespace-nowrap overflow-hidden">
                         <div className="font-mono text-slate-800 font-bold text-xs tracking-tight">
                           {formatPhoneNumber(lead.phone)}
-                        </div>
-                        <div className="flex items-center gap-1 mt-1">
-                          <button
-                            type="button"
-                            onClick={() => openWhatsApp(lead)}
-                            className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 transition-colors shadow-2xs"
-                            title="Message on WhatsApp"
-                          >
-                            <MessageSquare className="w-3 h-3" />
-                          </button>
-                          <a
-                            href={`tel:${lead.phone}`}
-                            className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors shadow-2xs"
-                            title="Call Phone Number"
-                          >
-                            <Phone className="w-3 h-3" />
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenNotes(lead)}
-                            className="px-1.5 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-[10px] font-bold transition-colors flex items-center gap-1 shadow-2xs"
-                            title="Notes & Call History"
-                          >
-                            <FileText className="w-2.5 h-2.5" />
-                            <span>{notesCount + callsCount}</span>
-                          </button>
                         </div>
                       </td>
 
