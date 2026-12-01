@@ -73,7 +73,27 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [openDropdown, setOpenDropdown] = useState(null);
+  const [publicCourses, setPublicCourses] = useState([]);
   const formContainerRef = useRef(null);
+
+  useEffect(() => {
+    if (Array.isArray(courses) && courses.length > 0) {
+      setPublicCourses(courses);
+      return;
+    }
+    let active = true;
+    fetch('/api/public/courses', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (active && Array.isArray(list)) setPublicCourses(list);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [courses]);
+
+  const effectiveCourses = (Array.isArray(courses) && courses.length > 0) ? courses : publicCourses;
 
   useEffect(() => {
     if (!openDropdown) return;
@@ -377,11 +397,11 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
             <label className="block font-bold text-slate-800 text-xs">
               Select Program of Interest <span className="text-rose-500">*</span>
             </label>
-            {courses && courses.length > 0 ? (
+            {effectiveCourses && effectiveCourses.length > 0 ? (
               <CustomSelect
                 id="course"
                 value={formData.course}
-                options={courses.map((c) => ({
+                options={effectiveCourses.map((c) => ({
                   value: c.name,
                   label: `${c.name}${c.durationWeeks ? ` (${c.durationWeeks} Weeks)` : ''}`
                 }))}

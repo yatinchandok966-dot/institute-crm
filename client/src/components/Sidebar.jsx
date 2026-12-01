@@ -8,34 +8,47 @@ import {
   CreditCard,
   School,
   ShieldCheck,
-  Users
+  Users,
+  LogOut,
+  UserCog
 } from 'lucide-react';
 
-export default function Sidebar({ activeTab, setActiveTab }) {
+export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
+  const role = currentUser?.role || 'counselor';
   const sections = [
     {
       title: 'RECRUITMENT & ADMISSIONS',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck }
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'counselor'] },
+        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'counselor'] }
       ]
     },
     {
       title: 'ACADEMIC OPERATIONS',
       items: [
-        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users },
-        { id: 'students', label: 'Students Directory', icon: GraduationCap }
+        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] }
       ]
     },
     {
       title: 'FINANCE & BILLING',
       items: [
-        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard }
+        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'counselor'] }
       ]
     }
-  ];
+  ]
+    .map((sec) => ({ ...sec, items: sec.items.filter((it) => it.roles.includes(role)) }))
+    .filter((sec) => sec.items.length > 0);
+
+  const initials = (currentUser?.name || 'Staff')
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s) => s[0].toUpperCase())
+    .join('') || 'ST';
+  const roleLabel = role.charAt(0).toUpperCase() + role.slice(1);
 
   return (
     <aside className="w-64 bg-white text-slate-700 flex flex-col h-screen border-r border-slate-200 sticky top-0 select-none z-20 shrink-0">
@@ -89,20 +102,43 @@ export default function Sidebar({ activeTab, setActiveTab }) {
       </div>
 
       {/* Profile Footer */}
-      <div className="p-3 border-t border-slate-200 bg-slate-50/60">
+      <div className="p-3 border-t border-slate-200 bg-slate-50/60 space-y-2">
         <div className="flex items-center justify-between p-2 rounded-xl bg-white border border-slate-200 shadow-2xs">
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-xs text-white shadow-xs shrink-0">
-              AD
+              {initials}
             </div>
             <div className="overflow-hidden">
-              <p className="text-xs font-bold text-slate-900 truncate">Administrator</p>
-              <p className="text-[10px] text-slate-400 truncate">admin@edupulse.org</p>
+              <p className="text-xs font-bold text-slate-900 truncate">{currentUser?.name || 'Staff User'}</p>
+              <p className="text-[10px] text-slate-400 truncate">{currentUser?.email || ''}</p>
             </div>
           </div>
           <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold">
-            Director
+            {roleLabel}
           </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {role === 'director' && onOpenUsersAdmin && (
+            <button
+              type="button"
+              onClick={onOpenUsersAdmin}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center justify-center gap-1.5"
+            >
+              <UserCog className="w-3.5 h-3.5 text-indigo-600" />
+              Staff
+            </button>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold text-slate-600 flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          )}
         </div>
       </div>
     </aside>

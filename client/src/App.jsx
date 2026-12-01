@@ -23,11 +23,13 @@ import ReceiptModal from "./components/ReceiptModal";
 import StudentIDModal from "./components/StudentIDModal";
 import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
+import LoginPage from "./components/LoginPage";
+import UsersAdminModal from "./components/UsersAdminModal";
+import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
 
 // Deepak : Change mock data to original data
 import { initialInstituteData } from "./data/constants";
 
-const STORAGE_KEY = 'edupulse_institute_crm_v2';
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
 const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees', 'attendance'];
 
@@ -55,86 +57,22 @@ const getInitialTab = () => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(getInitialTab);
+  const [authState, setAuthState] = useState({ checked: false, user: null });
+  const [isUsersAdminOpen, setIsUsersAdminOpen] = useState(false);
 
-  // Persistent institute state initialized from localStorage
-  const [instituteData, setInstituteData] = useState(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          const rawDeleted = Array.isArray(parsed.deletedCourseIds) ? parsed.deletedCourseIds : [];
-          const deletedSet = new Set(rawDeleted.map(s => String(s).trim().toLowerCase()));
-          const existingCourses = Array.isArray(parsed.courses) ? parsed.courses : [];
-          
-          const isDeleted = (c) => {
-            if (!c) return true;
-            const cId = String(c.id || '').trim().toLowerCase();
-            const cCode = String(c.code || '').trim().toLowerCase();
-            const cName = String(c.name || c.title || '').trim().toLowerCase();
-            return (
-              (cId && deletedSet.has(cId)) ||
-              (cCode && deletedSet.has(cCode)) ||
-              (cName && deletedSet.has(cName))
-            );
-          };
-
-          let initialCoursesList = [];
-          if (existingCourses.length > 0) {
-            initialCoursesList = existingCourses.filter(c => !isDeleted(c));
-          } else {
-            // No local courses saved — start empty; server will populate via fetchDashboardData
-            initialCoursesList = [];
-          }
-
-          // Fix QR source for Riya if currently Website or missing, and deduplicate by phone/id (exclude already admitted students)
-          const rawParsedLeads = Array.isArray(parsed.recentLeads) ? parsed.recentLeads : [];
-          const savedAdmissions = Array.isArray(parsed.admissions) ? parsed.admissions : [];
-          const savedAdmPhones = new Set(savedAdmissions.map(a => String(a.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean));
-          const savedAdmNames = new Set(savedAdmissions.map(a => (a.studentName || a.student_name || '').trim().toLowerCase()).filter(Boolean));
-
-          const seenInitPhones = new Set();
-          const deduplicatedLeads = [];
-          for (const l of rawParsedLeads) {
-            if (!l) continue;
-            if (l.status === 'Lead Confirmed (Admitted)' || l.status === 'Admitted' || l.status === 'Converted') continue;
-            const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-            if (cleanPhone && savedAdmPhones.has(cleanPhone)) continue;
-            const cleanName = (l.name || '').trim().toLowerCase();
-            if (cleanName && savedAdmNames.has(cleanName)) continue;
-
-            const key = cleanPhone ? `phone_${cleanPhone}` : `id_${l.id}`;
-            if (!seenInitPhones.has(key)) {
-              seenInitPhones.add(key);
-              let item = l;
-              if ((item.name === 'Riya' || item.id === 1795421032576) && (!item.source || item.source === 'Website')) {
-                item = { ...item, source: 'QR Code (Campus Reception)' };
-              }
-              deduplicatedLeads.push(item);
-            }
-          }
-
-          return {
-            ...initialInstituteData,
-            ...parsed,
-            recentLeads: deduplicatedLeads,
-            trainers: Array.isArray(parsed.trainers) ? parsed.trainers : [],
-            admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
-            students: Array.isArray(parsed.students) ? parsed.students : [],
-            courses: initialCoursesList,
-            deletedCourseIds: rawDeleted,
-            batches: Array.isArray(parsed.batches) ? parsed.batches : initialInstituteData.batches,
-            feeTransactions: Array.isArray(parsed.feeTransactions) ? parsed.feeTransactions : [],
-            revenueTimeline: Array.isArray(parsed.revenueTimeline) ? parsed.revenueTimeline : [],
-            stats: parsed.stats || initialInstituteData.stats
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('Could not read from localStorage:', err);
-    }
-    return initialInstituteData;
-  });
+  // Server-authoritative institute state (never persisted in localStorage)
+  const [instituteData, setInstituteData] = useState(() => ({
+    ...initialInstituteData,
+    recentLeads: [],
+    trainers: [],
+    admissions: [],
+    students: [],
+    courses: [],
+    deletedCourseIds: [],
+    batches: [],
+    feeTransactions: [],
+    revenueTimeline: [],
+  }));
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dbStatus, setDbStatus] = useState({
@@ -147,37 +85,60 @@ export default function App() {
 
   // Deepak : student data -->
   const [students, setStudents] = useState([]);
-  useEffect(() => {
-    const fetchStudents = async () => {
-      try {
-        const response = await fetch("/api/students");
-        const result = await response.json();
 
-        if (result.success && Array.isArray(result.data)) {
-          setStudents(result.data);
-          setInstituteData(prev => ({
-            ...prev,
-            students: result.data
-          }));
-        }
-      } catch (error) {
-        console.error("Error fetching students:", error);
-      }
-    };
-
-    fetchStudents();
-  }, []);
-
-  // Automatically sync state to localStorage whenever it updates
-  useEffect(() => {
+  const fetchStudents = async () => {
     try {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(instituteData));
+      const response = await apiFetch("/api/students");
+      if (!response.ok) return;
+      const result = await response.json();
+
+      if (result.success && Array.isArray(result.data)) {
+        setStudents(result.data);
+        setInstituteData(prev => ({
+          ...prev,
+          students: result.data
+        }));
       }
-    } catch (err) {
-      console.warn('Could not persist to localStorage:', err);
+    } catch (error) {
+      console.error("Error fetching students:", error);
     }
-  }, [instituteData]);
+  };
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      clearCsrfToken();
+      setAuthState({ checked: true, user: null });
+    });
+
+    if (typeof window !== 'undefined' && window.location.hash === '#inquire') {
+      setAuthState((prev) => ({ ...prev, checked: true }));
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.user) {
+          setCsrfToken(data.csrfToken);
+          setAuthState({ checked: true, user: data.user });
+        } else {
+          clearCsrfToken();
+          setAuthState({ checked: true, user: null });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAuthState({ checked: true, user: null });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Automatically persist active tab to localStorage and sync with URL query
   useEffect(() => {
@@ -256,14 +217,14 @@ export default function App() {
     try {
       const ts = Date.now();
       let [statsRes, healthRes] = await Promise.all([
-        fetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null),
-        fetch(`/api/health?t=${ts}`, { cache: "no-store" }).catch(() => null),
+        apiFetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null),
+        apiFetch(`/api/health?t=${ts}`, { cache: "no-store" }).catch(() => null),
       ]);
 
       // Retry once if cold start caused a transient failure
       if (!statsRes || !statsRes.ok) {
         await new Promise((r) => setTimeout(r, 600));
-        statsRes = await fetch(`/api/dashboard/stats?t=${Date.now()}`, { cache: "no-store" }).catch(() => null);
+        statsRes = await apiFetch(`/api/dashboard/stats?t=${Date.now()}`, { cache: "no-store" }).catch(() => null);
       }
 
       if (healthRes && healthRes.ok) {
@@ -374,13 +335,16 @@ export default function App() {
   };
 
   useEffect(() => {
-    fetchDashboardData();
-  }, []);
+    if (authState.user) {
+      fetchDashboardData();
+      fetchStudents();
+    }
+  }, [authState.user]);
 
   // Handlers for Leads
   const handleLeadCreated = async (newLead) => {
     try {
-      const res = await fetch('/api/leads', {
+      const res = await apiFetch('/api/leads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newLead)
@@ -416,7 +380,7 @@ export default function App() {
       ...prev,
       recentLeads: prev.recentLeads.map(l => (l.id === updatedLead.id ? updatedLead : l))
     }));
-    fetch(`/api/leads/${updatedLead.id}`, {
+    apiFetch(`/api/leads/${updatedLead.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedLead)
@@ -437,7 +401,7 @@ export default function App() {
         }
       };
     });
-    fetch(`/api/leads/${leadId}`, {
+    apiFetch(`/api/leads/${leadId}`, {
       method: 'DELETE'
     }).catch(() => null);
   };
@@ -445,7 +409,7 @@ export default function App() {
   const handleBatchLeadsImported = async (newLeads) => {
     if (!newLeads || newLeads.length === 0) return { success: false, error: 'No leads to import' };
     try {
-      const res = await fetch('/api/leads/bulk', {
+      const res = await apiFetch('/api/leads/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ leads: newLeads })
@@ -483,7 +447,7 @@ export default function App() {
         l.id === leadId ? { ...l, status: newStatus } : l,
       ),
     }));
-    fetch(`/api/leads/${leadId}`, {
+    apiFetch(`/api/leads/${leadId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
@@ -497,7 +461,7 @@ export default function App() {
       ...prev,
       recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, counselor } : l))
     }));
-    fetch(`/api/leads/${leadId}`, {
+    apiFetch(`/api/leads/${leadId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ counselor })
@@ -511,7 +475,7 @@ export default function App() {
       ...prev,
       recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
     }));
-    fetch(`/api/leads/${leadId}`, {
+    apiFetch(`/api/leads/${leadId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ priority })
@@ -529,7 +493,7 @@ export default function App() {
         return l;
       })
     }));
-    fetch(`/api/leads/${leadId}/notes`, {
+    apiFetch(`/api/leads/${leadId}/notes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(note)
@@ -551,7 +515,7 @@ export default function App() {
         return l;
       })
     }));
-    fetch(`/api/leads/${leadId}/calls`, {
+    apiFetch(`/api/leads/${leadId}/calls`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...call, nextFollowUpDate: nextFollowUp })
@@ -700,11 +664,11 @@ export default function App() {
     // Delete the converted lead from server so it never returns on dashboard refresh
     const leadIdToDelete = safeAdmission.leadId || leadForConversion?.id;
     if (leadIdToDelete) {
-      fetch(`/api/leads/${leadIdToDelete}`, { method: 'DELETE' }).catch(() => null);
+      apiFetch(`/api/leads/${leadIdToDelete}`, { method: 'DELETE' }).catch(() => null);
     }
     const leadPhoneToDelete = String(safeAdmission.phone || leadForConversion?.phone || '').replace(/\D/g, '').slice(-10);
     if (leadPhoneToDelete) {
-      fetch(`/api/leads/by-phone/${leadPhoneToDelete}`, { method: 'DELETE' }).catch(() => null);
+      apiFetch(`/api/leads/by-phone/${leadPhoneToDelete}`, { method: 'DELETE' }).catch(() => null);
     }
 
     setLeadForConversion(null);
@@ -718,7 +682,7 @@ export default function App() {
 
     // Persist admission, student and fee record to backend only if AdmissionModal didn't already persist it
     if (!newAdmission._persisted) {
-      fetch('/api/admissions', {
+      apiFetch('/api/admissions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -741,7 +705,7 @@ export default function App() {
         a.id === admId ? { ...a, status: newStatus } : a,
       ),
     }));
-    fetch(`/api/admissions/${admId}`, {
+    apiFetch(`/api/admissions/${admId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
@@ -812,15 +776,14 @@ export default function App() {
       };
 
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedData));
-      } catch (err) {
+              } catch (err) {
         console.warn("Could not save to localStorage:", err);
       }
 
       return updatedData;
     });
 
-    fetch(`/api/admissions/${admissionId}`, {
+    apiFetch(`/api/admissions/${admissionId}`, {
       method: "DELETE",
     }).catch((err) => console.warn("Failed to delete admission from server:", err));
   };
@@ -873,8 +836,7 @@ export default function App() {
       };
 
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedData));
-      } catch (err) {
+              } catch (err) {
         console.warn("Could not save to localStorage:", err);
       }
 
@@ -890,7 +852,7 @@ export default function App() {
     });
 
     try {
-      const res = await fetch(`/api/students/${encodeURIComponent(targetId)}`, {
+      const res = await apiFetch(`/api/students/${encodeURIComponent(targetId)}`, {
         method: "DELETE",
       });
       if (!res.ok) {
@@ -948,7 +910,7 @@ export default function App() {
       };
     });
 
-    fetch('/api/fees', {
+    apiFetch('/api/fees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newReceipt)
@@ -970,7 +932,7 @@ export default function App() {
       };
     });
 
-    fetch('/api/batches', {
+    apiFetch('/api/batches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newBatch)
@@ -994,13 +956,13 @@ export default function App() {
     });
 
     if (isEdit) {
-      fetch(`/api/courses/${courseData.id}`, {
+      apiFetch(`/api/courses/${courseData.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
       }).catch(() => null);
     } else {
-      fetch('/api/courses', {
+      apiFetch('/api/courses', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
@@ -1061,7 +1023,7 @@ export default function App() {
     const qName = encodeURIComponent(courseObj.name || courseObj.title || '');
     const qCode = encodeURIComponent(courseObj.code || '');
 
-    fetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
+    apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
       method: 'DELETE'
     }).catch(() => null);
   };
@@ -1072,7 +1034,7 @@ export default function App() {
       ...prev,
       trainers: [newTrainer, ...(prev.trainers || [])]
     }));
-    fetch('/api/trainers', {
+    apiFetch('/api/trainers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTrainer)
@@ -1095,7 +1057,7 @@ export default function App() {
     });
 
     const trainerKey = updatedTrainer.id || updatedTrainer.employeeId;
-    fetch(`/api/trainers/${trainerKey}`, {
+    apiFetch(`/api/trainers/${trainerKey}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedTrainer)
@@ -1107,7 +1069,7 @@ export default function App() {
       ...prev,
       trainers: (prev.trainers || []).filter(t => t.id !== trainerId)
     }));
-    fetch(`/api/trainers/${trainerId}`, {
+    apiFetch(`/api/trainers/${trainerId}`, {
       method: 'DELETE'
     }).catch(() => null);
   };
@@ -1168,7 +1130,7 @@ export default function App() {
     // 2. Persist to Express backend / PostgreSQL
     try {
       const studentId = updatedStudent.id || updatedStudent.studentId || updatedStudent.admissionNo;
-      const res = await fetch(`/api/students/${studentId}`, {
+      const res = await apiFetch(`/api/students/${studentId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedStudent)
@@ -1592,6 +1554,36 @@ export default function App() {
     );
   }
 
+  if (!authState.checked) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white text-sm font-medium">
+        Verifying session...
+      </div>
+    );
+  }
+
+  if (!authState.user) {
+    return (
+      <LoginPage
+        onLoginSuccess={(user) => {
+          setAuthState({ checked: true, user });
+          fetchDashboardData();
+          fetchStudents();
+        }}
+      />
+    );
+  }
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    }
+    clearCsrfToken();
+    setAuthState({ checked: true, user: null });
+  };
+
   const handleTabChange = (tab) => {
     if (!VALID_TABS.includes(tab)) return;
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire' && tab !== activeTab) {
@@ -1610,6 +1602,9 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={handleTabChange}
         data={instituteData}
+        currentUser={authState.user}
+        onLogout={handleLogout}
+        onOpenUsersAdmin={() => setIsUsersAdminOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -1703,6 +1698,12 @@ export default function App() {
         isOpen={isShareQROpen}
         onClose={() => setIsShareQROpen(false)}
         courses={instituteData.courses}
+      />
+
+      <UsersAdminModal
+        isOpen={isUsersAdminOpen}
+        onClose={() => setIsUsersAdminOpen(false)}
+        currentUser={authState.user}
       />
     </div>
   );

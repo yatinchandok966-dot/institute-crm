@@ -83,6 +83,39 @@ const pool = new Pool(poolConfig);
 
 let isConnected = false;
 
+/**
+ * Executes a callback within a PostgreSQL transaction that sets
+ * transaction-local RLS context variables (`SET LOCAL` / `set_config(..., true)`).
+ * Safe with connection pooling because state is cleared on COMMIT/ROLLBACK.
+ */
+async function withDbContext(user, fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.user_id', $1, true)", [
+      user?.id != null ? String(user.id) : '',
+    ]);
+    await client.query("SELECT set_config('app.user_role', $1, true)", [
+      user?.role ? String(user.role) : '',
+    ]);
+    await client.query("SELECT set_config('app.trainer_id', $1, true)", [
+      user?.trainer_id != null ? String(user.trainer_id) : '',
+    ]);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 // Test connection on load (no runtime DDL; schema is managed via migrations)
 pool.connect()
   .then((client) => {
@@ -95,4 +128,4 @@ pool.connect()
     console.error('❌ PostgreSQL connection error:', err.message);
   });
 
-export { pool, isConnected };
+export { pool, isConnected, withDbContext };

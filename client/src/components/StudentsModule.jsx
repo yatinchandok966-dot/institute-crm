@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+﻿import React, { useState, useRef, useEffect } from 'react';
 import { GraduationCap, Search, Mail, CreditCard, Pencil, Trash2, AlertTriangle, X, Calendar, ChevronDown } from 'lucide-react';
 
 
@@ -85,7 +85,7 @@ export default function StudentsModule({
 
   const formatDisplayDate = (rawDate) => {
     const clean = normalizeStudentDate(rawDate);
-    if (!clean) return "—";
+    if (!clean) return "â€”";
     const parsed = new Date(`${clean}T00:00:00`);
     if (isNaN(parsed.getTime())) return clean;
     return parsed.toLocaleDateString("en-GB", {
@@ -135,14 +135,14 @@ export default function StudentsModule({
       case "Partial":
         return (
           <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
-            Due: ₹{Number(due).toLocaleString()}
+            Due: â‚¹{Number(due).toLocaleString()}
           </span>
         );
       case "Overdue":
       default:
         return (
           <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
-            Overdue: ₹{Number(due).toLocaleString()}
+            Overdue: â‚¹{Number(due).toLocaleString()}
           </span>
         );
     }
@@ -435,7 +435,7 @@ export default function StudentsModule({
                       </div>
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold text-slate-800">
-                      {student.admissionNo || "—"}
+                      {student.admissionNo || "â€”"}
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                       {formatDisplayDate(getStudentDate(student))}
@@ -452,13 +452,13 @@ export default function StudentsModule({
                       <div className="text-slate-700 flex items-center gap-1.5">
                         <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate max-w-[200px]" title={student.email || ''}>
-                          {student.email || "—"}
+                          {student.email || "â€”"}
                         </span>
                       </div>
                     </td>
                     <td className="px-4 py-3">
                       <span className="font-bold text-slate-900">
-                        ₹{(
+                        â‚¹{(
                           Number(student.feeTotal) > 0
                             ? Number(student.feeTotal)
                             : Number(

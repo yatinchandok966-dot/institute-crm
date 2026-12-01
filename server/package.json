@@ -5,13 +5,18 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "start": "node init && node server.js",
-    "dev": "node init && node --watch server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
   },
   "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "pg": "^8.13.3"
+    "helmet": "^8.3.0",
+    "otplib": "^13.6.0",
+    "pg": "^8.13.3",
+    "zod": "^4.6.7"
   }
 }
