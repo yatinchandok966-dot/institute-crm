@@ -262,16 +262,22 @@ export default function LeadTimelinePage({
       category: lead.category || 'Course Inquiry',
       channel: lead.communicationChannel || (lead.source?.toLowerCase().includes('instagram') ? 'Instagram' : lead.source?.toLowerCase().includes('linkedin') ? 'LinkedIn' : 'WhatsApp')
     }));
-    const initialFromName = (lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : 'Admission Desk';
-    const matchedSender = fromSenderOptions.find(o => o.name.toLowerCase() === initialFromName.toLowerCase()) || fromSenderOptions[0];
-    const tpl = MAIL_TEMPLATES.find(t => t.id === selectedMailTemplateId) || MAIL_TEMPLATES[0];
-    const built = tpl.build(lead.name, lead.course, matchedSender.name);
+    const prof = lead.timelineProfile || null;
+    const initialFromName = prof?.mailFromName || ((lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : 'Admission Desk');
+    const matchedSender =
+      (prof?.mailSenderKey && fromSenderOptions.find(o => o.key === prof.mailSenderKey)) ||
+      fromSenderOptions.find(o => o.name.toLowerCase() === initialFromName.toLowerCase()) ||
+      fromSenderOptions[0];
+    const tplId = prof?.mailTemplateId || selectedMailTemplateId;
+    if (prof?.mailTemplateId) setSelectedMailTemplateId(prof.mailTemplateId);
+    const tpl = MAIL_TEMPLATES.find(t => t.id === tplId) || MAIL_TEMPLATES[0];
+    const built = tpl.build(prof?.mailToName || lead.name, lead.course, initialFromName);
     setMailDraft({
-      senderKey: matchedSender.key,
-      fromName: matchedSender.name,
-      fromEmail: matchedSender.email,
-      toName: lead.name || '',
-      toEmail: lead.email || '',
+      senderKey: prof?.mailSenderKey || matchedSender.key,
+      fromName: initialFromName,
+      fromEmail: prof?.mailFromEmail || matchedSender.email,
+      toName: prof?.mailToName || lead.name || '',
+      toEmail: prof?.mailToEmail || lead.email || '',
       subject: built.subject,
       body: built.body
     });
@@ -292,13 +298,28 @@ export default function LeadTimelinePage({
         if (typeof data.emailConfigured === 'boolean') {
           setServerEmailConfigured(data.emailConfigured);
         }
-        if (data.meta) {
+        const prof = data.profile || data.meta;
+        if (prof) {
           setFormState(prev => ({
             ...prev,
-            urgency: data.meta.urgency || prev.urgency,
-            category: data.meta.category || prev.category,
-            channel: data.meta.channel || prev.channel
+            name: prof.leadName || prev.name,
+            urgency: prof.urgency || prev.urgency,
+            category: prof.category || prev.category,
+            channel: prof.channel || prof.communicationChannel || prev.channel
           }));
+          if (prof.mailTemplateId) {
+            setSelectedMailTemplateId(prof.mailTemplateId);
+          }
+          if (prof.mailSenderKey || prof.mailFromName || prof.mailFromEmail || prof.mailToName || prof.mailToEmail) {
+            setMailDraft(prev => ({
+              ...prev,
+              senderKey: prof.mailSenderKey || prev.senderKey,
+              fromName: prof.mailFromName || prev.fromName,
+              fromEmail: prof.mailFromEmail || prev.fromEmail,
+              toName: prof.mailToName || prev.toName,
+              toEmail: prof.mailToEmail || prev.toEmail,
+            }));
+          }
         }
       })
       .catch(() => null)
@@ -415,6 +436,7 @@ export default function LeadTimelinePage({
           urgency: data?.lead?.urgency || payload.urgency,
           category: data?.lead?.category || payload.category,
           communicationChannel: data?.lead?.communicationChannel || payload.channel,
+          ...(data?.profile ? { timelineProfile: data.profile } : {}),
           ...(newComm ? { newCommunication: newComm } : {})
         });
       }
@@ -506,12 +528,15 @@ export default function LeadTimelinePage({
       subject: subjectText,
       message: bodyText,
       author: senderName,
+      senderKey: mailDraft.senderKey,
+      templateId: selectedMailTemplateId,
       fromName: senderName,
       fromEmail: senderEmail,
       toName: recipientName,
       toEmail: recipientEmail,
       updateLeadFields: false,
       updateMeta: false,
+      updateMailPrefs: true,
       sendRealEmail: !openExternalGmail
     };
 
@@ -536,6 +561,7 @@ export default function LeadTimelinePage({
 
       if (onLeadTimelineSaved) {
         onLeadTimelineSaved(lead.id, {
+          ...(data?.profile ? { timelineProfile: data.profile } : {}),
           newCommunication: newComm
         });
       }

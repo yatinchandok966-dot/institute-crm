@@ -12,6 +12,7 @@ import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
+import { ensureTimelineTables } from './utils/timelineTables.js';
 import {
   createNotification,
   markAsRead,
@@ -449,8 +450,56 @@ function mapPriorityFromUrgency(urgency) {
   return 'Warm';
 }
 
-function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
+function formatTimelineProfileRow(row) {
+  if (!row) return null;
+  return {
+    leadId: row.lead_id,
+    leadName: row.lead_name || '',
+    urgency: row.urgency || 'Medium',
+    category: row.category || 'Course Inquiry',
+    channel: row.communication_channel || 'WhatsApp',
+    communicationChannel: row.communication_channel || 'WhatsApp',
+    lastSubject: row.last_subject || '',
+    lastMessage: row.last_message || '',
+    mailSenderKey: row.mail_sender_key || '',
+    mailFromName: row.mail_from_name || '',
+    mailFromEmail: row.mail_from_email || '',
+    mailToName: row.mail_to_name || '',
+    mailToEmail: row.mail_to_email || '',
+    mailTemplateId: row.mail_template_id || 'demo',
+    updatedBy: row.updated_by || '',
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
+  };
+}
+
+function formatTimelineMessageRow(row) {
+  const createdIso = row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString();
+  return {
+    id: `msg_${row.id}`,
+    dbId: row.id,
+    direction: row.direction === 'received' ? 'received' : 'sent',
+    channel: row.channel || 'WhatsApp',
+    subject: row.subject || '',
+    message: row.message || '',
+    category: row.category || 'Course Inquiry',
+    urgency: row.urgency || 'Medium',
+    author: row.sender_name || 'Admissions Desk',
+    fromName: row.sender_name || 'Admissions Desk',
+    fromEmail: row.sender_email || '',
+    toName: row.recipient_name || '',
+    toEmail: row.recipient_email || '',
+    templateId: row.template_id || '',
+    emailDelivered: Boolean(row.email_delivered),
+    deliveryProvider: row.delivery_provider || 'none',
+    deliveryMessageId: row.delivery_message_id || null,
+    date: createdIso.replace('T', ' ').substring(0, 16),
+    timestamp: createdIso,
+  };
+}
+
+function parseLeadActivityByLeadId(noteRows = [], callRows = [], timelineMsgRows = [], timelineProfileRows = []) {
   const byLead = new Map();
+  const seenCommKeys = new Map();
   const ensure = (leadId) => {
     const key = Number(leadId);
     if (!byLead.has(key)) {
@@ -460,9 +509,25 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
         callHistory: [],
         meta: null,
       });
+      seenCommKeys.set(key, new Set());
     }
     return byLead.get(key);
   };
+
+  for (const prof of timelineProfileRows) {
+    if (!prof || prof.lead_id == null) continue;
+    const bucket = ensure(prof.lead_id);
+    bucket.meta = formatTimelineProfileRow(prof);
+  }
+
+  for (const row of timelineMsgRows) {
+    if (!row || row.lead_id == null) continue;
+    const bucket = ensure(row.lead_id);
+    const formatted = formatTimelineMessageRow(row);
+    const dedupeKey = `${formatted.direction}|${formatted.channel}|${formatted.subject}|${formatted.message}`;
+    seenCommKeys.get(Number(row.lead_id)).add(dedupeKey);
+    bucket.communications.push(formatted);
+  }
 
   for (const row of noteRows) {
     if (!row || row.lead_id == null) continue;
@@ -481,7 +546,7 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
     } else if (raw.startsWith(TIMELINE_PREFIX)) {
       try {
         const parsedComm = JSON.parse(raw.slice(TIMELINE_PREFIX.length));
-        bucket.communications.push({
+        const item = {
           id: row.id,
           direction: parsedComm.direction === 'received' ? 'received' : 'sent',
           channel: parsedComm.channel || 'WhatsApp',
@@ -494,9 +559,16 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
           fromEmail: parsedComm.fromEmail || '',
           toName: parsedComm.toName || '',
           toEmail: parsedComm.toEmail || '',
+          emailDelivered: Boolean(parsedComm.emailDelivered),
           date: parsedComm.date || formattedDate,
           timestamp: createdIso,
-        });
+        };
+        const dedupeKey = `${item.direction}|${item.channel}|${item.subject}|${item.message}`;
+        const seen = seenCommKeys.get(Number(row.lead_id));
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          bucket.communications.push(item);
+        }
       } catch {}
     } else if (raw.trim()) {
       bucket.notesList.push({
@@ -505,6 +577,12 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
         date: formattedDate,
         author: row.author || 'Counselor',
       });
+    }
+  }
+
+  for (const bucket of byLead.values()) {
+    if (bucket.communications.length > 1) {
+      bucket.communications.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
     }
   }
 
@@ -604,10 +682,13 @@ app.get('/api/dashboard/stats', async (req, res) => {
       const trainersRes = await client.query('SELECT * FROM trainers ORDER BY id ASC');
       const leadNotesRes = await client.query('SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
       const leadCallsRes = await client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] }));
-      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes];
+      const timelineMsgsRes = await client.query('SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
+      const timelineProfilesRes = await client.query('SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] }));
+      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes];
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes] = req.user
+    await ensureTimelineTables().catch(() => false);
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes] = req.user
       ? await withDbContext(req.user, runDashboardQueries)
       : await runDashboardQueries(pool);
 
@@ -642,7 +723,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
       status: r.status
     }));
 
-    const leadActivityMap = parseLeadActivityByLeadId(leadNotesRes.rows, leadCallsRes.rows);
+    const leadActivityMap = parseLeadActivityByLeadId(
+      leadNotesRes.rows,
+      leadCallsRes.rows,
+      timelineMsgsRes.rows,
+      timelineProfilesRes.rows
+    );
     const seenLeadPhones = new Set();
     const recentLeads = [];
     for (const r of leadsRes.rows) {
@@ -669,6 +755,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
           notesList: activity.notesList,
           communications: activity.communications,
           callHistory: activity.callHistory,
+          timelineProfile: activity.meta,
           urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
           category: activity.meta?.category || 'Course Inquiry',
           communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
@@ -796,12 +883,20 @@ app.get('/api/dashboard/stats', async (req, res) => {
 app.get('/api/leads', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const [result, notesRes, callsRes] = await Promise.all([
+    await ensureTimelineTables().catch(() => false);
+    const [result, notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
       dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
       dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] })),
     ]);
-    const leadActivityMap = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
+    const leadActivityMap = parseLeadActivityByLeadId(
+      notesRes.rows,
+      callsRes.rows,
+      timelineMsgsRes.rows,
+      timelineProfilesRes.rows
+    );
     const seenPhones = new Set();
     const leads = [];
     for (const r of result.rows) {
@@ -828,6 +923,7 @@ app.get('/api/leads', async (req, res) => {
           notesList: activity.notesList,
           communications: activity.communications,
           callHistory: activity.callHistory,
+          timelineProfile: activity.meta,
           urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
           category: activity.meta?.category || 'Course Inquiry',
           communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
@@ -1319,11 +1415,19 @@ app.get('/api/leads/:id/timeline', async (req, res) => {
     if (!Number.isFinite(leadId)) {
       return res.status(400).json({ success: false, error: 'Invalid lead ID' });
     }
-    const [notesRes, callsRes] = await Promise.all([
+    await ensureTimelineTables().catch(() => false);
+    const [notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
       dbQuery(req, 'SELECT * FROM lead_notes WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_call_history WHERE lead_id = $1 ORDER BY call_time DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_timeline_messages WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_timeline_profiles WHERE lead_id = $1 LIMIT 1', [leadId]).catch(() => ({ rows: [] })),
     ]);
-    const map = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
+    const map = parseLeadActivityByLeadId(
+      notesRes.rows,
+      callsRes.rows,
+      timelineMsgsRes.rows,
+      timelineProfilesRes.rows
+    );
     const activity = map.get(leadId) || { notesList: [], communications: [], callHistory: [], meta: null };
     return res.json({
       success: true,
@@ -1331,6 +1435,7 @@ app.get('/api/leads/:id/timeline', async (req, res) => {
       communications: activity.communications,
       callHistory: activity.callHistory,
       meta: activity.meta,
+      profile: activity.meta,
       emailConfigured: isEmailDeliveryConfigured(),
     });
   } catch (err) {
@@ -1345,6 +1450,8 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
     if (!Number.isFinite(leadId)) {
       return res.status(400).json({ success: false, error: 'Invalid lead ID' });
     }
+    await ensureTimelineTables().catch(() => false);
+
     const {
       name,
       urgency,
@@ -1354,12 +1461,19 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       subject,
       message,
       author,
+      senderKey,
+      templateId,
       fromName,
       fromEmail,
       toName,
       toEmail,
+      mailFromName,
+      mailFromEmail,
+      mailToName,
+      mailToEmail,
       updateLeadFields,
       updateMeta,
+      updateMailPrefs,
       sendRealEmail,
     } = req.body || {};
 
@@ -1367,17 +1481,23 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
     const cleanUrgency = typeof urgency === 'string' && urgency.trim() ? urgency.trim().slice(0, 40) : null;
     const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 80) : null;
     const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim().slice(0, 50) : null;
-    const cleanAuthor = String(fromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
+    const cleanAuthor = String(fromName || mailFromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
     const cleanMsg = typeof message === 'string' ? message.trim() : '';
-    const cleanSubj = typeof subject === 'string' ? subject.trim() : '';
+    const cleanSubj = typeof subject === 'string' ? subject.trim().slice(0, 255) : '';
+    const cleanSenderKey = typeof senderKey === 'string' && senderKey.trim() ? senderKey.trim().slice(0, 80) : null;
+    const cleanTemplateId = typeof templateId === 'string' && templateId.trim() ? templateId.trim().slice(0, 40) : null;
+    const cleanFromName = String(mailFromName || fromName || cleanAuthor).trim().slice(0, 120);
+    const cleanFromEmail = String(mailFromEmail || fromEmail || '').trim().slice(0, 150);
+    const cleanToName = String(mailToName || toName || cleanName || '').trim().slice(0, 120);
+    const cleanToEmail = String(mailToEmail || toEmail || '').trim().slice(0, 150);
 
     let emailDelivery = { sent: false, configured: isEmailDeliveryConfigured(), provider: 'none' };
     if (sendRealEmail === true && cleanChannel === 'Email' && (cleanMsg || cleanSubj)) {
       emailDelivery = await sendRealLeadEmail({
-        toEmail: typeof toEmail === 'string' ? toEmail.trim() : '',
-        toName: typeof toName === 'string' ? toName.trim() : (cleanName || ''),
-        fromName: typeof fromName === 'string' ? fromName.trim() : cleanAuthor,
-        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim() : '',
+        toEmail: cleanToEmail,
+        toName: cleanToName,
+        fromName: cleanFromName,
+        fromEmail: cleanFromEmail,
         subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — EduPulse Academy`,
         body: cleanMsg || cleanSubj,
       });
@@ -1408,52 +1528,106 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
     }
 
-    if (updateMeta !== false && (cleanUrgency || cleanCategory || cleanChannel)) {
-      const metaPayload = {
-        urgency: cleanUrgency || 'Medium',
-        category: cleanCategory || 'Course Inquiry',
-        channel: cleanChannel || 'WhatsApp',
-        updatedAt: new Date().toISOString(),
-      };
-      await dbQuery(
+    const shouldUpdateFormProfile = updateMeta !== false;
+    const shouldUpdateMailProfile = updateMailPrefs === true || cleanChannel === 'Email';
+    let savedProfileRow = null;
+
+    if (shouldUpdateFormProfile || shouldUpdateMailProfile || (updateLeadFields !== false && cleanName)) {
+      const profileLeadName = updateLeadFields !== false ? cleanName : null;
+      const profileRes = await dbQuery(
         req,
-        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
-        [leadId, `${TIMELINE_META_PREFIX}${JSON.stringify(metaPayload)}`, cleanAuthor]
+        `INSERT INTO lead_timeline_profiles (
+           lead_id, lead_name, urgency, category, communication_channel,
+           last_subject, last_message,
+           mail_sender_key, mail_from_name, mail_from_email, mail_to_name, mail_to_email, mail_template_id,
+           updated_by, updated_at
+         )
+         VALUES (
+           $1, $2, COALESCE($3, 'Medium'), COALESCE($4, 'Course Inquiry'), COALESCE($5, 'WhatsApp'),
+           $6, $7,
+           $8, $9, $10, $11, $12, COALESCE($13, 'demo'),
+           $14, CURRENT_TIMESTAMP
+         )
+         ON CONFLICT (lead_id) DO UPDATE SET
+           lead_name = COALESCE(EXCLUDED.lead_name, lead_timeline_profiles.lead_name),
+           urgency = CASE WHEN $15::boolean THEN COALESCE($3, lead_timeline_profiles.urgency) ELSE lead_timeline_profiles.urgency END,
+           category = CASE WHEN $15::boolean THEN COALESCE($4, lead_timeline_profiles.category) ELSE lead_timeline_profiles.category END,
+           communication_channel = CASE WHEN $15::boolean THEN COALESCE($5, lead_timeline_profiles.communication_channel) ELSE lead_timeline_profiles.communication_channel END,
+           last_subject = CASE WHEN $15::boolean THEN COALESCE($6, lead_timeline_profiles.last_subject) ELSE lead_timeline_profiles.last_subject END,
+           last_message = CASE WHEN $15::boolean THEN COALESCE($7, lead_timeline_profiles.last_message) ELSE lead_timeline_profiles.last_message END,
+           mail_sender_key = CASE WHEN $16::boolean THEN COALESCE($8, lead_timeline_profiles.mail_sender_key) ELSE lead_timeline_profiles.mail_sender_key END,
+           mail_from_name = CASE WHEN $16::boolean THEN COALESCE($9, lead_timeline_profiles.mail_from_name) ELSE lead_timeline_profiles.mail_from_name END,
+           mail_from_email = CASE WHEN $16::boolean THEN COALESCE($10, lead_timeline_profiles.mail_from_email) ELSE lead_timeline_profiles.mail_from_email END,
+           mail_to_name = CASE WHEN $16::boolean THEN COALESCE($11, lead_timeline_profiles.mail_to_name) ELSE lead_timeline_profiles.mail_to_name END,
+           mail_to_email = CASE WHEN $16::boolean THEN COALESCE($12, lead_timeline_profiles.mail_to_email) ELSE lead_timeline_profiles.mail_to_email END,
+           mail_template_id = CASE WHEN $16::boolean THEN COALESCE($13, lead_timeline_profiles.mail_template_id) ELSE lead_timeline_profiles.mail_template_id END,
+           updated_by = COALESCE(EXCLUDED.updated_by, lead_timeline_profiles.updated_by),
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING *`,
+        [
+          leadId,
+          profileLeadName,
+          shouldUpdateFormProfile ? cleanUrgency : null,
+          shouldUpdateFormProfile ? cleanCategory : null,
+          shouldUpdateFormProfile ? cleanChannel : null,
+          shouldUpdateFormProfile ? (cleanSubj || null) : null,
+          shouldUpdateFormProfile ? (cleanMsg || null) : null,
+          shouldUpdateMailProfile ? cleanSenderKey : null,
+          shouldUpdateMailProfile ? (cleanFromName || null) : null,
+          shouldUpdateMailProfile ? (cleanFromEmail || null) : null,
+          shouldUpdateMailProfile ? (cleanToName || null) : null,
+          shouldUpdateMailProfile ? (cleanToEmail || null) : null,
+          shouldUpdateMailProfile ? cleanTemplateId : null,
+          cleanAuthor,
+          shouldUpdateFormProfile,
+          shouldUpdateMailProfile,
+        ]
       );
+      if (profileRes?.rows?.[0]) savedProfileRow = profileRes.rows[0];
     }
 
     let createdComm = null;
     if (cleanMsg || cleanSubj) {
-      const nowIso = new Date().toISOString();
-      const formattedDate = nowIso.replace('T', ' ').substring(0, 16);
-      const commPayload = {
-        direction: direction === 'received' ? 'received' : 'sent',
-        channel: cleanChannel || 'WhatsApp',
-        subject: cleanSubj || `${cleanCategory || 'Follow-up'} via ${cleanChannel || 'WhatsApp'}`,
-        message: cleanMsg || cleanSubj,
-        category: cleanCategory || 'Course Inquiry',
-        urgency: cleanUrgency || 'Medium',
-        author: cleanAuthor,
-        fromName: typeof fromName === 'string' ? fromName.trim().slice(0, 120) : cleanAuthor,
-        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim().slice(0, 150) : '',
-        toName: typeof toName === 'string' ? toName.trim().slice(0, 120) : (cleanName || ''),
-        toEmail: typeof toEmail === 'string' ? toEmail.trim().slice(0, 150) : '',
-        emailDelivered: Boolean(emailDelivery.sent),
-        date: formattedDate,
-      };
+      const msgDirection = direction === 'received' ? 'received' : 'sent';
+      const msgChannel = cleanChannel || 'WhatsApp';
+      const msgSubject = cleanSubj || `${cleanCategory || 'Follow-up'} via ${msgChannel}`;
+      const msgBody = cleanMsg || cleanSubj;
+      const msgCategory = cleanCategory || 'Course Inquiry';
+      const msgUrgency = cleanUrgency || 'Medium';
+
       const ins = await dbQuery(
         req,
-        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
-        [leadId, `${TIMELINE_PREFIX}${JSON.stringify(commPayload)}`, cleanAuthor]
+        `INSERT INTO lead_timeline_messages (
+           lead_id, direction, channel, subject, message, category, urgency,
+           sender_name, sender_email, recipient_name, recipient_email, template_id,
+           email_delivered, delivery_provider, delivery_message_id
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         RETURNING *`,
+        [
+          leadId,
+          msgDirection,
+          msgChannel,
+          msgSubject,
+          msgBody,
+          msgCategory,
+          msgUrgency,
+          cleanFromName || cleanAuthor,
+          cleanFromEmail,
+          cleanToName,
+          cleanToEmail,
+          cleanTemplateId,
+          Boolean(emailDelivery.sent),
+          emailDelivery.provider || 'none',
+          emailDelivery.messageId || null,
+        ]
       );
-      const insertedRow = ins.rows[0];
-      createdComm = {
-        id: insertedRow?.id || Date.now(),
-        ...commPayload,
-        timestamp: nowIso,
-      };
+      if (ins?.rows?.[0]) {
+        createdComm = formatTimelineMessageRow(ins.rows[0]);
+      }
     }
 
+    const formattedProfile = formatTimelineProfileRow(savedProfileRow);
     return res.status(201).json({
       success: true,
       emailSent: Boolean(emailDelivery.sent),
@@ -1462,6 +1636,8 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       messageId: emailDelivery.messageId || null,
       emailReason: emailDelivery.sent ? undefined : emailDelivery.error,
       communication: createdComm,
+      profile: formattedProfile,
+      meta: formattedProfile,
       lead: updatedLeadRow
         ? {
             id: updatedLeadRow.id,
@@ -3156,6 +3332,7 @@ app.use((err, req, res, _next) => {
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    ensureTimelineTables().catch(() => null);
     setTimeout(() => {
       syncDueAndOverdueNotifications(true).catch(() => null);
     }, 2500);
