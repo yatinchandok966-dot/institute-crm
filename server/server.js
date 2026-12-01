@@ -13,12 +13,6 @@ import { authRouter, adminRouter } from './routes/auth.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 import {
-<<<<<<< HEAD
-  markAsRead,
-  markAllAsRead,
-  ensureNotificationsTable,
-  syncDueAndOverdueNotifications,
-=======
   createNotification,
   markAsRead,
   markAllAsRead,
@@ -30,7 +24,6 @@ import {
   isTerminalLeadStatus,
   formatINR,
   toISTDateStr
->>>>>>> 9d381e2a6d8811085e44cd3c401eb4097ea25265
 } from './notificationHelper.js';
 
 dotenv.config();
@@ -3092,21 +3085,6 @@ app.delete('/api/trainers/:id', async (req, res) => {
   }
 });
 
-<<<<<<< HEAD
-=======
-app.use((err, req, res, _next) => {
-  if (err?.message === 'Origin not allowed by CORS') {
-    return res.status(403).json({ error: 'Origin not allowed' });
-  }
-  if (err?.type === 'entity.too.large') {
-    return res.status(413).json({ error: 'Request payload too large' });
-  }
-  console.error('Unhandled API error:', err?.message || err);
-  if (res.headersSent) return;
-  return res.status(500).json({ error: 'Internal server error' });
-});
-
->>>>>>> 9d381e2a6d8811085e44cd3c401eb4097ea25265
 // ----- Notification Router -----
 app.get('/api/notifications', async (req, res) => {
   try {
@@ -3186,8 +3164,3 @@ if (!process.env.VERCEL) {
 
 export default app;
 export { app };
-
-<<<<<<< HEAD
-=======
-
->>>>>>> 9d381e2a6d8811085e44cd3c401eb4097ea25265
