@@ -186,6 +186,20 @@ export async function markAllAsRead() {
   return rows;
 }
 
+export async function deleteNotification(id) {
+  await ensureNotificationsTable();
+  const sql = `UPDATE notifications SET deleted = TRUE WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE RETURNING *;`;
+  const { rows } = await pool.query(sql, [id]);
+  return rows[0];
+}
+
+export async function clearReadNotifications() {
+  await ensureNotificationsTable();
+  const sql = `UPDATE notifications SET deleted = TRUE WHERE read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING id;`;
+  const { rows } = await pool.query(sql);
+  return rows;
+}
+
 /**
  * Determine the next unpaid installment due date & amount for an enrollment.
  * Mirrors AdmissionModal.jsx payment plans so schedules stay consistent.

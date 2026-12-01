@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -40,7 +40,14 @@ function timeAgo(dateStr) {
   return new Date(dateStr).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
 
-export default function NotificationItem({ notification, onMarkRead, onSelect, isHighlighted = false }) {
+export default function NotificationItem({
+  notification,
+  onMarkRead,
+  onSelect,
+  onDelete,
+  showDelete = false,
+  isHighlighted = false,
+}) {
   const { id, title, description, created_at, type, read_at } = notification;
   const isUnread = !read_at;
   const config = TYPE_CONFIG[type] || TYPE_CONFIG.lead;
@@ -81,23 +88,43 @@ export default function NotificationItem({ notification, onMarkRead, onSelect, i
       {/* Content */}
       <div className="flex-1 min-w-0">
         <div className="flex items-start justify-between gap-2">
-          <h4 className={`text-[13px] leading-tight ${isUnread ? 'font-semibold text-slate-900' : 'font-medium text-slate-700'}`}>
+          <h4 className={`text-[13px] leading-tight ${isUnread ? 'font-semibold text-slate-900' : 'font-medium text-slate-600'}`}>
             {title}
           </h4>
           <span className="flex-shrink-0 text-[10px] text-slate-400 mt-0.5">{timeAgo(created_at)}</span>
         </div>
         <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{description}</p>
-        <div className="flex items-center gap-2 mt-1.5">
-          <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
-            {config.label}
-          </span>
-          {isUnread && (
+        <div className="flex items-center justify-between gap-2 mt-1.5">
+          <div className="flex items-center gap-2">
+            <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
+              {config.label}
+            </span>
+            {isUnread && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMarkRead && onMarkRead(id);
+                }}
+                className="flex items-center gap-0.5 text-[10px] text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
+              >
+                <Check className="w-3 h-3" />
+                Mark read
+              </button>
+            )}
+          </div>
+          {showDelete && !isUnread && onDelete && (
             <button
-              onClick={(e) => { e.stopPropagation(); onMarkRead(id); }}
-              className="flex items-center gap-0.5 text-[10px] text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(id);
+              }}
+              className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
+              title="Delete notification"
+              aria-label="Delete notification"
             >
-              <Check className="w-3 h-3" />
-              Mark read
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>

@@ -17,6 +17,8 @@ import {
   createNotification,
   markAsRead,
   markAllAsRead,
+  deleteNotification,
+  clearReadNotifications,
   ensureNotificationsTable,
   checkLeadFollowUpNotification,
   syncDueAndOverdueNotifications,
@@ -126,6 +128,9 @@ app.use('/api', (req, res, next) => {
     apiLimiter(req, res, () =>
       requireCsrf(req, res, () => {
         // Role-based access control matrix
+        if (reqPath.startsWith('/notifications')) {
+          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+        }
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
@@ -3313,6 +3318,29 @@ app.patch('/api/notifications/:id/read', async (req, res) => {
   } catch (err) {
     console.error('Notification mark read error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to mark notification as read' });
+  }
+});
+
+app.delete('/api/notifications/read', async (req, res) => {
+  try {
+    const cleared = await clearReadNotifications();
+    res.json({ success: true, deletedCount: cleared.length });
+  } catch (err) {
+    console.error('Clear read notifications error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to clear read notifications' });
+  }
+});
+
+app.delete('/api/notifications/:id', async (req, res) => {
+  try {
+    const deleted = await deleteNotification(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Notification not found' });
+    }
+    res.json({ success: true, notification: deleted });
+  } catch (err) {
+    console.error('Delete notification error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to delete notification' });
   }
 });
 // ----- End Notification Router -----

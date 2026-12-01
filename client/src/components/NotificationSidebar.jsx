@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { X, Bell, BellOff, CheckCheck, Users, CreditCard } from 'lucide-react';
+import { X, Bell, BellOff, CheckCheck, Users, CreditCard, Trash2 } from 'lucide-react';
 import NotificationItem from './NotificationItem';
 import { apiFetch } from '../utils/api';
 
 const FILTERS = [
-  { key: 'all', label: 'All', icon: Bell },
+  { key: 'unread', label: 'Unread', icon: Bell },
+  { key: 'read', label: 'Read', icon: CheckCheck },
   { key: 'leads_admissions', label: 'Leads & Admissions', icon: Users },
   { key: 'fees_payment', label: 'Fees & Payment', icon: CreditCard },
 ];
@@ -18,7 +19,7 @@ export default function NotificationSidebar({
   onClearHighlight,
 }) {
   const [notifications, setNotifications] = useState([]);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState('unread');
   const [loading, setLoading] = useState(true);
 
   const fetchNotifications = useCallback(
@@ -55,12 +56,13 @@ export default function NotificationSidebar({
 
   useEffect(() => {
     if (!highlightedId) return;
-    setFilter('all');
+    const target = notifications.find((n) => n.id === highlightedId);
+    setFilter(target?.read_at ? 'read' : 'unread');
     const timer = setTimeout(() => {
       if (onClearHighlight) onClearHighlight();
     }, 3500);
     return () => clearTimeout(timer);
-  }, [highlightedId, onClearHighlight]);
+  }, [highlightedId, notifications, onClearHighlight]);
 
   const handleMarkRead = async (id) => {
     const nowIso = new Date().toISOString();
@@ -123,14 +125,55 @@ export default function NotificationSidebar({
     }
   };
 
+  const handleDeleteNotification = async (id) => {
+    setNotifications((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      if (onUnreadCountChange) {
+        onUnreadCountChange(next.filter((n) => !n.read_at).length);
+      }
+      return next;
+    });
+
+    try {
+      const res = await apiFetch(`/api/notifications/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        await fetchNotifications(true);
+      }
+      if (refreshUnread) refreshUnread();
+    } catch (e) {
+      console.error('Delete notification error', e);
+      await fetchNotifications(true);
+    }
+  };
+
+  const handleClearAllRead = async () => {
+    const confirmed = window.confirm('Are you sure you want to delete all read notifications?');
+    if (!confirmed) return;
+
+    setNotifications((prev) => prev.filter((n) => !n.read_at));
+
+    try {
+      const res = await apiFetch('/api/notifications/read', { method: 'DELETE' });
+      if (!res.ok) {
+        await fetchNotifications(true);
+      }
+      if (refreshUnread) refreshUnread();
+    } catch (e) {
+      console.error('Clear all read error', e);
+      await fetchNotifications(true);
+    }
+  };
+
   const filtered = notifications.filter((n) => {
-    if (filter === 'all') return true;
+    if (filter === 'unread') return !n.read_at;
+    if (filter === 'read') return Boolean(n.read_at);
     if (filter === 'leads_admissions') return ['lead', 'admission'].includes(n.type);
     if (filter === 'fees_payment') return ['payment', 'overdue'].includes(n.type);
     return true;
   });
 
   const unreadCount = notifications.filter((n) => !n.read_at).length;
+  const readCount = notifications.filter((n) => Boolean(n.read_at)).length;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -138,7 +181,7 @@ export default function NotificationSidebar({
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
 
       {/* Slide-out panel */}
-      <aside className="relative w-[380px] max-w-full bg-white shadow-2xl flex flex-col animate-slide-in-right">
+      <aside className="relative w-[440px] sm:w-[460px] max-w-full bg-white shadow-2xl flex flex-col animate-slide-in-right">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-indigo-600 to-indigo-700">
           <div className="flex items-center gap-2">
@@ -176,17 +219,34 @@ export default function NotificationSidebar({
             <button
               key={key}
               onClick={() => setFilter(key)}
-              className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 text-[11px] font-semibold transition-colors border-b-2 ${
+              className={`flex-1 flex items-center justify-center gap-1 px-2.5 py-2.5 text-[11px] font-semibold transition-colors border-b-2 whitespace-nowrap ${
                 filter === key
                   ? 'text-indigo-700 border-indigo-600 bg-white'
                   : 'text-slate-500 border-transparent hover:text-slate-700 hover:bg-slate-100'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{label}</span>
             </button>
           ))}
         </div>
+
+        {/* Read Tab Action Bar */}
+        {filter === 'read' && readCount > 0 && (
+          <div className="flex items-center justify-between px-5 py-2 bg-slate-50 border-b border-slate-200">
+            <span className="text-[11px] font-medium text-slate-500">
+              {readCount} read {readCount === 1 ? 'notification' : 'notifications'}
+            </span>
+            <button
+              type="button"
+              onClick={handleClearAllRead}
+              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear All Read
+            </button>
+          </div>
+        )}
 
         {/* Notification List */}
         <div className="flex-1 overflow-y-auto">
@@ -200,10 +260,18 @@ export default function NotificationSidebar({
               <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center mb-4">
                 <BellOff className="w-7 h-7 text-slate-300" />
               </div>
-              <p className="text-sm font-medium text-slate-500">No notifications yet</p>
+              <p className="text-sm font-medium text-slate-500">
+                {filter === 'unread'
+                  ? 'No unread notifications'
+                  : filter === 'read'
+                  ? 'No read notifications'
+                  : 'No notifications yet'}
+              </p>
               <p className="text-xs text-slate-400 mt-1 text-center">
-                {filter === 'all'
-                  ? 'When new leads, admissions, or payments come in, you\'ll see them here.'
+                {filter === 'unread'
+                  ? 'You\'re all caught up! New leads, admissions, and payment alerts will appear here.'
+                  : filter === 'read'
+                  ? 'Notifications you mark as read will appear here.'
                   : filter === 'leads_admissions'
                   ? 'No lead or admission notifications to show right now.'
                   : 'No fee or payment notifications to show right now.'}
@@ -217,6 +285,8 @@ export default function NotificationSidebar({
                   notification={n}
                   onMarkRead={handleMarkRead}
                   onSelect={handleSelectNotification}
+                  onDelete={handleDeleteNotification}
+                  showDelete={filter === 'read'}
                   isHighlighted={highlightedId === n.id}
                 />
               ))}
@@ -227,7 +297,7 @@ export default function NotificationSidebar({
         {/* Footer */}
         <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 text-center">
           <span className="text-[11px] text-slate-400">
-            {notifications.length} total · {unreadCount} unread
+            {notifications.length} total · {unreadCount} unread · {readCount} read
           </span>
         </div>
       </aside>

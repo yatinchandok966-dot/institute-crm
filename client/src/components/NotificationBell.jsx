@@ -96,7 +96,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
   const toastPortal =
     toasts.length > 0 && typeof document !== 'undefined'
       ? createPortal(
-          <div className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2.5 w-[340px] max-w-[calc(100vw-2rem)] pointer-events-none">
+          <div className="fixed bottom-6 right-6 z-[60] flex flex-col gap-3 w-[410px] max-w-[calc(100vw-2rem)] pointer-events-none">
             {toasts.map((toast) => {
               const cfg = TOAST_ICON_CONFIG[toast.type] || TOAST_ICON_CONFIG.lead;
               const Icon = cfg.icon;
@@ -112,15 +112,19 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
                       handleToastClick(toast);
                     }
                   }}
-                  className="pointer-events-auto bg-white border border-slate-200 hover:border-indigo-300 shadow-xl rounded-xl p-3.5 flex items-start gap-3 cursor-pointer transition-all"
+                  className="pointer-events-auto bg-white border border-slate-200 border-l-4 border-l-indigo-600 hover:border-indigo-400 shadow-2xl ring-1 ring-indigo-500/20 rounded-xl p-4 flex items-start gap-3.5 cursor-pointer transition-all"
                 >
-                  <div className={`mt-0.5 flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${cfg.color}`}>
-                    <Icon className="w-4 h-4" />
+                  <div className={`mt-0.5 flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center ${cfg.color}`}>
+                    <Icon className="w-5 h-5" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-slate-900 line-clamp-1">{toast.title}</p>
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-600 mb-0.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-pulse" />
+                      New Notification
+                    </span>
+                    <p className="text-sm font-bold text-slate-900 leading-snug line-clamp-1">{toast.title}</p>
                     {toast.description && (
-                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{toast.description}</p>
+                      <p className="text-xs text-slate-600 mt-1 leading-relaxed line-clamp-2">{toast.description}</p>
                     )}
                   </div>
                   <button
@@ -130,9 +134,9 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
                       e.stopPropagation();
                       dismissToast(toast.id);
                     }}
-                    className="flex-shrink-0 p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded transition-colors"
+                    className="flex-shrink-0 p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
               );
