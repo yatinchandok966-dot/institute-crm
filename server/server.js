@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool, isConnected } from './db.js';
+import { authRouter, adminRouter } from './routes/auth.js';
 import {
   createNotification,
   markAsRead,
@@ -30,6 +31,9 @@ const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
+
+app.use('/api/auth', authRouter);
+app.use('/api/admin', adminRouter);
 
 // Health and DB status
 app.get('/api/health', async (req, res) => {
