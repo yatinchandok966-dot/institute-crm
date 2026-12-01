@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
 import LeadsModule from './components/LeadsModule';
+import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
 import CoursesModule from './components/CoursesModule';
 import BatchesModule from './components/BatchesModule';
@@ -163,8 +164,11 @@ export default function App() {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
       const paramTab = params.get('tab');
+      const timelineId = params.get('timeline');
       const targetTab = (paramTab && VALID_TABS.includes(paramTab)) ? paramTab : 'dashboard';
       setSelectedStudentForProfile(null);
+      setSelectedLeadForTimelineId(timelineId ? String(timelineId) : null);
+      setSelectedLeadForTimeline(null);
       setActiveTab(targetTab);
     };
     window.addEventListener('popstate', handlePopState);
@@ -187,6 +191,39 @@ export default function App() {
 
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
+  const [selectedLeadForTimeline, setSelectedLeadForTimeline] = useState(null);
+  const [selectedLeadForTimelineId, setSelectedLeadForTimelineId] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const t = new URLSearchParams(window.location.search).get('timeline');
+      return t ? String(t) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const openLeadTimeline = (lead) => {
+    if (!lead) return;
+    setSelectedLeadForTimeline(lead);
+    setSelectedLeadForTimelineId(String(lead.id));
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', 'leads');
+      url.searchParams.set('timeline', String(lead.id));
+      window.history.pushState({ tab: 'leads', timeline: String(lead.id) }, '', url);
+    }
+  };
+
+  const closeLeadTimeline = () => {
+    setSelectedLeadForTimeline(null);
+    setSelectedLeadForTimelineId(null);
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('timeline');
+      window.history.replaceState({ tab: 'leads' }, '', url);
+    }
+  };
+
   const [focusedLeadRecord, setFocusedLeadRecord] = useState(null);
   const [focusedAdmissionRecord, setFocusedAdmissionRecord] = useState(null);
   const [focusedFeeRecord, setFocusedFeeRecord] = useState(null);
@@ -522,6 +559,42 @@ export default function App() {
     })
       .then(() => triggerNotificationsRefresh())
       .catch(() => null);
+  };
+
+  const handleLeadTimelineSaved = (leadId, updates) => {
+    setInstituteData(prev => ({
+      ...prev,
+      recentLeads: (prev.recentLeads || []).map(l => {
+        if (String(l.id) !== String(leadId)) return l;
+        const nextComms = updates.newCommunication
+          ? [updates.newCommunication, ...(l.communications || [])]
+          : (l.communications || []);
+        return {
+          ...l,
+          name: updates.name || l.name,
+          priority: updates.priority || l.priority,
+          urgency: updates.urgency || l.urgency,
+          category: updates.category || l.category,
+          communicationChannel: updates.communicationChannel || l.communicationChannel,
+          communications: nextComms
+        };
+      })
+    }));
+    setSelectedLeadForTimeline(prev => {
+      if (!prev || String(prev.id) !== String(leadId)) return prev;
+      const nextComms = updates.newCommunication
+        ? [updates.newCommunication, ...(prev.communications || [])]
+        : (prev.communications || []);
+      return {
+        ...prev,
+        name: updates.name || prev.name,
+        priority: updates.priority || prev.priority,
+        urgency: updates.urgency || prev.urgency,
+        category: updates.category || prev.category,
+        communicationChannel: updates.communicationChannel || prev.communicationChannel,
+        communications: nextComms
+      };
+    });
   };
 
   // Convert Lead to Admission trigger
@@ -1367,7 +1440,25 @@ export default function App() {
             onOpenStudentProfile={handleOpenStudentProfile}
           />
         );
-      case "leads":
+      case "leads": {
+        const targetTimelineId = selectedLeadForTimeline?.id ?? selectedLeadForTimelineId;
+        const activeTimelineLead = targetTimelineId
+          ? (instituteData.recentLeads || []).find(l => String(l.id) === String(targetTimelineId)) || selectedLeadForTimeline
+          : null;
+
+        if (activeTimelineLead) {
+          return (
+            <LeadTimelinePage
+              lead={activeTimelineLead}
+              trainers={instituteData.trainers}
+              onBack={closeLeadTimeline}
+              onConvertToAdmission={handleConvertToAdmission}
+              onUpdateLeadStatus={handleUpdateLeadStatus}
+              onLeadTimelineSaved={handleLeadTimelineSaved}
+            />
+          );
+        }
+
         return (
           <LeadsModule
             leads={instituteData.recentLeads}
@@ -1385,9 +1476,11 @@ export default function App() {
             onUpdateLeadPriority={handleUpdateLeadPriority}
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
+            onOpenLeadTimeline={openLeadTimeline}
             focusedRecord={focusedLeadRecord}
           />
         );
+      }
       case "admissions":
         return (
           <AdmissionsModule
@@ -1586,12 +1679,19 @@ export default function App() {
 
   const handleTabChange = (tab) => {
     if (!VALID_TABS.includes(tab)) return;
-    if (typeof window !== 'undefined' && window.location.hash !== '#inquire' && tab !== activeTab) {
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', tab);
-      window.history.pushState({ tab }, '', url);
+      url.searchParams.delete('timeline');
+      if (tab !== activeTab) {
+        window.history.pushState({ tab }, '', url);
+      } else {
+        window.history.replaceState({ tab }, '', url);
+      }
     }
     setSelectedStudentForProfile(null);
+    setSelectedLeadForTimeline(null);
+    setSelectedLeadForTimelineId(null);
     setActiveTab(tab);
   };
 
