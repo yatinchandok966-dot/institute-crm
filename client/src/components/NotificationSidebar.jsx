@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Bell, BellOff, CheckCheck, Users, CreditCard } from 'lucide-react';
 import NotificationItem from './NotificationItem';
+import { apiFetch } from '../utils/api';
 
 const FILTERS = [
   { key: 'all', label: 'All', icon: Bell },
@@ -16,7 +17,7 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
   const fetchNotifications = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/notifications', { credentials: 'include' });
+      const res = await apiFetch('/api/notifications');
       const data = await res.json();
       if (data.success) setNotifications(data.data);
     } catch (e) {
@@ -32,7 +33,7 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
 
   const handleMarkRead = async (id) => {
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'PATCH', credentials: 'include' });
+      await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
       await fetchNotifications();
       if (refreshUnread) refreshUnread();
     } catch (e) {
@@ -44,7 +45,7 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
     if (!notification) return;
     if (!notification.read_at) {
       try {
-        await fetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH', credentials: 'include' });
+        await apiFetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
         if (refreshUnread) refreshUnread();
       } catch (e) {
         console.error('Mark read on open error', e);
@@ -56,7 +57,7 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
 
   const handleMarkAllRead = async () => {
     try {
-      await fetch('/api/notifications/read-all', { method: 'PATCH', credentials: 'include' });
+      await apiFetch('/api/notifications/read-all', { method: 'PATCH' });
       await fetchNotifications();
       if (refreshUnread) refreshUnread();
     } catch (e) {

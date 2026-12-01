@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Bell } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
+import { apiFetch } from '../utils/api';
 
 export default function NotificationBell({ onOpenNotificationRecord }) {
   const [unreadCount, setUnreadCount] = useState(0);
@@ -8,7 +9,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
 
   const fetchUnread = async () => {
     try {
-      const res = await fetch('/api/notifications?unread=true', { credentials: 'include' });
+      const res = await apiFetch('/api/notifications?unread=true');
       const data = await res.json();
       if (data.success) setUnreadCount(data.data.length);
     } catch (e) {
