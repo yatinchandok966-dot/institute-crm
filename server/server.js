@@ -11,6 +11,7 @@ import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import { recordAudit } from './utils/audit.js';
+import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 
 dotenv.config();
 
@@ -415,11 +416,104 @@ function isMatchCourse(targetCourse, course) {
   return false;
 }
 
+const TIMELINE_PREFIX = '__TIMELINE__:';
+const TIMELINE_META_PREFIX = '__TIMELINE_META__:';
+
+function mapUrgencyFromPriority(priority) {
+  const p = String(priority || 'Warm').toLowerCase();
+  if (p === 'hot' || p === 'urgent' || p === 'high') return 'High';
+  if (p === 'cold' || p === 'low') return 'Low';
+  return 'Medium';
+}
+
+function mapPriorityFromUrgency(urgency) {
+  const u = String(urgency || '').toLowerCase();
+  if (u === 'critical' || u === 'urgent' || u === 'high' || u === 'hot') return 'Hot';
+  if (u === 'low' || u === 'cold') return 'Cold';
+  return 'Warm';
+}
+
+function parseLeadActivityByLeadId(noteRows = [], callRows = []) {
+  const byLead = new Map();
+  const ensure = (leadId) => {
+    const key = Number(leadId);
+    if (!byLead.has(key)) {
+      byLead.set(key, {
+        notesList: [],
+        communications: [],
+        callHistory: [],
+        meta: null,
+      });
+    }
+    return byLead.get(key);
+  };
+
+  for (const row of noteRows) {
+    if (!row || row.lead_id == null) continue;
+    const bucket = ensure(row.lead_id);
+    const raw = String(row.note_text || '');
+    const createdIso = row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString();
+    const formattedDate = createdIso.replace('T', ' ').substring(0, 16);
+
+    if (raw.startsWith(TIMELINE_META_PREFIX)) {
+      try {
+        const parsedMeta = JSON.parse(raw.slice(TIMELINE_META_PREFIX.length));
+        if (!bucket.meta) {
+          bucket.meta = parsedMeta;
+        }
+      } catch {}
+    } else if (raw.startsWith(TIMELINE_PREFIX)) {
+      try {
+        const parsedComm = JSON.parse(raw.slice(TIMELINE_PREFIX.length));
+        bucket.communications.push({
+          id: row.id,
+          direction: parsedComm.direction === 'received' ? 'received' : 'sent',
+          channel: parsedComm.channel || 'WhatsApp',
+          subject: parsedComm.subject || '',
+          message: parsedComm.message || '',
+          category: parsedComm.category || 'Course Inquiry',
+          urgency: parsedComm.urgency || 'Medium',
+          author: parsedComm.author || row.author || 'Counselor',
+          fromName: parsedComm.fromName || parsedComm.author || row.author || 'Admissions Desk',
+          fromEmail: parsedComm.fromEmail || '',
+          toName: parsedComm.toName || '',
+          toEmail: parsedComm.toEmail || '',
+          date: parsedComm.date || formattedDate,
+          timestamp: createdIso,
+        });
+      } catch {}
+    } else if (raw.trim()) {
+      bucket.notesList.push({
+        id: row.id,
+        text: raw,
+        date: formattedDate,
+        author: row.author || 'Counselor',
+      });
+    }
+  }
+
+  for (const c of callRows) {
+    if (!c || c.lead_id == null) continue;
+    const bucket = ensure(c.lead_id);
+    const callIso = c.call_time ? new Date(c.call_time).toISOString() : new Date().toISOString();
+    bucket.callHistory.push({
+      id: c.id,
+      date: callIso.replace('T', ' ').substring(0, 16),
+      duration: c.duration || '2m 00s',
+      outcome: c.call_outcome || 'Connected',
+      notes: c.remarks || '',
+      counselor: c.counselor || 'Counselor',
+    });
+  }
+
+  return byLead;
+}
+
 // Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = await Promise.all([
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes] = await Promise.all([
       dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
       dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC'),
       dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
@@ -491,7 +585,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
         LEFT JOIN courses c ON e.course_id = c.id
         ORDER BY f.id DESC
       `),
-      dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC')
+      dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC'),
+      dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] }))
     ]);
 
     const courses = coursesRes.rows.map(r => {
@@ -525,6 +621,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       status: r.status
     }));
 
+    const leadActivityMap = parseLeadActivityByLeadId(leadNotesRes.rows, leadCallsRes.rows);
     const seenLeadPhones = new Set();
     const recentLeads = [];
     for (const r of leadsRes.rows) {
@@ -532,6 +629,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
       if (!seenLeadPhones.has(key)) {
         seenLeadPhones.add(key);
+        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
         recentLeads.push({
           id: r.id,
           name: r.full_name,
@@ -547,8 +645,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
-          notesList: [],
-          callHistory: [],
+          notesList: activity.notesList,
+          communications: activity.communications,
+          callHistory: activity.callHistory,
+          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
+          category: activity.meta?.category || 'Course Inquiry',
+          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || (r.lead_source?.toLowerCase().includes('whatsapp') ? 'WhatsApp' : 'WhatsApp'),
           createdAt: r.created_date || new Date().toISOString().split('T')[0]
         });
       }
@@ -673,7 +775,12 @@ app.get('/api/dashboard/stats', async (req, res) => {
 app.get('/api/leads', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const result = await dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC');
+    const [result, notesRes, callsRes] = await Promise.all([
+      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
+    ]);
+    const leadActivityMap = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
     const seenPhones = new Set();
     const leads = [];
     for (const r of result.rows) {
@@ -681,6 +788,7 @@ app.get('/api/leads', async (req, res) => {
       const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
       if (!seenPhones.has(key)) {
         seenPhones.add(key);
+        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
         leads.push({
           id: r.id,
           name: r.full_name,
@@ -696,6 +804,12 @@ app.get('/api/leads', async (req, res) => {
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
+          notesList: activity.notesList,
+          communications: activity.communications,
+          callHistory: activity.callHistory,
+          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
+          category: activity.meta?.category || 'Course Inquiry',
+          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
           createdAt: r.created_date
         });
       }
@@ -1071,6 +1185,177 @@ app.post('/api/leads/:id/calls', async (req, res) => {
     res.status(201).json({ success: true, call: result.rows[0] });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+app.get('/api/leads/:id/timeline', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(leadId)) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const [notesRes, callsRes] = await Promise.all([
+      dbQuery(req, 'SELECT * FROM lead_notes WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+      dbQuery(req, 'SELECT * FROM lead_call_history WHERE lead_id = $1 ORDER BY call_time DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
+    ]);
+    const map = parseLeadActivityByLeadId(notesRes.rows, callsRes.rows);
+    const activity = map.get(leadId) || { notesList: [], communications: [], callHistory: [], meta: null };
+    return res.json({
+      success: true,
+      notesList: activity.notesList,
+      communications: activity.communications,
+      callHistory: activity.callHistory,
+      meta: activity.meta,
+      emailConfigured: isEmailDeliveryConfigured(),
+    });
+  } catch (err) {
+    console.error('API route error:', err.message);
+    return res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+app.post('/api/leads/:id/timeline', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(leadId)) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+
+    const {
+      name,
+      urgency,
+      category,
+      channel,
+      direction,
+      subject,
+      message,
+      author,
+      fromName,
+      fromEmail,
+      toName,
+      toEmail,
+      updateLeadFields,
+      updateMeta,
+      sendRealEmail,
+    } = req.body || {};
+
+    const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : null;
+    const cleanUrgency = typeof urgency === 'string' && urgency.trim() ? urgency.trim().slice(0, 40) : null;
+    const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 80) : null;
+    const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim().slice(0, 50) : null;
+    const cleanAuthor = String(fromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
+    const cleanMsg = typeof message === 'string' ? message.trim() : '';
+    const cleanSubj = typeof subject === 'string' ? subject.trim() : '';
+
+    // 0. If requested to send a real email and provider is configured, send it first
+    let emailDelivery = { sent: false, configured: isEmailDeliveryConfigured(), provider: 'none' };
+    if (sendRealEmail === true && cleanChannel === 'Email' && (cleanMsg || cleanSubj)) {
+      emailDelivery = await sendRealLeadEmail({
+        toEmail: typeof toEmail === 'string' ? toEmail.trim() : '',
+        toName: typeof toName === 'string' ? toName.trim() : (cleanName || ''),
+        fromName: typeof fromName === 'string' ? fromName.trim() : cleanAuthor,
+        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim() : '',
+        subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — EduPulse Academy`,
+        body: cleanMsg || cleanSubj,
+      });
+
+      if (emailDelivery.configured && !emailDelivery.sent) {
+        return res.status(502).json({
+          success: false,
+          emailSent: false,
+          configured: true,
+          provider: emailDelivery.provider,
+          error: emailDelivery.error || 'Failed to deliver email to student',
+        });
+      }
+    }
+
+    // 1. Update lead name / priority if requested
+    let updatedLeadRow = null;
+    if (updateLeadFields !== false && (cleanName || cleanUrgency)) {
+      const mappedPriority = cleanUrgency ? mapPriorityFromUrgency(cleanUrgency) : null;
+      const upd = await dbQuery(
+        req,
+        `UPDATE leads
+         SET full_name = COALESCE($1, full_name),
+             priority = COALESCE($2, priority)
+         WHERE id = $3
+         RETURNING *`,
+        [cleanName, mappedPriority, leadId]
+      );
+      if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
+    }
+
+    // 2. Persist latest timeline form metadata (urgency, category, communicationChannel) only when updateMeta !== false
+    if (updateMeta !== false && (cleanUrgency || cleanCategory || cleanChannel)) {
+      const metaPayload = {
+        urgency: cleanUrgency || 'Medium',
+        category: cleanCategory || 'Course Inquiry',
+        channel: cleanChannel || 'WhatsApp',
+        updatedAt: new Date().toISOString(),
+      };
+      await dbQuery(
+        req,
+        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
+        [leadId, `${TIMELINE_META_PREFIX}${JSON.stringify(metaPayload)}`, cleanAuthor]
+      );
+    }
+
+    // 3. Persist new timeline communication entry if message or subject is provided
+    let createdComm = null;
+    if (cleanMsg || cleanSubj) {
+      const nowIso = new Date().toISOString();
+      const formattedDate = nowIso.replace('T', ' ').substring(0, 16);
+      const commPayload = {
+        direction: direction === 'received' ? 'received' : 'sent',
+        channel: cleanChannel || 'WhatsApp',
+        subject: cleanSubj || `${cleanCategory || 'Follow-up'} via ${cleanChannel || 'WhatsApp'}`,
+        message: cleanMsg || cleanSubj,
+        category: cleanCategory || 'Course Inquiry',
+        urgency: cleanUrgency || 'Medium',
+        author: cleanAuthor,
+        fromName: typeof fromName === 'string' ? fromName.trim().slice(0, 120) : cleanAuthor,
+        fromEmail: typeof fromEmail === 'string' ? fromEmail.trim().slice(0, 150) : '',
+        toName: typeof toName === 'string' ? toName.trim().slice(0, 120) : (cleanName || ''),
+        toEmail: typeof toEmail === 'string' ? toEmail.trim().slice(0, 150) : '',
+        emailDelivered: Boolean(emailDelivery.sent),
+        date: formattedDate,
+      };
+      const ins = await dbQuery(
+        req,
+        'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
+        [leadId, `${TIMELINE_PREFIX}${JSON.stringify(commPayload)}`, cleanAuthor]
+      );
+      const insertedRow = ins.rows[0];
+      createdComm = {
+        id: insertedRow?.id || Date.now(),
+        ...commPayload,
+        timestamp: nowIso,
+      };
+    }
+
+    return res.status(201).json({
+      success: true,
+      emailSent: Boolean(emailDelivery.sent),
+      emailConfigured: Boolean(emailDelivery.configured),
+      provider: emailDelivery.provider,
+      messageId: emailDelivery.messageId || null,
+      emailReason: emailDelivery.sent ? undefined : emailDelivery.error,
+      communication: createdComm,
+      lead: updatedLeadRow
+        ? {
+            id: updatedLeadRow.id,
+            name: updatedLeadRow.full_name,
+            priority: updatedLeadRow.priority,
+            urgency: cleanUrgency || mapUrgencyFromPriority(updatedLeadRow.priority),
+            category: cleanCategory || 'Course Inquiry',
+            communicationChannel: cleanChannel || 'WhatsApp',
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Timeline POST error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to save timeline communication' });
   }
 });
 

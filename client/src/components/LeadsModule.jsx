@@ -38,7 +38,8 @@ import {
   CalendarClock,
   Layers,
   BookOpen,
-  ArrowRight
+  ArrowRight,
+  History
 } from 'lucide-react';
 
 import {
@@ -66,7 +67,8 @@ export default function LeadsModule({
   onAssignCounsellor,
   onUpdateLeadPriority,
   onAddLeadNote,
-  onLogLeadCall
+  onLogLeadCall,
+  onOpenLeadTimeline
 }) {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -771,17 +773,17 @@ export default function LeadsModule({
       {/* 5. Professional Leads Table View */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1280px] text-left text-xs border-collapse table-fixed">
+          <table className="w-full min-w-[1360px] text-left text-xs border-collapse table-fixed">
             <colgroup>
-              <col style={{ width: '16%' }} className="w-[16%] min-w-[210px]" /> {/* 1. Lead Information */}
-              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 2. Contact */}
-              <col style={{ width: '12%' }} className="w-[12%] min-w-[155px]" /> {/* 3. Interested Course */}
-              <col style={{ width: '10%' }} className="w-[8%] min-w-[100px]" />   {/* 4. Source */}
-              <col style={{ width: '14%' }} className="w-[14%] min-w-[170px]" /> {/* 5. Assigned Counsellor */}
-              <col style={{ width: '8%' }} className="w-[8%] min-w-[100px]" />   {/* 6. Priority */}
-              <col style={{ width: '11%' }} className="w-[11%] min-w-[140px]" /> {/* 7. Next Follow-Up */}
-              <col style={{ width: '9%' }} className="w-[9%] min-w-[110px]" />   {/* 8. Lead Status */}
-              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 9. Actions */}
+              <col style={{ width: '15%' }} className="w-[15%] min-w-[195px]" /> {/* 1. Lead Information */}
+              <col style={{ width: '10%' }} className="w-[10%] min-w-[140px]" /> {/* 2. Contact */}
+              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 3. Interested Course */}
+              <col style={{ width: '9%' }} className="w-[9%] min-w-[100px]" />   {/* 4. Source */}
+              <col style={{ width: '13%' }} className="w-[13%] min-w-[160px]" /> {/* 5. Assigned Counsellor */}
+              <col style={{ width: '7%' }} className="w-[7%] min-w-[90px]" />    {/* 6. Priority */}
+              <col style={{ width: '10%' }} className="w-[10%] min-w-[135px]" /> {/* 7. Next Follow-Up */}
+              <col style={{ width: '9%' }} className="w-[9%] min-w-[105px]" />   {/* 8. Lead Status */}
+              <col style={{ width: '16%' }} className="w-[16%] min-w-[225px]" /> {/* 9. Actions */}
             </colgroup>
             <thead className="bg-slate-50/90 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200 select-none">
               <tr>
@@ -868,9 +870,14 @@ export default function LeadsModule({
                             {(lead.name || 'L').charAt(0).toUpperCase()}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <div className="font-bold text-slate-900 text-xs leading-tight truncate" title={lead.name}>
+                            <button
+                              type="button"
+                              onClick={() => onOpenLeadTimeline && onOpenLeadTimeline(lead)}
+                              className="font-bold text-slate-900 hover:text-indigo-600 hover:underline text-xs leading-tight truncate block max-w-full text-left cursor-pointer transition-colors"
+                              title={`Open timeline for ${lead.name}`}
+                            >
                               {lead.name}
-                            </div>
+                            </button>
                             {lead.email && (
                               <div className="text-[10px] text-slate-500 font-medium truncate mt-0.5" title={lead.email}>
                                 {lead.email}
@@ -1024,14 +1031,25 @@ export default function LeadsModule({
                         </select>
                       </td>
 
-                      {/* 9. Actions: Convert to Admission, Edit, Delete */}
-                      <td className="pl-3.5 pr-5 py-3.5 align-middle text-center whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5 justify-center w-full">
+                      {/* 9. Actions: Timeline, Convert to Admission, Edit, Delete */}
+                      <td className="pl-3 pr-5 py-3.5 align-middle text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1 justify-center w-full">
+                          {/* Timeline */}
+                          <button
+                            type="button"
+                            onClick={() => onOpenLeadTimeline && onOpenLeadTimeline(lead)}
+                            className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white border border-indigo-200 transition-all duration-150 inline-flex items-center gap-1 shadow-2xs group whitespace-nowrap shrink-0 cursor-pointer"
+                            title="Open Lead Timeline & Communication History"
+                          >
+                            <History className="w-3 h-3 text-indigo-600 group-hover:text-white transition-colors" />
+                            <span>Timeline</span>
+                          </button>
+
                           {/* Convert to Admission */}
                           <button
                             type="button"
                             onClick={() => onConvertToAdmission && onConvertToAdmission(lead)}
-                            className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-all duration-150 inline-flex items-center gap-1 shadow-2xs group whitespace-nowrap shrink-0"
+                            className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-all duration-150 inline-flex items-center gap-1 shadow-2xs group whitespace-nowrap shrink-0 cursor-pointer"
                             title="Convert directly to formal student admission"
                           >
                             <UserCheck className="w-3 h-3 text-emerald-600 group-hover:text-white transition-colors" />
