@@ -791,17 +791,17 @@ export default function LeadsModule({
       {/* 5. Professional Leads Table View */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1360px] text-left text-xs border-collapse table-fixed">
+          <table className="w-full min-w-[1280px] text-left text-xs border-collapse table-fixed">
             <colgroup>
-              <col style={{ width: '15%' }} className="w-[15%] min-w-[195px]" /> {/* 1. Lead Information */}
-              <col style={{ width: '10%' }} className="w-[10%] min-w-[140px]" /> {/* 2. Contact */}
-              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 3. Interested Course */}
+              <col style={{ width: '16%' }} className="w-[16%] min-w-[205px]" /> {/* 1. Lead Information */}
+              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 2. Contact */}
+              <col style={{ width: '12%' }} className="w-[12%] min-w-[155px]" /> {/* 3. Interested Course */}
               <col style={{ width: '9%' }} className="w-[9%] min-w-[100px]" />   {/* 4. Source */}
-              <col style={{ width: '13%' }} className="w-[13%] min-w-[160px]" /> {/* 5. Assigned Counsellor */}
-              <col style={{ width: '7%' }} className="w-[7%] min-w-[90px]" />    {/* 6. Priority */}
+              <col style={{ width: '14%' }} className="w-[14%] min-w-[165px]" /> {/* 5. Assigned Counsellor */}
+              <col style={{ width: '8%' }} className="w-[8%] min-w-[95px]" />    {/* 6. Priority */}
               <col style={{ width: '10%' }} className="w-[10%] min-w-[135px]" /> {/* 7. Next Follow-Up */}
               <col style={{ width: '9%' }} className="w-[9%] min-w-[105px]" />   {/* 8. Lead Status */}
-              <col style={{ width: '16%' }} className="w-[16%] min-w-[225px]" /> {/* 9. Actions */}
+              <col style={{ width: '11%' }} className="w-[11%] min-w-[135px]" /> {/* 9. Actions */}
             </colgroup>
             <thead className="bg-slate-50/90 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200 select-none">
               <tr>
@@ -1025,35 +1025,32 @@ export default function LeadsModule({
 
                       {/* 9. Actions: Timeline, Convert to Admission, Edit, Delete */}
                       <td className="pl-3 pr-5 py-3.5 align-middle text-center whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1 justify-center w-full">
+                        <div className="inline-flex items-center gap-1.5 justify-center w-full">
                           {/* Timeline */}
                           <button
                             type="button"
                             onClick={() => onOpenLeadTimeline && onOpenLeadTimeline(lead)}
-                            className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white border border-indigo-200 transition-all duration-150 inline-flex items-center gap-1 shadow-2xs group whitespace-nowrap shrink-0 cursor-pointer"
+                            className="p-1 rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white border border-indigo-200 transition-colors shadow-2xs shrink-0 cursor-pointer"
                             title="Open Lead Timeline & Communication History"
                           >
-                            <History className="w-3 h-3 text-indigo-600 group-hover:text-white transition-colors" />
-                            <span>Timeline</span>
+                            <History className="w-3 h-3" />
                           </button>
 
                           {/* Convert to Admission */}
                           <button
                             type="button"
                             onClick={() => onConvertToAdmission && onConvertToAdmission(lead)}
-                            className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-all duration-150 inline-flex items-center gap-1 shadow-2xs group whitespace-nowrap shrink-0 cursor-pointer"
+                            className="p-1 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-colors shadow-2xs shrink-0 cursor-pointer"
                             title="Convert directly to formal student admission"
                           >
-                            <UserCheck className="w-3 h-3 text-emerald-600 group-hover:text-white transition-colors" />
-                            <span>Convert</span>
-                            <ArrowRight className="w-2.5 h-2.5 text-emerald-500 group-hover:text-white group-hover:translate-x-0.5 transition-transform" />
+                            <UserCheck className="w-3 h-3" />
                           </button>
 
                           {/* Edit */}
                           <button
                             type="button"
                             onClick={() => handleOpenEdit(lead)}
-                            className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors shadow-2xs shrink-0"
+                            className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors shadow-2xs shrink-0 cursor-pointer"
                             title="Edit Lead"
                           >
                             <Edit3 className="w-3 h-3" />
@@ -1063,7 +1060,7 @@ export default function LeadsModule({
                           <button
                             type="button"
                             onClick={() => setDeleteConfirmationLead(lead)}
-                            className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors shadow-2xs shrink-0"
+                            className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors shadow-2xs shrink-0 cursor-pointer"
                             title="Delete Lead"
                           >
                             <Trash2 className="w-3 h-3" />
