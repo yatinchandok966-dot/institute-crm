@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { formatWhatsAppPhone } from '../utils/phone';
 import {
@@ -68,7 +68,11 @@ export default function LeadsModule({
   onUpdateLeadPriority,
   onAddLeadNote,
   onLogLeadCall,
+<<<<<<< HEAD
   onOpenLeadTimeline
+=======
+  focusedRecord = null
+>>>>>>> 812695bdb8f7448a1fc1564a4eccbfa9f189da99
 }) {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -89,6 +93,23 @@ export default function LeadsModule({
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   const [deleteConfirmationLead, setDeleteConfirmationLead] = useState(null);
+
+  useEffect(() => {
+    if (!focusedRecord || !focusedRecord.ts) return;
+    setSourceFilter('All');
+    setStatusFilter('All');
+    setCourseFilter('All');
+    setCounselorFilter('All');
+    setPriorityFilter('All');
+    setFollowUpFilter('All');
+    if (focusedRecord.query !== undefined) {
+      setSearchQuery(focusedRecord.query || '');
+    }
+    if (focusedRecord.openNotes && focusedRecord.lead) {
+      setSelectedLeadForNotes(focusedRecord.lead);
+      setIsNotesModalOpen(true);
+    }
+  }, [focusedRecord]);
 
   // Today reference (YYYY-MM-DD)
   const todayStr = useMemo(() => {

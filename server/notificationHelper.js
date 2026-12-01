@@ -1,0 +1,525 @@
+import { pool } from './db.js';
+
+const IST_TIMEZONE = 'Asia/Kolkata';
+
+const TERMINAL_LEAD_STATUSES = new Set([
+  'converted',
+  'admitted',
+  'lead confirmed (admitted)',
+  'lost',
+  'closed',
+  'not interested',
+  'junk',
+  'dead'
+]);
+
+const UNASSIGNED_COUNSELORS = new Set([
+  '',
+  'unassigned',
+  'admissions desk',
+  'none',
+  'n/a',
+  'na'
+]);
+
+let schemaEnsured = false;
+let schemaEnsurePromise = null;
+let lastSyncAt = 0;
+let activeSyncPromise = null;
+const SYNC_COOLDOWN_MS = 60 * 1000; // 60s throttle between full DB scans
+
+export function getTodayISTDateStr(now = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(now);
+}
+
+export function toISTDateStr(val) {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const dmy = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+    if (dmy) {
+      const [, dd, mm, yyyy] = dmy;
+      return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+    const parsed = new Date(trimmed);
+    if (!isNaN(parsed.getTime())) return getTodayISTDateStr(parsed);
+    return null;
+  }
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return getTodayISTDateStr(val);
+  }
+  return null;
+}
+
+export function addMonthsToYMD(ymd, months) {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return null;
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCMonth(dt.getUTCMonth() + months);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function isValidEmployeeAssignee(name) {
+  if (!name) return false;
+  return !UNASSIGNED_COUNSELORS.has(String(name).trim().toLowerCase());
+}
+
+export function isConvertedLeadStatus(status) {
+  if (!status) return false;
+  const s = String(status).trim().toLowerCase();
+  return s === 'converted' || s === 'admitted' || s === 'lead confirmed (admitted)';
+}
+
+export function isTerminalLeadStatus(status) {
+  if (!status) return false;
+  return TERMINAL_LEAD_STATUSES.has(String(status).trim().toLowerCase());
+}
+
+export function formatINR(amount) {
+  const num = Math.round(Number(amount) || 0);
+  return num.toLocaleString('en-IN');
+}
+
+export async function ensureNotificationsTable() {
+  if (schemaEnsured) return;
+  if (schemaEnsurePromise) return schemaEnsurePromise;
+
+  schemaEnsurePromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS notifications (
+          id            BIGSERIAL PRIMARY KEY,
+          type          TEXT NOT NULL,
+          title         TEXT NOT NULL,
+          description   TEXT,
+          category      TEXT,
+          related_id    BIGINT,
+          entity_type   TEXT,
+          event_key     TEXT,
+          metadata      JSONB DEFAULT '{}'::jsonb,
+          created_at    TIMESTAMP WITH TIME ZONE DEFAULT now(),
+          read_at       TIMESTAMP WITH TIME ZONE,
+          deleted       BOOLEAN DEFAULT FALSE
+        );
+      `);
+      await pool.query(`ALTER TABLE notifications ADD COLUMN IF NOT EXISTS entity_type TEXT;`);
+      await pool.query(`ALTER TABLE notifications ADD COLUMN IF NOT EXISTS event_key TEXT;`);
+      await pool.query(`ALTER TABLE notifications ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications (read_at) WHERE read_at IS NULL;`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_notifications_type ON notifications (type);`);
+      await pool.query(`CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications (created_at DESC);`);
+      await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_event_key_unique ON notifications (event_key) WHERE event_key IS NOT NULL;`);
+      schemaEnsured = true;
+    } catch (err) {
+      console.warn('Notifications table check warning:', err.message);
+    } finally {
+      schemaEnsurePromise = null;
+    }
+  })();
+
+  return schemaEnsurePromise;
+}
+
+/**
+ * Insert a notification record idempotently using optional event_key.
+ * Returns the created row, or null if deduplicated via event_key conflict.
+ */
+export async function createNotification({
+  type,
+  title,
+  description = '',
+  category = null,
+  related_id = null,
+  entity_type = null,
+  event_key = null,
+  metadata = {}
+}) {
+  await ensureNotificationsTable();
+
+  const numericRelatedId =
+    related_id !== null && related_id !== undefined && Number.isFinite(Number(related_id))
+      ? Number(related_id)
+      : null;
+
+  const metaJson = JSON.stringify(metadata && typeof metadata === 'object' ? metadata : {});
+
+  if (event_key) {
+    const sql = `
+      INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+      ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING
+      RETURNING *;
+    `;
+    const vals = [type, title, description, category, numericRelatedId, entity_type, String(event_key), metaJson];
+    const { rows } = await pool.query(sql, vals);
+    return rows[0] || null;
+  }
+
+  const sql = `
+    INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+    RETURNING *;
+  `;
+  const vals = [type, title, description, category, numericRelatedId, entity_type, metaJson];
+  const { rows } = await pool.query(sql, vals);
+  return rows[0] || null;
+}
+
+export async function markAsRead(id) {
+  await ensureNotificationsTable();
+  const sql = `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 RETURNING *;`;
+  const { rows } = await pool.query(sql, [id]);
+  return rows[0];
+}
+
+export async function markAllAsRead() {
+  await ensureNotificationsTable();
+  const sql = `UPDATE notifications SET read_at = now() WHERE read_at IS NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *;`;
+  const { rows } = await pool.query(sql);
+  return rows;
+}
+
+/**
+ * Determine the next unpaid installment due date & amount for an enrollment.
+ * Mirrors AdmissionModal.jsx payment plans so schedules stay consistent.
+ */
+export function computeNextInstallmentDueInfo({
+  enrollmentDate,
+  admissionDate,
+  totalFee,
+  discount,
+  initialPaidFee,
+  currentPaidFee,
+  dueFee,
+  paymentPlan
+}) {
+  const remaining = Math.max(0, Number(dueFee) || 0);
+  if (remaining <= 0) return null;
+
+  const baseYmd = toISTDateStr(admissionDate) || toISTDateStr(enrollmentDate);
+  if (!baseYmd) return null;
+
+  const netFee = Math.max(0, (Number(totalFee) || 0) - (Number(discount) || 0));
+  const paidNow = Math.max(0, Number(currentPaidFee) || 0);
+  const initialPaid = initialPaidFee !== undefined && initialPaidFee !== null
+    ? Math.min(netFee, Math.max(0, Number(initialPaidFee) || 0))
+    : 0;
+  const plan = String(paymentPlan || '');
+
+  const balanceAfterAdmission = Math.max(0, netFee - initialPaid);
+
+  // Build ordered installment tranches matching AdmissionModal.jsx
+  const tranches = [];
+  if (plan.includes('Full') || plan.includes('One-Time')) {
+    tranches.push({ number: '1 of 1', monthsAhead: 0, amount: netFee });
+  } else if (plan.includes('2 Installments')) {
+    tranches.push({ number: '1 of 2', monthsAhead: 0, amount: initialPaid });
+    tranches.push({ number: '2 of 2', monthsAhead: 1, amount: balanceAfterAdmission });
+  } else if (plan.includes('3 Installments')) {
+    const inst2 = Math.round(balanceAfterAdmission / 2);
+    const inst3 = Math.max(0, balanceAfterAdmission - inst2);
+    tranches.push({ number: '1 of 3', monthsAhead: 0, amount: initialPaid });
+    tranches.push({ number: '2 of 3', monthsAhead: 1, amount: inst2 });
+    tranches.push({ number: '3 of 3', monthsAhead: 2, amount: inst3 });
+  } else if (plan.includes('Monthly') || plan.includes('EMI') || plan.includes('4')) {
+    const emiPerMonth = balanceAfterAdmission > 0 ? Math.round(balanceAfterAdmission / 3) : 0;
+    const lastMonth = Math.max(0, balanceAfterAdmission - emiPerMonth * 2);
+    tranches.push({ number: '1 of 4', monthsAhead: 0, amount: initialPaid });
+    tranches.push({ number: '2 of 4', monthsAhead: 1, amount: emiPerMonth });
+    tranches.push({ number: '3 of 4', monthsAhead: 2, amount: emiPerMonth });
+    tranches.push({ number: '4 of 4', monthsAhead: 3, amount: lastMonth });
+  } else {
+    // Fallback if no explicit plan stored on older rows: 1 installment due 30 days / 1 month from enrollment, or day 0 if upfront
+    tranches.push({ number: '1 of 1', monthsAhead: 0, amount: netFee > 0 ? netFee : remaining });
+  }
+
+  let cumulative = 0;
+  for (const tranche of tranches) {
+    if (tranche.amount <= 0) continue;
+    cumulative += tranche.amount;
+    if (paidNow + 0.01 < cumulative) {
+      const dueDateYmd = addMonthsToYMD(baseYmd, tranche.monthsAhead);
+      if (!dueDateYmd) return null;
+      return {
+        installmentNumber: tranche.number,
+        dueDateYmd,
+        installmentAmount: Math.min(remaining, Math.max(0, cumulative - paidNow)),
+        remainingDue: remaining,
+        paymentPlan: plan || 'Standard Fee Schedule'
+      };
+    }
+  }
+
+  // Fallback if due_fee > 0 despite tranche rounding
+  return {
+    installmentNumber: tranches[tranches.length - 1]?.number || '1 of 1',
+    dueDateYmd: addMonthsToYMD(baseYmd, tranches[tranches.length - 1]?.monthsAhead || 0),
+    installmentAmount: remaining,
+    remainingDue: remaining,
+    paymentPlan: plan || 'Standard Fee Schedule'
+  };
+}
+
+/**
+ * Evaluate a single lead row for follow-up due today / overdue and emit idempotently.
+ */
+export async function checkLeadFollowUpNotification(leadRow, todayYmd = getTodayISTDateStr()) {
+  if (!leadRow || !leadRow.id) return null;
+  if (leadRow.deleted_at || leadRow.converted_at) return null;
+  if (isTerminalLeadStatus(leadRow.lead_status)) return null;
+
+  const followUpYmd = toISTDateStr(leadRow.next_follow_up_date);
+  if (!followUpYmd) return null;
+
+  const leadName = (leadRow.full_name || leadRow.name || 'Lead').trim();
+  const cleanPhone = String(leadRow.phone || '').replace(/\D/g, '').slice(-10);
+
+  // Skip if lead already converted to an active admission (by phone or name)
+  const admCheck = await pool.query(
+    `SELECT 1 FROM admissions
+     WHERE COALESCE(student_deleted, FALSE) = FALSE
+       AND deleted_at IS NULL
+       AND (
+         ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
+         OR ($1 = '' AND LOWER(TRIM(student_name)) = LOWER(TRIM($2)))
+       )
+     LIMIT 1`,
+    [cleanPhone, leadName]
+  );
+  if (admCheck.rows.length > 0) return null;
+
+  // Check if a call log / completion already happened on or after the scheduled follow-up date (in IST)
+  const callCheck = await pool.query(
+    `SELECT 1 FROM lead_call_history
+     WHERE lead_id = $1
+       AND TO_CHAR(call_time AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') >= $2
+     LIMIT 1`,
+    [leadRow.id, followUpYmd]
+  );
+  if (callCheck.rows.length > 0) return null;
+
+  const meta = {
+    leadId: leadRow.id,
+    leadName,
+    phone: leadRow.phone || '',
+    course: leadRow.interested_course || '',
+    followUpDate: followUpYmd,
+    counselor: leadRow.assigned_counsellor || ''
+  };
+
+  if (followUpYmd === todayYmd) {
+    return createNotification({
+      type: 'lead',
+      title: `Follow-up due today: ${leadName}`,
+      description: `${leadRow.interested_course || 'Inquiry'} follow-up scheduled for today${leadRow.assigned_counsellor ? ` • Assigned to ${leadRow.assigned_counsellor}` : ''}.`,
+      category: 'Leads & Admissions',
+      related_id: leadRow.id,
+      entity_type: 'lead',
+      event_key: `lead_followup_due:${leadRow.id}:${todayYmd}`,
+      metadata: meta
+    });
+  }
+
+  if (followUpYmd < todayYmd) {
+    return createNotification({
+      type: 'lead',
+      title: `Follow-up overdue: ${leadName}`,
+      description: `Follow-up scheduled for ${followUpYmd} has not been completed${leadRow.interested_course ? ` (${leadRow.interested_course})` : ''}.`,
+      category: 'Leads & Admissions',
+      related_id: leadRow.id,
+      entity_type: 'lead',
+      event_key: `lead_followup_overdue:${leadRow.id}:${followUpYmd}`,
+      metadata: meta
+    });
+  }
+
+  return null;
+}
+
+/**
+ * Scan active leads and pending fee enrollments for due-today & overdue notifications.
+ * Throttled by SYNC_COOLDOWN_MS unless force=true.
+ */
+export async function syncDueAndOverdueNotifications(force = false) {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastSyncAt < SYNC_COOLDOWN_MS) {
+    return;
+  }
+  if (activeSyncPromise) {
+    return activeSyncPromise;
+  }
+
+  activeSyncPromise = (async () => {
+    try {
+      await ensureNotificationsTable();
+      const todayYmd = getTodayISTDateStr();
+
+      // 1. Check all active leads with a scheduled follow-up date today or earlier
+      const leadsRes = await pool.query(`
+        SELECT l.*
+        FROM leads l
+        WHERE l.deleted_at IS NULL
+          AND l.converted_at IS NULL
+          AND l.next_follow_up_date IS NOT NULL
+          AND LOWER(COALESCE(l.lead_status, '')) NOT IN (
+            'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM admissions a
+            WHERE COALESCE(a.student_deleted, FALSE) = FALSE
+              AND a.deleted_at IS NULL
+              AND l.phone IS NOT NULL
+              AND LENGTH(REGEXP_REPLACE(l.phone, '[^0-9]', '', 'g')) >= 10
+              AND RIGHT(REGEXP_REPLACE(a.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(l.phone, '[^0-9]', '', 'g'), 10)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM lead_call_history ch
+            WHERE ch.lead_id = l.id
+              AND TO_CHAR(ch.call_time AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') >= TO_CHAR(l.next_follow_up_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')
+          )
+      `);
+
+      for (const lead of leadsRes.rows) {
+        const followUpYmd = toISTDateStr(lead.next_follow_up_date);
+        if (!followUpYmd || followUpYmd > todayYmd) continue;
+
+        const leadName = (lead.full_name || 'Lead').trim();
+        const meta = {
+          leadId: lead.id,
+          leadName,
+          phone: lead.phone || '',
+          course: lead.interested_course || '',
+          followUpDate: followUpYmd,
+          counselor: lead.assigned_counsellor || ''
+        };
+
+        if (followUpYmd === todayYmd) {
+          await createNotification({
+            type: 'lead',
+            title: `Follow-up due today: ${leadName}`,
+            description: `${lead.interested_course || 'Inquiry'} follow-up scheduled for today${lead.assigned_counsellor ? ` • Assigned to ${lead.assigned_counsellor}` : ''}.`,
+            category: 'Leads & Admissions',
+            related_id: lead.id,
+            entity_type: 'lead',
+            event_key: `lead_followup_due:${lead.id}:${todayYmd}`,
+            metadata: meta
+          });
+        } else {
+          await createNotification({
+            type: 'lead',
+            title: `Follow-up overdue: ${leadName}`,
+            description: `Follow-up scheduled for ${followUpYmd} has not been completed${lead.interested_course ? ` (${lead.interested_course})` : ''}.`,
+            category: 'Leads & Admissions',
+            related_id: lead.id,
+            entity_type: 'lead',
+            event_key: `lead_followup_overdue:${lead.id}:${followUpYmd}`,
+            metadata: meta
+          });
+        }
+      }
+
+      // 2. Check all active student enrollments with remaining due_fee > 0
+      const enrollmentsRes = await pool.query(`
+        SELECT
+          e.id AS enrollment_id,
+          e.student_id,
+          e.total_fee,
+          e.discount,
+          e.paid_fee,
+          e.due_fee,
+          e.enrollment_date,
+          s.student_id_code,
+          CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+          s.admission_no,
+          s.phone,
+          COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
+          a.admission_date,
+          a.admission_fee_paid,
+          a.payment_plan,
+          a.status AS admission_status
+        FROM enrollments e
+        JOIN students s ON e.student_id = s.id
+        LEFT JOIN courses c ON e.course_id = c.id
+        LEFT JOIN LATERAL (
+          SELECT admission_no, admission_date, admission_fee_paid, payment_plan, course, status, student_deleted, deleted_at
+          FROM admissions adm
+          WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
+             OR (s.phone IS NOT NULL AND s.phone <> '' AND RIGHT(REGEXP_REPLACE(adm.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10))
+          ORDER BY (adm.admission_no = s.admission_no) DESC, adm.id DESC
+          LIMIT 1
+        ) a ON TRUE
+        WHERE e.deleted_at IS NULL
+          AND s.deleted_at IS NULL
+          AND COALESCE(e.due_fee, 0) > 0
+          AND (a.admission_no IS NULL OR (COALESCE(a.student_deleted, FALSE) = FALSE AND a.deleted_at IS NULL AND COALESCE(a.status, '') NOT IN ('Cancelled', 'Rejected')))
+      `);
+
+      for (const row of enrollmentsRes.rows) {
+        const dueInfo = computeNextInstallmentDueInfo({
+          enrollmentDate: row.enrollment_date,
+          admissionDate: row.admission_date,
+          totalFee: row.total_fee,
+          discount: row.discount,
+          initialPaidFee: row.admission_fee_paid,
+          currentPaidFee: row.paid_fee,
+          dueFee: row.due_fee,
+          paymentPlan: row.payment_plan
+        });
+
+        if (!dueInfo || !dueInfo.dueDateYmd || dueInfo.dueDateYmd > todayYmd) continue;
+
+        const studentName = (row.student_name || 'Student').trim();
+        const meta = {
+          studentId: row.student_id,
+          studentIdCode: row.student_id_code,
+          studentName,
+          admissionNo: row.admission_no || '',
+          course: row.course || '',
+          dueDate: dueInfo.dueDateYmd,
+          dueAmount: dueInfo.remainingDue,
+          installmentAmount: dueInfo.installmentAmount,
+          installmentNumber: dueInfo.installmentNumber
+        };
+
+        if (dueInfo.dueDateYmd === todayYmd) {
+          await createNotification({
+            type: 'payment',
+            title: `Fee installment due today: ${studentName}`,
+            description: `Installment (${dueInfo.installmentNumber}) of ₹${formatINR(dueInfo.installmentAmount)} is due today for ${row.course || 'course tuition'}.`,
+            category: 'Fees & Payment',
+            related_id: row.student_id,
+            entity_type: 'fee',
+            event_key: `fee_due_today:${row.enrollment_id}:${todayYmd}`,
+            metadata: meta
+          });
+        } else {
+          await createNotification({
+            type: 'overdue',
+            title: `Fee payment overdue: ${studentName}`,
+            description: `Balance of ₹${formatINR(dueInfo.remainingDue)} (${dueInfo.installmentNumber}) has remained unpaid since ${dueInfo.dueDateYmd}.`,
+            category: 'Fees & Payment',
+            related_id: row.student_id,
+            entity_type: 'fee',
+            event_key: `fee_overdue:${row.enrollment_id}:${dueInfo.dueDateYmd}`,
+            metadata: meta
+          });
+        }
+      }
+
+      lastSyncAt = Date.now();
+    } catch (err) {
+      console.warn('Due & overdue notification sync warning:', err.message);
+    } finally {
+      activeSyncPromise = null;
+    }
+  })();
+
+  return activeSyncPromise;
+}
