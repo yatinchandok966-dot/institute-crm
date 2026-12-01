@@ -155,11 +155,26 @@ export default function Dashboard({
     : 0;
 
   // 4. REAL-TIME ENROLLED STUDENTS BY PROGRAM
+  const matchesCourse = (targetCourse, course) => {
+    if (!targetCourse || !course) return false;
+    const target = String(targetCourse).trim().toLowerCase();
+    const cName = String(course.name || course.title || '').trim().toLowerCase();
+    const cCode = String(course.code || '').trim().toLowerCase();
+    if (!target || (!cName && !cCode)) return false;
+    if (target === cName || (cCode && target === cCode)) return true;
+    const parenMatch = cName.match(/\(([^)]+)\)/);
+    if (parenMatch && parenMatch[1].trim().toLowerCase() === target) return true;
+    if (target.length >= 3 && (cName.includes(target) || target.includes(cName))) return true;
+    const targetTokens = target.split(/[\s,()/-]+/).filter(t => t.length >= 3);
+    const nameTokens = cName.split(/[\s,()/-]+/).filter(t => t.length >= 3);
+    return targetTokens.some(t => nameTokens.includes(t));
+  };
+
   const programCounts = coursesList.map((course, index) => {
     const cName = course.name || course.title || `Course ${index + 1}`;
     const studentCount = studentsList.length > 0
-      ? studentsList.filter(s => (s.course || '').trim().toLowerCase() === cName.trim().toLowerCase()).length
-      : admissionsList.filter(a => (a.course || '').trim().toLowerCase() === cName.trim().toLowerCase()).length;
+      ? studentsList.filter(s => matchesCourse(s.course, course)).length
+      : admissionsList.filter(a => matchesCourse(a.course, course)).length;
 
     return {
       id: course.id || course._id || cName,

@@ -1,5 +1,3 @@
-import nodemailer from 'nodemailer';
-
 function escapeHtml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -148,6 +146,7 @@ export async function sendRealLeadEmail({
 
   if (smtpHost && smtpUser && smtpPass) {
     try {
+      const { default: nodemailer } = await import('nodemailer');
       const transporter = nodemailer.createTransport({
         host: smtpHost,
         port: smtpPort,

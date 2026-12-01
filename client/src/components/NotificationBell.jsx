@@ -8,7 +8,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
 
   const fetchUnread = async () => {
     try {
-      const res = await fetch('/api/notifications?unread=true');
+      const res = await fetch('/api/notifications?unread=true', { credentials: 'include' });
       const data = await res.json();
       if (data.success) setUnreadCount(data.data.length);
     } catch (e) {
