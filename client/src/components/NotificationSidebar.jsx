@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { X, Bell, BellOff, CheckCheck, Users, CreditCard } from 'lucide-react';
 import NotificationItem from './NotificationItem';
 import { apiFetch } from '../utils/api';
@@ -9,41 +9,92 @@ const FILTERS = [
   { key: 'fees_payment', label: 'Fees & Payment', icon: CreditCard },
 ];
 
-export default function NotificationSidebar({ onClose, refreshUnread, onOpenNotificationRecord }) {
+export default function NotificationSidebar({
+  onClose,
+  refreshUnread,
+  onUnreadCountChange,
+  onOpenNotificationRecord,
+  highlightedId = null,
+  onClearHighlight,
+}) {
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
 
-  const fetchNotifications = async () => {
-    try {
-      setLoading(true);
-      const res = await apiFetch('/api/notifications');
-      const data = await res.json();
-      if (data.success) setNotifications(data.data);
-    } catch (e) {
-      console.error('Failed to load notifications', e);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const fetchNotifications = useCallback(
+    async (silent = false) => {
+      try {
+        if (!silent) setLoading(true);
+        const res = await apiFetch('/api/notifications');
+        const data = await res.json();
+        if (data.success && Array.isArray(data.data)) {
+          setNotifications(data.data);
+          if (onUnreadCountChange) {
+            onUnreadCountChange(data.data.filter((n) => !n.read_at).length);
+          }
+        }
+      } catch (e) {
+        console.error('Failed to load notifications', e);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [onUnreadCountChange]
+  );
 
   useEffect(() => {
-    fetchNotifications();
-  }, []);
+    fetchNotifications(false);
+    const handleLiveUpdate = () => fetchNotifications(true);
+    window.addEventListener('crm:notifications-refresh', handleLiveUpdate);
+    window.addEventListener('crm:notifications-updated', handleLiveUpdate);
+    return () => {
+      window.removeEventListener('crm:notifications-refresh', handleLiveUpdate);
+      window.removeEventListener('crm:notifications-updated', handleLiveUpdate);
+    };
+  }, [fetchNotifications]);
+
+  useEffect(() => {
+    if (!highlightedId) return;
+    setFilter('all');
+    const timer = setTimeout(() => {
+      if (onClearHighlight) onClearHighlight();
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [highlightedId, onClearHighlight]);
 
   const handleMarkRead = async (id) => {
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.id === id && !n.read_at ? { ...n, read_at: nowIso } : n));
+      if (onUnreadCountChange) {
+        onUnreadCountChange(next.filter((n) => !n.read_at).length);
+      }
+      return next;
+    });
+
     try {
-      await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
-      await fetchNotifications();
+      const res = await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      if (!res.ok) {
+        await fetchNotifications(true);
+      }
       if (refreshUnread) refreshUnread();
     } catch (e) {
       console.error('Mark read error', e);
+      await fetchNotifications(true);
     }
   };
 
   const handleSelectNotification = async (notification) => {
     if (!notification) return;
     if (!notification.read_at) {
+      const nowIso = new Date().toISOString();
+      setNotifications((prev) => {
+        const next = prev.map((n) => (n.id === notification.id ? { ...n, read_at: nowIso } : n));
+        if (onUnreadCountChange) {
+          onUnreadCountChange(next.filter((n) => !n.read_at).length);
+        }
+        return next;
+      });
       try {
         await apiFetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
         if (refreshUnread) refreshUnread();
@@ -56,12 +107,19 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
   };
 
   const handleMarkAllRead = async () => {
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso })));
+    if (onUnreadCountChange) onUnreadCountChange(0);
+
     try {
-      await apiFetch('/api/notifications/read-all', { method: 'PATCH' });
-      await fetchNotifications();
+      const res = await apiFetch('/api/notifications/read-all', { method: 'PATCH' });
+      if (!res.ok) {
+        await fetchNotifications(true);
+      }
       if (refreshUnread) refreshUnread();
     } catch (e) {
       console.error('Mark all read error', e);
+      await fetchNotifications(true);
     }
   };
 
@@ -159,6 +217,7 @@ export default function NotificationSidebar({ onClose, refreshUnread, onOpenNoti
                   notification={n}
                   onMarkRead={handleMarkRead}
                   onSelect={handleSelectNotification}
+                  isHighlighted={highlightedId === n.id}
                 />
               ))}
             </div>

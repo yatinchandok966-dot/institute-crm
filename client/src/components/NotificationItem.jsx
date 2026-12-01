@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Check, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
 
 const TYPE_CONFIG = {
@@ -40,14 +40,22 @@ function timeAgo(dateStr) {
   return new Date(dateStr).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
 
-export default function NotificationItem({ notification, onMarkRead, onSelect }) {
+export default function NotificationItem({ notification, onMarkRead, onSelect, isHighlighted = false }) {
   const { id, title, description, created_at, type, read_at } = notification;
   const isUnread = !read_at;
   const config = TYPE_CONFIG[type] || TYPE_CONFIG.lead;
   const Icon = config.icon;
+  const itemRef = useRef(null);
+
+  useEffect(() => {
+    if (isHighlighted && itemRef.current) {
+      itemRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [isHighlighted]);
 
   return (
     <div
+      ref={itemRef}
       role="button"
       tabIndex={0}
       onClick={() => onSelect && onSelect(notification)}
@@ -58,7 +66,11 @@ export default function NotificationItem({ notification, onMarkRead, onSelect })
         }
       }}
       className={`flex items-start gap-3 px-5 py-3.5 transition-colors cursor-pointer ${
-        isUnread ? 'bg-indigo-50/40 hover:bg-indigo-50/70' : 'hover:bg-slate-50'
+        isHighlighted
+          ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/90'
+          : isUnread
+          ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+          : 'hover:bg-slate-50'
       }`}
     >
       {/* Type icon */}
