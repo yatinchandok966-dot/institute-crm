@@ -92,15 +92,14 @@ async function withDbContext(user, fn) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT set_config('app.user_id', $1, true)", [
-      user?.id != null ? String(user.id) : '',
-    ]);
-    await client.query("SELECT set_config('app.user_role', $1, true)", [
-      user?.role ? String(user.role) : '',
-    ]);
-    await client.query("SELECT set_config('app.trainer_id', $1, true)", [
-      user?.trainer_id != null ? String(user.trainer_id) : '',
-    ]);
+    await client.query(
+      "SELECT set_config('app.user_id', $1, true), set_config('app.user_role', $2, true), set_config('app.trainer_id', $3, true)",
+      [
+        user?.id != null ? String(user.id) : '',
+        user?.role ? String(user.role) : '',
+        user?.trainer_id != null ? String(user.trainer_id) : '',
+      ]
+    );
     const result = await fn(client);
     await client.query('COMMIT');
     return result;

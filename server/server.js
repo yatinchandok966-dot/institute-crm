@@ -419,12 +419,12 @@ function isMatchCourse(targetCourse, course) {
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
-      dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC'),
-      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
-      dbQuery(req, 'SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
-      dbQuery(req, `
+    const runDashboardQueries = async (client) => {
+      const coursesRes = await client.query('SELECT * FROM courses ORDER BY id ASC');
+      const batchesRes = await client.query('SELECT * FROM batches ORDER BY id ASC');
+      const leadsRes = await client.query('SELECT * FROM leads ORDER BY id DESC');
+      const admissionsRes = await client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC');
+      const studentsRes = await client.query(`
         SELECT
           s.id,
           s.student_id_code AS "studentId",
@@ -473,8 +473,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
           LIMIT 1
         ) ac ON true
         ORDER BY s.id DESC
-      `),
-      dbQuery(req, `
+      `);
+      const feesRes = await client.query(`
         SELECT 
           f.id, 
           f.receipt_no, 
@@ -490,9 +490,14 @@ app.get('/api/dashboard/stats', async (req, res) => {
         LEFT JOIN students s ON e.student_id = s.id
         LEFT JOIN courses c ON e.course_id = c.id
         ORDER BY f.id DESC
-      `),
-      dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC')
-    ]);
+      `);
+      const trainersRes = await client.query('SELECT * FROM trainers ORDER BY id ASC');
+      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes];
+    };
+
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes] = req.user
+      ? await withDbContext(req.user, runDashboardQueries)
+      : await runDashboardQueries(pool);
 
     const courses = coursesRes.rows.map(r => {
       const matchStu = studentsRes.rows.filter(s => isMatchCourse(s.course, r));
