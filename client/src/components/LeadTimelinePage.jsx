@@ -382,64 +382,6 @@ export default function LeadTimelinePage({
     return messageThread;
   }, [messageThread, msgFilter]);
 
-  // Persist option/dropdown/profile edits immediately into lead_timeline_profiles (without logging a message)
-  const persistTimelineProfile = async (overrides = {}) => {
-    if (!lead?.id) return;
-    const nextName = (overrides.name ?? formState.name ?? lead.name ?? '').trim();
-    const nextUrgency = overrides.urgency ?? formState.urgency;
-    const nextCategory = overrides.category ?? formState.category;
-    const nextChannel = overrides.channel ?? formState.channel;
-    const nextSenderKey = overrides.senderKey ?? mailDraft.senderKey;
-    const nextFromName = (overrides.fromName ?? mailDraft.fromName ?? 'Admission Desk').trim();
-    const nextFromEmail = (overrides.fromEmail ?? mailDraft.fromEmail ?? 'admissions@edupulse.org').trim();
-    const nextToName = (overrides.toName ?? mailDraft.toName ?? nextName ?? lead.name ?? '').trim();
-    const nextToEmail = (overrides.toEmail ?? mailDraft.toEmail ?? lead.email ?? '').trim();
-    const nextTemplateId = overrides.templateId ?? selectedMailTemplateId;
-
-    const mappedPriority =
-      nextUrgency === 'Urgent' || nextUrgency === 'High'
-        ? 'Hot'
-        : nextUrgency === 'Low'
-        ? 'Cold'
-        : 'Warm';
-
-    try {
-      const res = await apiFetch(`/api/leads/${lead.id}/timeline`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: nextName || lead.name,
-          urgency: nextUrgency,
-          category: nextCategory,
-          channel: nextChannel,
-          author: nextFromName || ((lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : 'Admission Desk'),
-          senderKey: nextSenderKey,
-          templateId: nextTemplateId,
-          fromName: nextFromName,
-          fromEmail: nextFromEmail,
-          toName: nextToName,
-          toEmail: nextToEmail,
-          updateLeadFields: true,
-          updateMeta: true,
-          updateMailPrefs: true,
-        })
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success && onLeadTimelineSaved) {
-        onLeadTimelineSaved(lead.id, {
-          name: data?.lead?.name || nextName || lead.name,
-          priority: data?.lead?.priority || mappedPriority,
-          urgency: nextUrgency,
-          category: nextCategory,
-          communicationChannel: nextChannel,
-          ...(data?.profile ? { timelineProfile: data.profile } : {}),
-        });
-      }
-    } catch {
-      // Non-blocking background sync
-    }
-  };
-
   // Submit Style 3 Form: Saves Lead Name, Urgency, Category, Communication Process & appends message permanently to PostgreSQL
   const handleFormSubmit = async (e) => {
     e.preventDefault();
@@ -463,16 +405,9 @@ export default function LeadTimelinePage({
       direction: 'sent',
       subject: formState.subject.trim() || (formState.message.trim() ? `${formState.category} via ${formState.channel}` : ''),
       message: formState.message.trim(),
-      author: (lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : (mailDraft.fromName || 'Admission Desk'),
-      senderKey: mailDraft.senderKey,
-      templateId: selectedMailTemplateId,
-      fromName: mailDraft.fromName.trim() || 'Admission Desk',
-      fromEmail: mailDraft.fromEmail.trim() || 'admissions@edupulse.org',
-      toName: mailDraft.toName.trim() || formState.name.trim(),
-      toEmail: mailDraft.toEmail.trim() || lead.email || '',
+      author: (lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : 'Admission Desk',
       priority: mappedPriority,
       updateMeta: true,
-      updateMailPrefs: true,
       updateLeadFields: true
     };
 
@@ -540,11 +475,6 @@ export default function LeadTimelinePage({
       fromName: picked.name,
       fromEmail: picked.email
     }));
-    persistTimelineProfile({
-      senderKey: picked.key,
-      fromName: picked.name,
-      fromEmail: picked.email
-    });
   };
 
   // Style 1: Apply email template into mail draft composer (preserving edited Name/Email)
@@ -561,7 +491,6 @@ export default function LeadTimelinePage({
       subject: built.subject,
       body: built.body
     }));
-    persistTimelineProfile({ templateId });
   };
 
   // Style 1: Send Mail handler (attempts real SMTP/Brevo/Resend email delivery, saves permanently in PostgreSQL, and opens Gmail compose fallback if server email credentials aren't configured yet)
@@ -899,7 +828,6 @@ export default function LeadTimelinePage({
                       type="email"
                       value={mailDraft.fromEmail}
                       onChange={(e) => setMailDraft({ ...mailDraft, fromEmail: e.target.value })}
-                      onBlur={() => persistTimelineProfile()}
                       placeholder="sender@domain.com"
                       className="bg-white px-2 py-1 rounded border border-slate-200 text-[11px] font-mono text-slate-700 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
@@ -914,7 +842,6 @@ export default function LeadTimelinePage({
                       type="text"
                       value={mailDraft.toName}
                       onChange={(e) => setMailDraft({ ...mailDraft, toName: e.target.value })}
-                      onBlur={() => persistTimelineProfile()}
                       placeholder="Recipient Name"
                       className="bg-white px-2 py-1 rounded border border-slate-200 text-[11px] font-semibold text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
@@ -922,7 +849,6 @@ export default function LeadTimelinePage({
                       type="email"
                       value={mailDraft.toEmail}
                       onChange={(e) => setMailDraft({ ...mailDraft, toEmail: e.target.value })}
-                      onBlur={() => persistTimelineProfile()}
                       placeholder="student@email.com"
                       className="bg-white px-2 py-1 rounded border border-slate-200 text-[11px] font-mono text-indigo-700 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
@@ -1210,11 +1136,6 @@ export default function LeadTimelinePage({
                 required
                 value={formState.name}
                 onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-                onBlur={() => {
-                  if (formState.name.trim()) {
-                    persistTimelineProfile({ name: formState.name.trim() });
-                  }
-                }}
                 placeholder="Enter student name"
                 className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -1232,10 +1153,7 @@ export default function LeadTimelinePage({
                     <button
                       key={u.value}
                       type="button"
-                      onClick={() => {
-                        setFormState({ ...formState, urgency: u.value });
-                        persistTimelineProfile({ urgency: u.value });
-                      }}
+                      onClick={() => setFormState({ ...formState, urgency: u.value })}
                       className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer text-center ${
                         isActive ? u.activeClass : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                       }`}
@@ -1254,11 +1172,7 @@ export default function LeadTimelinePage({
               </label>
               <select
                 value={formState.category}
-                onChange={(e) => {
-                  const nextCat = e.target.value;
-                  setFormState({ ...formState, category: nextCat });
-                  persistTimelineProfile({ category: nextCat });
-                }}
+                onChange={(e) => setFormState({ ...formState, category: e.target.value })}
                 className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
               >
                 {CATEGORY_OPTIONS.map(cat => (
@@ -1274,11 +1188,7 @@ export default function LeadTimelinePage({
               </label>
               <select
                 value={formState.channel}
-                onChange={(e) => {
-                  const nextChannel = e.target.value;
-                  setFormState({ ...formState, channel: nextChannel });
-                  persistTimelineProfile({ channel: nextChannel });
-                }}
+                onChange={(e) => setFormState({ ...formState, channel: e.target.value })}
                 className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
               >
                 {COMMUNICATION_CHANNELS.map(ch => (

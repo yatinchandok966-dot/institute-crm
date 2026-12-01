@@ -12,11 +12,7 @@ import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
-import {
-  ensureTimelineTables,
-  buildLeadTimelineDefaults,
-  ensureProfileForLead,
-} from './utils/timelineTables.js';
+import { ensureTimelineTables } from './utils/timelineTables.js';
 import {
   createNotification,
   markAsRead,
@@ -1053,11 +1049,6 @@ app.post('/api/leads', async (req, res) => {
 
     const r = result.rows[0];
     try {
-      await ensureTimelineTables().catch(() => false);
-      const trRes = await dbQuery(req, 'SELECT id, name, role, email FROM trainers ORDER BY id ASC').catch(() => ({ rows: [] }));
-      await ensureProfileForLead({ query: (text, params) => dbQuery(req, text, params) }, r, trRes.rows).catch(() => null);
-    } catch {}
-    try {
       const leadMeta = {
         leadId: r.id,
         leadName: r.full_name,
@@ -1159,16 +1150,6 @@ app.put('/api/leads/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
     const updatedLead = result.rows[0];
-    await dbQuery(
-      req,
-      `UPDATE lead_timeline_profiles
-       SET lead_name = COALESCE($2, lead_name),
-           mail_to_name = COALESCE(NULLIF(mail_to_name, ''), $2),
-           mail_to_email = COALESCE(NULLIF(mail_to_email, ''), $3),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE lead_id = $1`,
-      [updatedLead.id, updatedLead.full_name || null, updatedLead.email || null]
-    ).catch(() => null);
     try {
       const leadMeta = {
         leadId: updatedLead.id,
@@ -1432,37 +1413,17 @@ app.get('/api/leads/:id/timeline', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid lead ID' });
     }
     await ensureTimelineTables().catch(() => false);
-    const [notesRes, callsRes, timelineMsgsRes, timelineProfilesRes, leadRes, trainersRes] = await Promise.all([
+    const [notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
       dbQuery(req, 'SELECT * FROM lead_notes WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_call_history WHERE lead_id = $1 ORDER BY call_time DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_timeline_messages WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_timeline_profiles WHERE lead_id = $1 LIMIT 1', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM leads WHERE id = $1 LIMIT 1', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT id, name, role, email FROM trainers ORDER BY id ASC').catch(() => ({ rows: [] })),
     ]);
-
-    let profileRows = timelineProfilesRes.rows || [];
-    const leadRow = leadRes.rows?.[0] || null;
-    if (
-      leadRow &&
-      (profileRows.length === 0 ||
-        !profileRows[0].lead_name ||
-        !profileRows[0].mail_from_name ||
-        !profileRows[0].mail_to_name)
-    ) {
-      const hydrated = await ensureProfileForLead(
-        { query: (text, params) => dbQuery(req, text, params) },
-        leadRow,
-        trainersRes.rows || []
-      ).catch(() => null);
-      if (hydrated) profileRows = [hydrated];
-    }
-
     const map = parseLeadActivityByLeadId(
       notesRes.rows,
       callsRes.rows,
       timelineMsgsRes.rows,
-      profileRows
+      timelineProfilesRes.rows
     );
     const activity = map.get(leadId) || { notesList: [], communications: [], callHistory: [], meta: null };
     return res.json({
@@ -1487,13 +1448,6 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid lead ID' });
     }
     await ensureTimelineTables().catch(() => false);
-
-    const [leadRes, trainersRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM leads WHERE id = $1 LIMIT 1', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT id, name, role, email FROM trainers ORDER BY id ASC').catch(() => ({ rows: [] })),
-    ]);
-    let leadRow = leadRes.rows?.[0] || null;
-    const trainersList = trainersRes.rows || [];
 
     const {
       name,
@@ -1524,17 +1478,15 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
     const cleanUrgency = typeof urgency === 'string' && urgency.trim() ? urgency.trim().slice(0, 40) : null;
     const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 80) : null;
     const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim().slice(0, 50) : null;
-    const cleanAuthor = String(fromName || mailFromName || author || req.user?.name || 'Admission Desk').trim().slice(0, 100);
+    const cleanAuthor = String(fromName || mailFromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
     const cleanMsg = typeof message === 'string' ? message.trim() : '';
     const cleanSubj = typeof subject === 'string' ? subject.trim().slice(0, 255) : '';
     const cleanSenderKey = typeof senderKey === 'string' && senderKey.trim() ? senderKey.trim().slice(0, 80) : null;
     const cleanTemplateId = typeof templateId === 'string' && templateId.trim() ? templateId.trim().slice(0, 40) : null;
-
-    const preDefaults = buildLeadTimelineDefaults(leadRow, trainersList, cleanAuthor);
-    const cleanFromName = String(mailFromName || fromName || preDefaults.mailFromName || cleanAuthor).trim().slice(0, 120);
-    const cleanFromEmail = String(mailFromEmail || fromEmail || preDefaults.mailFromEmail || 'admissions@edupulse.org').trim().slice(0, 150);
-    const cleanToName = String(mailToName || toName || cleanName || preDefaults.mailToName || '').trim().slice(0, 120);
-    const cleanToEmail = String(mailToEmail || toEmail || preDefaults.mailToEmail || '').trim().slice(0, 150);
+    const cleanFromName = String(mailFromName || fromName || cleanAuthor).trim().slice(0, 120);
+    const cleanFromEmail = String(mailFromEmail || fromEmail || '').trim().slice(0, 150);
+    const cleanToName = String(mailToName || toName || cleanName || '').trim().slice(0, 120);
+    const cleanToEmail = String(mailToEmail || toEmail || '').trim().slice(0, 150);
 
     let emailDelivery = { sent: false, configured: isEmailDeliveryConfigured(), provider: 'none' };
     if (sendRealEmail === true && cleanChannel === 'Email' && (cleanMsg || cleanSubj)) {
@@ -1570,107 +1522,66 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
          RETURNING *`,
         [cleanName, mappedPriority, leadId]
       );
-      if (upd?.rows?.[0]) {
-        updatedLeadRow = upd.rows[0];
-        leadRow = updatedLeadRow;
-      }
+      if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
     }
 
-    const defaults = buildLeadTimelineDefaults(leadRow, trainersList, cleanAuthor);
     const shouldUpdateFormProfile = updateMeta !== false;
     const shouldUpdateMailProfile = updateMailPrefs === true || cleanChannel === 'Email';
-    const profileRes = await dbQuery(
-      req,
-      `INSERT INTO lead_timeline_profiles (
-         lead_id, lead_name, urgency, category, communication_channel,
-         last_subject, last_message,
-         mail_sender_key, mail_from_name, mail_from_email, mail_to_name, mail_to_email, mail_template_id,
-         updated_by, updated_at
-       )
-       VALUES (
-         $1, COALESCE(NULLIF($2, ''), NULLIF($28, '')), COALESCE($3, $17), COALESCE($4, 'Course Inquiry'), COALESCE($5, $18),
-         COALESCE($6, $19), COALESCE($7, $20),
-         COALESCE($8, $21), COALESCE($9, $22), COALESCE($10, $23), COALESCE($11, $24), COALESCE($12, $25), COALESCE($13, $26),
-         $14, CURRENT_TIMESTAMP
-       )
-       ON CONFLICT (lead_id) DO UPDATE SET
-         lead_name = CASE
-           WHEN $27::boolean THEN COALESCE(NULLIF($2, ''), NULLIF(lead_timeline_profiles.lead_name, ''), NULLIF($28, ''))
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.lead_name, ''), NULLIF($28, ''))
-         END,
-         urgency = CASE
-           WHEN $15::boolean THEN COALESCE($3, NULLIF(lead_timeline_profiles.urgency, ''), $17)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.urgency, ''), $17)
-         END,
-         category = CASE
-           WHEN $15::boolean THEN COALESCE($4, NULLIF(lead_timeline_profiles.category, ''), 'Course Inquiry')
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.category, ''), 'Course Inquiry')
-         END,
-         communication_channel = CASE
-           WHEN $15::boolean THEN COALESCE($5, NULLIF(lead_timeline_profiles.communication_channel, ''), $18)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.communication_channel, ''), $18)
-         END,
-         last_subject = COALESCE($6, NULLIF(lead_timeline_profiles.last_subject, ''), $19),
-         last_message = COALESCE($7, NULLIF(lead_timeline_profiles.last_message, ''), $20),
-         mail_sender_key = CASE
-           WHEN $16::boolean THEN COALESCE($8, NULLIF(lead_timeline_profiles.mail_sender_key, ''), $21)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_sender_key, ''), $21)
-         END,
-         mail_from_name = CASE
-           WHEN $16::boolean THEN COALESCE($9, NULLIF(lead_timeline_profiles.mail_from_name, ''), $22)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_from_name, ''), $22)
-         END,
-         mail_from_email = CASE
-           WHEN $16::boolean THEN COALESCE($10, NULLIF(lead_timeline_profiles.mail_from_email, ''), $23)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_from_email, ''), $23)
-         END,
-         mail_to_name = CASE
-           WHEN $16::boolean THEN COALESCE($11, NULLIF(lead_timeline_profiles.mail_to_name, ''), $24)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_to_name, ''), $24)
-         END,
-         mail_to_email = CASE
-           WHEN $16::boolean THEN COALESCE($12, NULLIF(lead_timeline_profiles.mail_to_email, ''), $25)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_to_email, ''), $25)
-         END,
-         mail_template_id = CASE
-           WHEN $16::boolean THEN COALESCE($13, NULLIF(lead_timeline_profiles.mail_template_id, ''), $26)
-           ELSE COALESCE(NULLIF(lead_timeline_profiles.mail_template_id, ''), $26)
-         END,
-         updated_by = COALESCE(NULLIF($14, ''), lead_timeline_profiles.updated_by),
-         updated_at = CURRENT_TIMESTAMP
-       RETURNING *`,
-      [
-        leadId,
-        updateLeadFields !== false ? cleanName : null,
-        shouldUpdateFormProfile ? cleanUrgency : null,
-        shouldUpdateFormProfile ? cleanCategory : null,
-        shouldUpdateFormProfile ? cleanChannel : null,
-        cleanSubj || null,
-        cleanMsg || null,
-        shouldUpdateMailProfile ? cleanSenderKey : null,
-        shouldUpdateMailProfile ? (cleanFromName || null) : null,
-        shouldUpdateMailProfile ? (cleanFromEmail || null) : null,
-        shouldUpdateMailProfile ? (cleanToName || null) : null,
-        shouldUpdateMailProfile ? (cleanToEmail || null) : null,
-        shouldUpdateMailProfile ? cleanTemplateId : null,
-        cleanAuthor,
-        shouldUpdateFormProfile,
-        shouldUpdateMailProfile,
-        defaults.urgency,
-        defaults.channel,
-        defaults.lastSubject,
-        defaults.lastMessage,
-        defaults.mailSenderKey,
-        defaults.mailFromName,
-        defaults.mailFromEmail,
-        defaults.mailToName,
-        defaults.mailToEmail,
-        defaults.mailTemplateId,
-        updateLeadFields !== false,
-        defaults.leadName || cleanName || '',
-      ]
-    );
-    const savedProfileRow = profileRes?.rows?.[0] || null;
+    let savedProfileRow = null;
+
+    if (shouldUpdateFormProfile || shouldUpdateMailProfile || (updateLeadFields !== false && cleanName)) {
+      const profileLeadName = updateLeadFields !== false ? cleanName : null;
+      const profileRes = await dbQuery(
+        req,
+        `INSERT INTO lead_timeline_profiles (
+           lead_id, lead_name, urgency, category, communication_channel,
+           last_subject, last_message,
+           mail_sender_key, mail_from_name, mail_from_email, mail_to_name, mail_to_email, mail_template_id,
+           updated_by, updated_at
+         )
+         VALUES (
+           $1, $2, COALESCE($3, 'Medium'), COALESCE($4, 'Course Inquiry'), COALESCE($5, 'WhatsApp'),
+           $6, $7,
+           $8, $9, $10, $11, $12, COALESCE($13, 'demo'),
+           $14, CURRENT_TIMESTAMP
+         )
+         ON CONFLICT (lead_id) DO UPDATE SET
+           lead_name = COALESCE(EXCLUDED.lead_name, lead_timeline_profiles.lead_name),
+           urgency = CASE WHEN $15::boolean THEN COALESCE($3, lead_timeline_profiles.urgency) ELSE lead_timeline_profiles.urgency END,
+           category = CASE WHEN $15::boolean THEN COALESCE($4, lead_timeline_profiles.category) ELSE lead_timeline_profiles.category END,
+           communication_channel = CASE WHEN $15::boolean THEN COALESCE($5, lead_timeline_profiles.communication_channel) ELSE lead_timeline_profiles.communication_channel END,
+           last_subject = CASE WHEN $15::boolean THEN COALESCE($6, lead_timeline_profiles.last_subject) ELSE lead_timeline_profiles.last_subject END,
+           last_message = CASE WHEN $15::boolean THEN COALESCE($7, lead_timeline_profiles.last_message) ELSE lead_timeline_profiles.last_message END,
+           mail_sender_key = CASE WHEN $16::boolean THEN COALESCE($8, lead_timeline_profiles.mail_sender_key) ELSE lead_timeline_profiles.mail_sender_key END,
+           mail_from_name = CASE WHEN $16::boolean THEN COALESCE($9, lead_timeline_profiles.mail_from_name) ELSE lead_timeline_profiles.mail_from_name END,
+           mail_from_email = CASE WHEN $16::boolean THEN COALESCE($10, lead_timeline_profiles.mail_from_email) ELSE lead_timeline_profiles.mail_from_email END,
+           mail_to_name = CASE WHEN $16::boolean THEN COALESCE($11, lead_timeline_profiles.mail_to_name) ELSE lead_timeline_profiles.mail_to_name END,
+           mail_to_email = CASE WHEN $16::boolean THEN COALESCE($12, lead_timeline_profiles.mail_to_email) ELSE lead_timeline_profiles.mail_to_email END,
+           mail_template_id = CASE WHEN $16::boolean THEN COALESCE($13, lead_timeline_profiles.mail_template_id) ELSE lead_timeline_profiles.mail_template_id END,
+           updated_by = COALESCE(EXCLUDED.updated_by, lead_timeline_profiles.updated_by),
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING *`,
+        [
+          leadId,
+          profileLeadName,
+          shouldUpdateFormProfile ? cleanUrgency : null,
+          shouldUpdateFormProfile ? cleanCategory : null,
+          shouldUpdateFormProfile ? cleanChannel : null,
+          shouldUpdateFormProfile ? (cleanSubj || null) : null,
+          shouldUpdateFormProfile ? (cleanMsg || null) : null,
+          shouldUpdateMailProfile ? cleanSenderKey : null,
+          shouldUpdateMailProfile ? (cleanFromName || null) : null,
+          shouldUpdateMailProfile ? (cleanFromEmail || null) : null,
+          shouldUpdateMailProfile ? (cleanToName || null) : null,
+          shouldUpdateMailProfile ? (cleanToEmail || null) : null,
+          shouldUpdateMailProfile ? cleanTemplateId : null,
+          cleanAuthor,
+          shouldUpdateFormProfile,
+          shouldUpdateMailProfile,
+        ]
+      );
+      if (profileRes?.rows?.[0]) savedProfileRow = profileRes.rows[0];
+    }
 
     let createdComm = null;
     if (cleanMsg || cleanSubj) {
@@ -1698,11 +1609,11 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
           msgBody,
           msgCategory,
           msgUrgency,
-          cleanFromName || defaults.mailFromName || cleanAuthor,
-          cleanFromEmail || defaults.mailFromEmail,
-          cleanToName || defaults.mailToName,
-          cleanToEmail || defaults.mailToEmail,
-          cleanTemplateId || defaults.mailTemplateId,
+          cleanFromName || cleanAuthor,
+          cleanFromEmail,
+          cleanToName,
+          cleanToEmail,
+          cleanTemplateId,
           Boolean(emailDelivery.sent),
           emailDelivery.provider || 'none',
           emailDelivery.messageId || null,
