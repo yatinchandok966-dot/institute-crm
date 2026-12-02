@@ -1428,6 +1428,7 @@ export default function App() {
         return (
           <Dashboard
             data={instituteData}
+            userRole={currentUser?.role}
             onOpenNewLead={() => setIsLeadModalOpen(true)}
             onOpenNewAdmission={() => {
               setLeadForConversion(null);
@@ -1565,6 +1566,7 @@ export default function App() {
             students={instituteData.students}
             courses={instituteData.courses}
             admissions={instituteData.admissions}
+            userRole={currentUser?.role}
             onOpenStudentID={(student) => setSelectedStudentID(student)}
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenStudentProfile={handleOpenStudentProfile}
@@ -1595,6 +1597,7 @@ export default function App() {
         return (
           <Dashboard
             data={instituteData}
+            userRole={currentUser?.role}
             onOpenNewLead={() => setIsLeadModalOpen(true)}
             onOpenNewAdmission={() => {
               setLeadForConversion(null);

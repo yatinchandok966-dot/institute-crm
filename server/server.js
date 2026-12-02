@@ -842,11 +842,17 @@ app.get('/api/dashboard/stats', async (req, res) => {
     const totalRevenue = students.reduce((acc, s) => acc + Number(s.feePaid || 0), 0);
     const totalPending = students.reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
     const totalStudents = students.length;
-    const totalLeads = recentLeads.length;
-    const totalAdmissions = admissions.length;
+    const isTrainerRole = req.user?.role === 'trainer';
+    const scopedLeads = isTrainerRole ? [] : recentLeads;
+    const scopedAdmissions = isTrainerRole ? [] : admissions;
+    const scopedFeeTransactions = isTrainerRole ? [] : feeTransactions;
+    const totalLeads = scopedLeads.length;
+    const totalAdmissions = scopedAdmissions.length;
     const convRate = (totalLeads + totalAdmissions) > 0 ? `${Math.round((totalAdmissions / (totalLeads + totalAdmissions)) * 100)}%` : '0%';
-    const collectionRate = (totalRevenue + totalPending > 0)
-      ? `${Math.round((totalRevenue / (totalRevenue + totalPending)) * 100)}%`
+    const scopedRevenue = isTrainerRole ? 0 : totalRevenue;
+    const scopedPending = isTrainerRole ? 0 : totalPending;
+    const collectionRate = (scopedRevenue + scopedPending > 0)
+      ? `${Math.round((scopedRevenue / (scopedRevenue + scopedPending)) * 100)}%`
       : '100%';
 
     const stats = {
@@ -857,9 +863,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
       confirmedAdmissions: totalAdmissions,
       activeCourses: courses.length,
       activeBatches: batches.length,
-      monthlyRevenue: totalRevenue,
-      revenueGrowth: totalRevenue > 0 ? '+100%' : '0%',
-      pendingFees: totalPending,
+      monthlyRevenue: scopedRevenue,
+      revenueGrowth: scopedRevenue > 0 ? '+100%' : '0%',
+      pendingFees: scopedPending,
       attendanceAverage: '100%',
       feeCollectionRate: collectionRate
     };
@@ -869,11 +875,11 @@ app.get('/api/dashboard/stats', async (req, res) => {
       stats,
       batches,
       courses,
-      recentLeads,
+      recentLeads: scopedLeads,
       trainers,
-      admissions,
+      admissions: scopedAdmissions,
       students,
-      feeTransactions,
+      feeTransactions: scopedFeeTransactions,
       revenueTimeline: []
     });
   } catch (error) {
