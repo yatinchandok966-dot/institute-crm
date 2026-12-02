@@ -10,7 +10,8 @@ import {
   ShieldCheck,
   Users,
   LogOut,
-  UserCog
+  UserCog,
+  ClipboardCheck
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -29,7 +30,8 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       items: [
         { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
         { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] }
+        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, roles: ['director', 'trainer'] }
       ]
     },
     {

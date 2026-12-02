@@ -8,7 +8,9 @@ import {
   BarChart3,
   PieChart,
   Filter,
-  BookOpen
+  BookOpen,
+  ClipboardCheck,
+  Calendar
 } from 'lucide-react';
 
 // Crisp angular sparkline component
@@ -40,6 +42,7 @@ const Sparkline = ({ color = "#3b82f6" }) => {
 
 export default function Dashboard({
   data = {},
+  userRole = 'director',
   onOpenNewAdmission,
   onOpenPayment,
   onOpenConfirmationLetter,
@@ -47,8 +50,10 @@ export default function Dashboard({
   onConvertToAdmission,
   onOpenStudentProfile
 }) {
+  const isTrainer = userRole === 'trainer';
   const safeData = data || {};
   const stats = safeData.stats || {};
+  const batchesList = Array.isArray(safeData.batches) ? safeData.batches : [];
 
   // 1. REAL-TIME ARRAYS FROM App.jsx (supports both camelCase & snake_case DB fields)
   const leadsList = Array.isArray(safeData.recentLeads)
@@ -234,33 +239,148 @@ export default function Dashboard({
             Dashboard
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Overview of prospective inquiries, confirmed admissions, cohort batches, and tuition fee collection.
+            {isTrainer
+              ? 'Overview of your assigned batches, active students, course curriculum, and attendance.'
+              : 'Overview of prospective inquiries, confirmed admissions, cohort batches, and tuition fee collection.'}
           </p>
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onOpenPayment && onOpenPayment()}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg border border-slate-300 transition-colors shadow-sm"
-          >
-            <CreditCard className="w-3.5 h-3.5 text-slate-600" />
-            <span>Record Payment</span>
-          </button>
+          {isTrainer ? (
+            <button
+              type="button"
+              onClick={() => onNavigate && onNavigate('attendance')}
+              className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span>Mark Attendance</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenPayment && onOpenPayment()}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg border border-slate-300 transition-colors shadow-sm"
+              >
+                <CreditCard className="w-3.5 h-3.5 text-slate-600" />
+                <span>Record Payment</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenNewAdmission && onOpenNewAdmission()}
-            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
-          >
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>New Admission</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => onOpenNewAdmission && onOpenNewAdmission()}
+                className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>New Admission</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* 4 Executive KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      {isTrainer ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          {/* Trainer KPI 1: Active Students */}
+          <div
+            onClick={() => onNavigate && onNavigate('students')}
+            className="bg-gradient-to-br from-white via-white to-blue-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(37,99,235,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(37,99,235,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer"
+          >
+            <div className="flex justify-between items-center mb-2.5 z-10">
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">My Active Students</h3>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center shadow-sm">
+                <GraduationCap className="w-4 h-4 text-white" />
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2.5 z-10">
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{activeStudentsCount}</span>
+              <span className="text-[11px] font-bold text-blue-700 bg-blue-100/80 border border-blue-200/70 px-2 py-0.5 rounded-full">
+                Enrolled
+              </span>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
+              <p className="text-[11px] text-slate-500 font-semibold">Students in your assigned batches</p>
+            </div>
+            <div className="absolute bottom-0 left-0 right-0 opacity-95">
+              <Sparkline color="#2563eb" />
+            </div>
+          </div>
+
+          {/* Trainer KPI 2: Total Courses */}
+          <div
+            onClick={() => onNavigate && onNavigate('courses')}
+            className="bg-gradient-to-br from-white via-white to-purple-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(147,51,234,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(147,51,234,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer"
+          >
+            <div className="flex justify-between items-center mb-2.5 z-10">
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Total Courses</h3>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-purple-600 to-fuchsia-500 flex items-center justify-center shadow-sm">
+                <BookOpen className="w-4 h-4 text-white" />
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2.5 z-10">
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{totalCoursesCount}</span>
+              <span className="text-[11px] font-bold text-purple-700 bg-purple-100/80 border border-purple-200/70 px-2 py-0.5 rounded-full">
+                Active Programs
+              </span>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
+              <p className="text-[11px] text-slate-500 font-semibold">Academic courses & syllabus</p>
+            </div>
+            <div className="absolute bottom-0 left-0 right-0 opacity-95">
+              <Sparkline color="#9333ea" />
+            </div>
+          </div>
+
+          {/* Trainer KPI 3: Active Batches */}
+          <div className="bg-gradient-to-br from-white via-white to-emerald-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(5,150,105,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(5,150,105,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden">
+            <div className="flex justify-between items-center mb-2.5 z-10">
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Active Batches</h3>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center shadow-sm">
+                <Calendar className="w-4 h-4 text-white" />
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2.5 z-10">
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{batchesList.length}</span>
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-full">
+                Cohorts
+              </span>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
+              <p className="text-[11px] text-slate-500 font-semibold">Scheduled training cohorts</p>
+            </div>
+            <div className="absolute bottom-0 left-0 right-0 opacity-95">
+              <Sparkline color="#059669" />
+            </div>
+          </div>
+
+          {/* Trainer KPI 4: Avg Attendance */}
+          <div
+            onClick={() => onNavigate && onNavigate('attendance')}
+            className="bg-gradient-to-br from-white via-white to-amber-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(217,119,6,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(217,119,6,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer"
+          >
+            <div className="flex justify-between items-center mb-2.5 z-10">
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Attendance Register</h3>
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center shadow-sm">
+                <ClipboardCheck className="w-4 h-4 text-white" />
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2.5 z-10">
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{stats.attendanceAverage || '100%'}</span>
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-full">
+                Open Register
+              </span>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
+              <p className="text-[11px] text-slate-500 font-semibold">Click to mark today&apos;s attendance</p>
+            </div>
+            <div className="absolute bottom-0 left-0 right-0 opacity-95">
+              <Sparkline color="#d97706" />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* KPI 1: Total Leads */}
         <div className="bg-gradient-to-br from-white via-white to-blue-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(37,99,235,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(37,99,235,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden">
           <div className="flex justify-between items-center mb-2.5 z-10">
@@ -355,9 +475,68 @@ export default function Dashboard({
           </div>
         </div>
       </div>
+      )}
 
-      {/* GRAPH SECTION 1: Monthly Leads vs Confirmed Admissions & Program Share */}
+      {/* GRAPH SECTION 1: Monthly Leads vs Confirmed Admissions (or Active Batches for Trainer) & Program Share */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {isTrainer ? (
+          <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center shadow-sm">
+                    <Calendar className="w-4 h-4 text-white" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm">Active Batches &amp; Sessions</h3>
+                    <p className="text-[11px] text-slate-500">Your scheduled cohorts and quick classroom actions</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate && onNavigate('attendance')}
+                  className="text-xs font-bold text-indigo-600 hover:text-indigo-800"
+                >
+                  Open Attendance →
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                {batchesList.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-8 text-center">No batches scheduled yet.</p>
+                ) : (
+                  batchesList.slice(0, 5).map((b) => (
+                    <div
+                      key={b.id || b.name}
+                      className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/70 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-slate-900">{b.name}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {b.course || 'Program'} {b.timing ? `• ${b.timing}` : ''}
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[11px] font-semibold">
+                        {b.instructor || 'Faculty'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="pt-3 mt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <span>Showing <strong className="text-slate-900">{batchesList.length}</strong> active cohorts</span>
+              <button
+                type="button"
+                onClick={() => onNavigate && onNavigate('students')}
+                className="font-bold text-indigo-600 hover:text-indigo-800"
+              >
+                View Students Directory →
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -437,6 +616,7 @@ export default function Dashboard({
             <span className="font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">✓ {avgConvRate}% Avg Conversion</span>
           </div>
         </div>
+        )}
 
         {/* Enrolled Students by Program */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
@@ -483,7 +663,9 @@ export default function Dashboard({
         </div>
       </div>
 
-      {/* GRAPH SECTION 2: Lead Source Performance & Tuition Fee Recovery */}
+      {/* GRAPH SECTION 2: Lead Source Performance & Tuition Fee Recovery (Hidden for Trainers) */}
+      {!isTrainer && (
+      <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
@@ -796,6 +978,8 @@ export default function Dashboard({
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

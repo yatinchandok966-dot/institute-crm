@@ -6,11 +6,13 @@ export default function StudentsModule({
   students = [],
   courses = [],
   admissions = [],
+  userRole = 'director',
   onOpenPayment,
   onOpenStudentProfile, // Change By Deepak 
   onEditStudent,
   onDeleteStudent,
 }) {
+  const isTrainer = userRole === 'trainer';
   const [searchQuery, setSearchQuery] = useState("");
   const [feeFilter, setFeeFilter] = useState("All");
   const [dateFilterMode, setDateFilterMode] = useState("all"); // 'all' | 'specific' | 'range'
@@ -162,18 +164,21 @@ export default function StudentsModule({
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Official student directory with admission numbers, roll IDs, batch
-            allocations, guardian contacts, and fee status.
+            {isTrainer
+              ? 'Academic student directory with admission numbers, roll IDs, and batch allocations.'
+              : 'Official student directory with admission numbers, roll IDs, batch allocations, guardian contacts, and fee status.'}
           </p>
         </div>
 
-        <button
-          onClick={onOpenPayment}
-          className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
-        >
-          <CreditCard className="w-4 h-4" />
-          <span>Record Fee Payment</span>
-        </button>
+        {!isTrainer && (
+          <button
+            onClick={onOpenPayment}
+            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
+          >
+            <CreditCard className="w-4 h-4" />
+            <span>Record Fee Payment</span>
+          </button>
+        )}
       </div>
 
       {/* Toolbar */}
@@ -192,6 +197,7 @@ export default function StudentsModule({
         {/* Right Side Filters: Fee Status Popover + Date Popover */}
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Fee Status Button & Popover Box */}
+          {!isTrainer && (
           <div className="relative" ref={feePopoverRef}>
             <button
               type="button"
@@ -252,6 +258,7 @@ export default function StudentsModule({
               </div>
             )}
           </div>
+          )}
 
           {/* Date Button & Popover Box */}
           <div className="relative" ref={datePopoverRef}>
@@ -397,9 +404,9 @@ export default function StudentsModule({
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3">Course & Batch</th>
                 <th className="px-4 py-3">Email</th>
-                <th className="px-4 py-3">Total Fee</th>
-                <th className="px-4 py-3">Fee Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                {!isTrainer && <th className="px-4 py-3">Total Fee</th>}
+                {!isTrainer && <th className="px-4 py-3">Fee Status</th>}
+                {!isTrainer && <th className="px-4 py-3 text-right">Actions</th>}
               </tr>
             </thead>
 
@@ -407,7 +414,7 @@ export default function StudentsModule({
             <tbody className="divide-y divide-slate-100 font-medium">
               {filteredStudents.length === 0 ?
                 <tr>
-                  <td colSpan="8" className="py-12 text-center text-slate-400">
+                  <td colSpan={isTrainer ? 5 : 8} className="py-12 text-center text-slate-400">
                     <GraduationCap className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                     <p className="text-xs font-semibold text-slate-600">
                       No students enrolled yet
@@ -456,6 +463,8 @@ export default function StudentsModule({
                         </span>
                       </div>
                     </td>
+                    {!isTrainer && (
+                      <>
                     <td className="px-4 py-3">
                       <span className="font-bold text-slate-900">
                         ₹{(
@@ -495,6 +504,8 @@ export default function StudentsModule({
                         </button>
                       </div>
                     </td>
+                      </>
+                    )}
                   </tr>
                 ))
               }
