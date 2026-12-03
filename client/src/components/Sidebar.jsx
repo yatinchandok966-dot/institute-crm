@@ -11,7 +11,8 @@ import {
   Users,
   LogOut,
   UserCog,
-  ClipboardCheck
+  ClipboardCheck,
+  Layers
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -29,6 +30,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       title: 'ACADEMIC OPERATIONS',
       items: [
         { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
+        { id: 'batches', label: 'Batches & Cohorts', icon: Layers, roles: ['director', 'counselor', 'trainer'] },
         { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
         { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] },
         { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, roles: ['director', 'trainer'] }

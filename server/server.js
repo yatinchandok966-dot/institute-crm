@@ -614,7 +614,13 @@ app.get('/api/dashboard/stats', async (req, res) => {
     await cleanupDuplicateLeads(req);
     const runDashboardQueries = async (client) => {
       const coursesRes = await client.query('SELECT * FROM courses ORDER BY id ASC');
-      const batchesRes = await client.query('SELECT * FROM batches ORDER BY id ASC');
+      const batchesRes = await client.query(`
+        SELECT b.*, t.name as trainer_name, c.name as course_name
+        FROM batches b
+        LEFT JOIN trainers t ON b.trainer_id = t.id
+        LEFT JOIN courses c ON b.course_id = c.id
+        ORDER BY b.id ASC
+      `);
       const leadsRes = await client.query('SELECT * FROM leads ORDER BY id DESC');
       const admissionsRes = await client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC');
       const studentsRes = await client.query(`
@@ -718,14 +724,21 @@ app.get('/api/dashboard/stats', async (req, res) => {
 
     const batches = batchesRes.rows.map(r => ({
       id: r.id,
+      batchCode: r.batch_code || `BATCH-${String(r.id).padStart(3, '0')}`,
       name: r.batch_name,
-      instructor: r.instructor_name,
+      course: r.course_name || 'Not Assigned',
+      trainerId: r.trainer_id,
+      instructor: r.trainer_name || r.instructor_name || 'Faculty',
       startDate: r.start_date,
+      endDate: r.end_date,
       timing: r.schedule_time,
-      mode: r.mode,
-      capacity: r.max_capacity,
-      enrolled: r.current_enrolled,
-      status: r.status
+      workingDays: r.working_days || 'Mon-Fri',
+      mode: r.mode || 'Classroom',
+      capacity: r.max_capacity || 25,
+      enrolled: r.current_enrolled || 0,
+      status: r.status || 'Upcoming',
+      room: r.room || 'Lab 1',
+      rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : []
     }));
 
     const leadActivityMap = parseLeadActivityByLeadId(
@@ -1812,75 +1825,148 @@ app.delete('/api/courses/:id', async (req, res) => {
 // ==========================================
 app.get('/api/batches', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC');
+    const result = await dbQuery(req, `
+      SELECT b.*, t.name as trainer_name, c.name as course_name
+      FROM batches b
+      LEFT JOIN trainers t ON b.trainer_id = t.id
+      LEFT JOIN courses c ON b.course_id = c.id
+      ORDER BY b.id ASC
+    `);
+
     const batches = result.rows.map(r => ({
       id: r.id,
+      batchCode: r.batch_code || `BATCH-${String(r.id).padStart(3, '0')}`,
       name: r.batch_name,
-      instructor: r.instructor_name,
+      course: r.course_name || 'Not Assigned',
+      trainerId: r.trainer_id,
+      instructor: r.trainer_name || r.instructor_name || 'Faculty',
       startDate: r.start_date,
+      endDate: r.end_date,
       timing: r.schedule_time,
-      mode: r.mode,
-      capacity: r.max_capacity,
-      enrolled: r.current_enrolled,
-      status: r.status
+      workingDays: r.working_days || 'Mon-Fri',
+      mode: r.mode || 'Classroom',
+      capacity: r.max_capacity || 25,
+      enrolled: r.current_enrolled || 0,
+      status: r.status || 'Upcoming',
+      room: r.room || 'Lab 1',
+      rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : []
     }));
     res.json({ success: true, data: batches });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
 app.post('/api/batches', async (req, res) => {
   try {
-    const { name, instructor, timing, startDate, capacity, mode } = req.body;
+    const {
+      name, batchCode, courseId, trainerId, instructor,
+      startDate, endDate, timing, workingDays, capacity, mode, status, room
+    } = req.body;
     if (!name) return res.status(400).json({ success: false, message: 'Batch name is required' });
 
-    const result = await dbQuery(req, 
-      `INSERT INTO batches (batch_name, instructor_name, start_date, schedule_time, mode, max_capacity, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+    let finalCourseId = courseId || null;
+    if (!finalCourseId && req.body.course) {
+      const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
+      finalCourseId = cRes.rows[0]?.id || null;
+    }
+
+    const code = batchCode || `BATCH-${Date.now().toString().slice(-4)}`;
+    const result = await dbQuery(
+      req,
+      `INSERT INTO batches (
+        batch_code, batch_name, course_id, trainer_id, instructor_name,
+        start_date, end_date, schedule_time, working_days, mode, max_capacity, status, room
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
-      [name, instructor || 'Faculty Instructor', startDate || new Date().toISOString().split('T')[0], timing || 'Morning', mode || 'Classroom', Number(capacity) || 25, 'Upcoming']
+      [
+        code, name, finalCourseId, trainerId || null, instructor || 'Faculty',
+        startDate || new Date().toISOString().split('T')[0], endDate || null,
+        timing || 'Morning', workingDays || 'Mon-Fri', mode || 'Classroom',
+        Number(capacity) || 25, status || 'Upcoming', room || 'Classroom'
+      ]
     );
     const r = result.rows[0];
+
+    if (trainerId) {
+      await dbQuery(
+        req,
+        `UPDATE trainers
+         SET assigned_batches = COALESCE(assigned_batches, '[]'::jsonb) || to_jsonb($1::text)
+         WHERE id = $2`,
+        [name, trainerId]
+      ).catch(err => console.warn('Trainer batch sync error:', err.message));
+    }
+
     res.status(201).json({
       success: true,
       batch: {
         id: r.id,
+        batchCode: r.batch_code,
         name: r.batch_name,
+        course: req.body.course || 'Not Assigned',
+        trainerId: r.trainer_id,
         instructor: r.instructor_name,
         startDate: r.start_date,
+        endDate: r.end_date,
         timing: r.schedule_time,
+        workingDays: r.working_days,
         mode: r.mode,
         capacity: r.max_capacity,
-        enrolled: r.current_enrolled,
-        status: r.status
+        enrolled: r.current_enrolled || 0,
+        status: r.status,
+        room: r.room
       }
     });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
 app.put('/api/batches/:id', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
-    const { name, instructor, timing, mode, capacity, status } = req.body;
-    const result = await dbQuery(req, 
+    const {
+      name, courseId, trainerId, instructor, startDate, endDate,
+      timing, workingDays, mode, capacity, status, room
+    } = req.body;
+
+    let finalCourseId = courseId || null;
+    if (!finalCourseId && req.body.course) {
+      const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
+      finalCourseId = cRes.rows[0]?.id || null;
+    }
+
+    const result = await dbQuery(
+      req,
       `UPDATE batches SET
         batch_name = COALESCE($1, batch_name),
-        instructor_name = COALESCE($2, instructor_name),
-        schedule_time = COALESCE($3, schedule_time),
-        mode = COALESCE($4, mode),
-        max_capacity = COALESCE($5, max_capacity),
-        status = COALESCE($6, status)
-       WHERE id = $7
+        course_id = COALESCE($2, course_id),
+        trainer_id = COALESCE($3, trainer_id),
+        instructor_name = COALESCE($4, instructor_name),
+        start_date = COALESCE($5::date, start_date),
+        end_date = COALESCE($6::date, end_date),
+        schedule_time = COALESCE($7, schedule_time),
+        working_days = COALESCE($8, working_days),
+        mode = COALESCE($9, mode),
+        max_capacity = COALESCE($10, max_capacity),
+        status = COALESCE($11, status),
+        room = COALESCE($12, room)
+       WHERE id = $13
        RETURNING *`,
-      [name, instructor, timing, mode, capacity ? Number(capacity) : null, status, batchId]
+      [
+        name, finalCourseId, trainerId || null, instructor, startDate || null, endDate || null,
+        timing, workingDays, mode, capacity ? Number(capacity) : null, status, room, batchId
+      ]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
     res.json({ success: true, batch: result.rows[0] });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1899,6 +1985,82 @@ app.delete('/api/batches/:id', async (req, res) => {
   } catch (err) {
     console.error('Batch delete error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to delete batch' });
+  }
+});
+
+app.post('/api/batches/:id/assign', async (req, res) => {
+  try {
+    const batchId = parseInt(req.params.id, 10);
+    const { studentIds } = req.body;
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No students selected' });
+    }
+
+    const bRes = await dbQuery(req, 'SELECT batch_name FROM batches WHERE id = $1', [batchId]);
+    if (bRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
+    const batchName = bRes.rows[0].batch_name;
+
+    for (const stuId of studentIds) {
+      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [stuId]);
+      if (enrCheck.rows.length > 0) {
+        await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [batchId, stuId]);
+      } else {
+        await dbQuery(req, 'INSERT INTO enrollments (student_id, batch_id, status) VALUES ($1, $2, $3)', [stuId, batchId, 'Enrolled']);
+      }
+      await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [batchName, stuId]);
+    }
+
+    res.json({ success: true, message: 'Students assigned successfully' });
+  } catch (err) {
+    console.error('Assign students error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to assign students' });
+  }
+});
+
+app.post('/api/batches/transfer', async (req, res) => {
+  try {
+    const { studentId, newBatchId } = req.body;
+    if (!studentId || !newBatchId) {
+      return res.status(400).json({ success: false, message: 'Student and New Batch are required' });
+    }
+
+    const bRes = await dbQuery(req, 'SELECT batch_name FROM batches WHERE id = $1', [newBatchId]);
+    if (bRes.rows.length === 0) return res.status(404).json({ success: false, message: 'New Batch not found' });
+    const newBatchName = bRes.rows[0].batch_name;
+
+    await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [newBatchId, studentId]);
+    await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [newBatchName, studentId]);
+
+    res.json({ success: true, message: 'Student transferred successfully' });
+  } catch (err) {
+    console.error('Transfer student error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to transfer student' });
+  }
+});
+
+app.post('/api/batches/:id/reschedule', async (req, res) => {
+  try {
+    const batchId = parseInt(req.params.id, 10);
+    const { originalDate, newTime, newRoom, isCancelled } = req.body || {};
+    if (!originalDate) {
+      return res.status(400).json({ success: false, message: 'originalDate is required' });
+    }
+
+    const existing = await dbQuery(req, 'SELECT rescheduled_sessions FROM batches WHERE id = $1', [batchId]);
+    if (existing.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
+
+    const current = Array.isArray(existing.rows[0].rescheduled_sessions) ? existing.rows[0].rescheduled_sessions : [];
+    const nextSessions = [...current.filter(s => s.originalDate !== originalDate), { originalDate, newTime, newRoom, isCancelled }];
+
+    await dbQuery(
+      req,
+      'UPDATE batches SET rescheduled_sessions = $1::jsonb WHERE id = $2',
+      [JSON.stringify(nextSessions), batchId]
+    );
+    res.json({ success: true, rescheduledSessions: nextSessions });
+  } catch (err) {
+    console.error('Reschedule batch error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to reschedule class' });
   }
 });
 

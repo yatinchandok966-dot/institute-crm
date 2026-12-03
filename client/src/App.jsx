@@ -12,6 +12,9 @@ import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import AttendanceModule from './components/AttendanceModule';
 import TrainersModule from './components/TrainersModule';
+import AssignStudentsModal from './components/AssignStudentsModal';
+import BatchCalendarModal from './components/BatchCalendarModal';
+import BatchAlerts from './components/BatchAlerts';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -185,6 +188,11 @@ export default function App() {
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchToEdit, setBatchToEdit] = useState(null);
+  const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [batchToAssign, setBatchToAssign] = useState(null);
+  const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
+  const [batchForCalendar, setBatchForCalendar] = useState(null);
   const [isCourseModalOpen, setIsCourseModalOpen] = useState(false);
   const [courseForEdit, setCourseForEdit] = useState(null);
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -992,9 +1000,38 @@ export default function App() {
       .catch(() => triggerNotificationsRefresh());
   };
 
-  const handleBatchCreated = (newBatch) => {
+  const handleRescheduleClass = async (batchId, originalDate, newTime, newRoom, isCancelled) => {
+    const updateBatchState = (b) => {
+      if (b.id === batchId) {
+        const sessions = Array.isArray(b.rescheduledSessions) ? b.rescheduledSessions : [];
+        const idx = sessions.findIndex(s => s.originalDate === originalDate);
+        const newSession = { originalDate, newTime, newRoom, isCancelled };
+        const newSessions = [...sessions];
+        if (idx > -1) newSessions[idx] = newSession;
+        else newSessions.push(newSession);
+        return { ...b, rescheduledSessions: newSessions };
+      }
+      return b;
+    };
+
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.map(updateBatchState)
+    }));
+    setBatchForCalendar(prev => prev ? updateBatchState(prev) : null);
+
+    apiFetch(`/api/batches/${batchId}/reschedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ originalDate, newTime, newRoom, isCancelled })
+    }).catch(console.warn);
+  };
+
+  const handleBatchCreated = (batchData, isEdit = false) => {
     setInstituteData((prev) => {
-      const updatedBatches = [newBatch, ...prev.batches];
+      const updatedBatches = isEdit
+        ? prev.batches.map(b => b.id === batchData.id ? batchData : b)
+        : [batchData, ...prev.batches];
       return {
         ...prev,
         batches: updatedBatches,
@@ -1005,11 +1042,61 @@ export default function App() {
       };
     });
 
-    apiFetch('/api/batches', {
+    const method = isEdit ? 'PUT' : 'POST';
+    const url = isEdit ? `/api/batches/${batchData.id}` : '/api/batches';
+
+    apiFetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batchData)
+    }).catch(() => null);
+
+    setBatchToEdit(null);
+  };
+
+  const handleDeleteBatch = (batch) => {
+    if (!window.confirm(`Are you sure you want to delete batch "${batch.name}"?`)) return;
+
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.filter(b => b.id !== batch.id)
+    }));
+
+    apiFetch(`/api/batches/${batch.id}`, { method: 'DELETE' }).catch(() => null);
+  };
+
+  const handleAssignStudents = async (batchId, studentIds) => {
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === batchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s =>
+        studentIds.includes(s.id) ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    apiFetch(`/api/batches/${batchId}/assign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newBatch)
-    }).catch(() => null);
+      body: JSON.stringify({ studentIds })
+    }).then(() => fetchDashboardData()).catch(console.warn);
+  };
+
+  const handleTransferStudent = async (studentId, newBatchId) => {
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === newBatchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s =>
+        s.id === studentId ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    apiFetch('/api/batches/transfer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId, newBatchId })
+    }).then(() => fetchDashboardData()).catch(console.warn);
   };
 
   const handleCourseCreated = (courseData, isEdit) => {
@@ -1522,7 +1609,24 @@ export default function App() {
             courses={instituteData.courses}
             admissions={instituteData.admissions}
             students={instituteData.students}
-            onOpenNewBatch={() => setIsBatchModalOpen(true)}
+            trainers={instituteData.trainers}
+            onOpenNewBatch={() => {
+              setBatchToEdit(null);
+              setIsBatchModalOpen(true);
+            }}
+            onEditBatch={(batch) => {
+              setBatchToEdit(batch);
+              setIsBatchModalOpen(true);
+            }}
+            onDeleteBatch={handleDeleteBatch}
+            onViewCalendar={(batch) => {
+              setBatchForCalendar(batch);
+              setIsCalendarModalOpen(true);
+            }}
+            onManageStudents={(batch) => {
+              setBatchToAssign(batch);
+              setIsAssignModalOpen(true);
+            }}
           />
         );
       case 'trainers':
@@ -1727,6 +1831,11 @@ export default function App() {
           onOpenNotificationRecord={handleOpenNotificationRecord}
         />
 
+        <BatchAlerts
+          batches={instituteData.batches}
+          onNavigateToBatches={() => handleTabChange('batches')}
+        />
+
         <main className="flex-1 overflow-y-auto">{renderContent()}</main>
       </div>
 
@@ -1770,9 +1879,36 @@ export default function App() {
 
       <NewBatchModal
         isOpen={isBatchModalOpen}
-        onClose={() => setIsBatchModalOpen(false)}
+        onClose={() => {
+          setIsBatchModalOpen(false);
+          setBatchToEdit(null);
+        }}
         onBatchCreated={handleBatchCreated}
         courses={instituteData.courses}
+        trainers={instituteData.trainers}
+        batchToEdit={batchToEdit}
+      />
+
+      <BatchCalendarModal
+        isOpen={isCalendarModalOpen}
+        onClose={() => {
+          setIsCalendarModalOpen(false);
+          setBatchForCalendar(null);
+        }}
+        batch={batchForCalendar}
+        onReschedule={handleRescheduleClass}
+      />
+
+      <AssignStudentsModal
+        isOpen={isAssignModalOpen}
+        onClose={() => {
+          setIsAssignModalOpen(false);
+          setBatchToAssign(null);
+        }}
+        batch={batchToAssign}
+        allStudents={instituteData.students}
+        onAssign={handleAssignStudents}
+        onTransfer={handleTransferStudent}
       />
 
       <NewCourseModal
