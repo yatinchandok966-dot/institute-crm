@@ -996,7 +996,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newReceipt)
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => triggerNotificationsRefresh());
   };
 
