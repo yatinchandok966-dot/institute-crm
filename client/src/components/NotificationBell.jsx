@@ -11,6 +11,41 @@ const TOAST_ICON_CONFIG = {
   overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
 };
 
+function playNotificationSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66]; // A5 -> D6 soft chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.28);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.3);
+    });
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 800);
+  } catch {
+    // Ignore autoplay or AudioContext restrictions
+  }
+}
+
 export default function NotificationBell({ onOpenNotificationRecord }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [open, setOpen] = useState(false);
@@ -58,6 +93,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
         } else {
           const freshItems = unreadItems.filter((n) => !seenUnreadIdsRef.current.has(n.id));
           if (freshItems.length > 0) {
+            playNotificationSound();
             freshItems
               .slice()
               .reverse()
