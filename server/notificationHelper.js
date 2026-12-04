@@ -282,6 +282,222 @@ export function computeNextInstallmentDueInfo({
 }
 
 /**
+ * Mark active pending/due/overdue fee notifications for an enrollment as resolved (read)
+ * when the student's fee balance reaches 0.
+ */
+export async function resolveEnrollmentFeeNotifications(enrollmentId) {
+  if (!enrollmentId) return;
+  await ensureNotificationsTable();
+  const idStr = String(enrollmentId);
+  await pool.query(
+    `UPDATE notifications
+     SET read_at = COALESCE(read_at, now()),
+         description = CASE
+           WHEN description LIKE '%• Paid in full%' THEN description
+           ELSE CONCAT(COALESCE(description, ''), ' • Paid in full')
+         END
+     WHERE COALESCE(deleted, FALSE) = FALSE
+       AND (
+         event_key = $1
+         OR event_key LIKE $2
+         OR event_key LIKE $3
+       )`,
+    [`fee_pending:${idStr}`, `fee_due_today:${idStr}:%`, `fee_overdue:${idStr}:%`]
+  );
+}
+
+/**
+ * Evaluate and synchronize Pending Fees, Fee Collection Reminder (due today),
+ * and Overdue Fee Reminder for a single enrollment row.
+ */
+export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getTodayISTDateStr()) {
+  if (!row || !row.enrollment_id) return;
+
+  const effectiveTotal =
+    Number(row.total_fee) ||
+    Number(row.course_fee_amount) ||
+    Number(row.admission_total_fee) ||
+    0;
+  const effectiveDiscount = Number(row.discount) || Number(row.admission_discount) || 0;
+  const effectivePaid = Math.max(0, Number(row.paid_fee) || 0);
+  const effectiveDue =
+    row.due_fee !== null && row.due_fee !== undefined
+      ? Math.max(0, Number(row.due_fee))
+      : Math.max(0, effectiveTotal - effectiveDiscount - effectivePaid);
+
+  if (effectiveDue <= 0) {
+    await resolveEnrollmentFeeNotifications(row.enrollment_id);
+    return;
+  }
+
+  const studentName = (row.student_name || 'Student').trim();
+  const courseName = row.course || 'course tuition';
+  const dueInfo = computeNextInstallmentDueInfo({
+    enrollmentDate: row.enrollment_date,
+    admissionDate: row.admission_date,
+    totalFee: effectiveTotal,
+    discount: effectiveDiscount,
+    initialPaidFee: row.admission_fee_paid,
+    currentPaidFee: effectivePaid,
+    dueFee: effectiveDue,
+    paymentPlan: row.payment_plan
+  });
+
+  const pendingTitle = `Pending fees: ${studentName} (₹${formatINR(effectiveDue)} due)`;
+  const pendingDesc = dueInfo?.dueDateYmd
+    ? `Outstanding balance of ₹${formatINR(effectiveDue)} for ${courseName} (Next due: ${dueInfo.dueDateYmd}).`
+    : `Outstanding balance of ₹${formatINR(effectiveDue)} for ${courseName}.`;
+
+  const pendingMeta = {
+    studentId: row.student_id,
+    studentIdCode: row.student_id_code || '',
+    studentName,
+    admissionNo: row.admission_no || '',
+    course: row.course || '',
+    dueDate: dueInfo?.dueDateYmd || null,
+    dueAmount: effectiveDue,
+    paidAmount: effectivePaid,
+    totalFee: Math.max(0, effectiveTotal - effectiveDiscount),
+    installmentAmount: dueInfo?.installmentAmount || effectiveDue,
+    installmentNumber: dueInfo?.installmentNumber || '1 of 1'
+  };
+
+  // 1. Pending Fees notification (one per enrollment; updates amount in place on partial payment)
+  const pendingKey = `fee_pending:${row.enrollment_id}`;
+  const updatedPending = await pool.query(
+    `UPDATE notifications
+     SET title = $1,
+         description = $2,
+         metadata = $3::jsonb
+     WHERE event_key = $4
+       AND COALESCE(deleted, FALSE) = FALSE
+     RETURNING id`,
+    [pendingTitle, pendingDesc, JSON.stringify(pendingMeta), pendingKey]
+  );
+
+  if (updatedPending.rows.length === 0) {
+    await createNotification({
+      type: 'payment',
+      title: pendingTitle,
+      description: pendingDesc,
+      category: 'Fees & Payment',
+      related_id: row.student_id,
+      entity_type: 'fee',
+      event_key: pendingKey,
+      metadata: pendingMeta
+    });
+  }
+
+  if (!dueInfo || !dueInfo.dueDateYmd || dueInfo.dueDateYmd > todayYmd) return;
+
+  // 2. Fee Collection Reminder (due today) or Overdue Fee Reminder (past due date)
+  if (dueInfo.dueDateYmd === todayYmd) {
+    const dueKey = `fee_due_today:${row.enrollment_id}:${todayYmd}`;
+    const dueDesc = `Installment (${dueInfo.installmentNumber}) of ₹${formatINR(dueInfo.installmentAmount)} is due today for ${courseName}.`;
+    const updDue = await pool.query(
+      `UPDATE notifications
+       SET description = $1,
+           metadata = $2::jsonb
+       WHERE event_key = $3
+         AND COALESCE(deleted, FALSE) = FALSE
+       RETURNING id`,
+      [dueDesc, JSON.stringify(pendingMeta), dueKey]
+    );
+    if (updDue.rows.length === 0) {
+      await createNotification({
+        type: 'payment',
+        title: `Fee installment due today: ${studentName}`,
+        description: dueDesc,
+        category: 'Fees & Payment',
+        related_id: row.student_id,
+        entity_type: 'fee',
+        event_key: dueKey,
+        metadata: pendingMeta
+      });
+    }
+  } else {
+    const overdueKey = `fee_overdue:${row.enrollment_id}:${dueInfo.dueDateYmd}`;
+    const overdueDesc = `Balance of ₹${formatINR(dueInfo.remainingDue)} (${dueInfo.installmentNumber}) has remained unpaid since ${dueInfo.dueDateYmd}.`;
+    const updOverdue = await pool.query(
+      `UPDATE notifications
+       SET description = $1,
+           metadata = $2::jsonb
+       WHERE event_key = $3
+         AND COALESCE(deleted, FALSE) = FALSE
+       RETURNING id`,
+      [overdueDesc, JSON.stringify(pendingMeta), overdueKey]
+    );
+    if (updOverdue.rows.length === 0) {
+      await createNotification({
+        type: 'overdue',
+        title: `Fee payment overdue: ${studentName}`,
+        description: overdueDesc,
+        category: 'Fees & Payment',
+        related_id: row.student_id,
+        entity_type: 'fee',
+        event_key: overdueKey,
+        metadata: pendingMeta
+      });
+    }
+  }
+}
+
+/**
+ * Re-fetch a single enrollment by ID and synchronize its fee notifications.
+ * Called immediately after fee payments, admissions, or fee reversals.
+ */
+export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
+  if (!enrollmentId) return;
+  try {
+    await ensureNotificationsTable();
+    const res = await pool.query(
+      `SELECT
+         e.id AS enrollment_id,
+         e.student_id,
+         e.total_fee,
+         e.discount,
+         e.paid_fee,
+         e.due_fee,
+         e.enrollment_date,
+         c.fee_amount AS course_fee_amount,
+         s.student_id_code,
+         CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+         s.admission_no,
+         s.phone,
+         COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
+         a.admission_date,
+         a.admission_fee_paid,
+         a.total_course_fee AS admission_total_fee,
+         a.discount AS admission_discount,
+         a.payment_plan,
+         a.status AS admission_status
+       FROM enrollments e
+       JOIN students s ON e.student_id = s.id
+       LEFT JOIN courses c ON e.course_id = c.id
+       LEFT JOIN LATERAL (
+         SELECT admission_no, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
+         FROM admissions adm
+         WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
+            OR (s.phone IS NOT NULL AND s.phone <> '' AND RIGHT(REGEXP_REPLACE(adm.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10))
+         ORDER BY (adm.admission_no = s.admission_no) DESC, adm.id DESC
+         LIMIT 1
+       ) a ON TRUE
+       WHERE e.id = $1
+         AND e.deleted_at IS NULL
+         AND s.deleted_at IS NULL
+         AND (a.admission_no IS NULL OR (COALESCE(a.student_deleted, FALSE) = FALSE AND a.deleted_at IS NULL AND COALESCE(a.status, '') NOT IN ('Cancelled', 'Rejected')))
+       LIMIT 1`,
+      [enrollmentId]
+    );
+    if (res.rows[0]) {
+      await evaluateEnrollmentFeeNotifications(res.rows[0]);
+    }
+  } catch (err) {
+    console.warn('Enrollment fee notification sync warning:', err.message);
+  }
+}
+
+/**
  * Evaluate a single lead row for follow-up due today / overdue and emit idempotently.
  */
 export async function checkLeadFollowUpNotification(leadRow, todayYmd = getTodayISTDateStr()) {
@@ -439,7 +655,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
         }
       }
 
-      // 2. Check all active student enrollments with remaining due_fee > 0
+      // 2. Check all active student enrollments (sync pending, due today, overdue, and auto-resolve paid)
       const enrollmentsRes = await pool.query(`
         SELECT
           e.id AS enrollment_id,
@@ -449,6 +665,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
           e.paid_fee,
           e.due_fee,
           e.enrollment_date,
+          c.fee_amount AS course_fee_amount,
           s.student_id_code,
           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
           s.admission_no,
@@ -456,13 +673,15 @@ export async function syncDueAndOverdueNotifications(force = false) {
           COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
           a.admission_date,
           a.admission_fee_paid,
+          a.total_course_fee AS admission_total_fee,
+          a.discount AS admission_discount,
           a.payment_plan,
           a.status AS admission_status
         FROM enrollments e
         JOIN students s ON e.student_id = s.id
         LEFT JOIN courses c ON e.course_id = c.id
         LEFT JOIN LATERAL (
-          SELECT admission_no, admission_date, admission_fee_paid, payment_plan, course, status, student_deleted, deleted_at
+          SELECT admission_no, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
           FROM admissions adm
           WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
              OR (s.phone IS NOT NULL AND s.phone <> '' AND RIGHT(REGEXP_REPLACE(adm.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10))
@@ -471,60 +690,11 @@ export async function syncDueAndOverdueNotifications(force = false) {
         ) a ON TRUE
         WHERE e.deleted_at IS NULL
           AND s.deleted_at IS NULL
-          AND COALESCE(e.due_fee, 0) > 0
           AND (a.admission_no IS NULL OR (COALESCE(a.student_deleted, FALSE) = FALSE AND a.deleted_at IS NULL AND COALESCE(a.status, '') NOT IN ('Cancelled', 'Rejected')))
       `);
 
       for (const row of enrollmentsRes.rows) {
-        const dueInfo = computeNextInstallmentDueInfo({
-          enrollmentDate: row.enrollment_date,
-          admissionDate: row.admission_date,
-          totalFee: row.total_fee,
-          discount: row.discount,
-          initialPaidFee: row.admission_fee_paid,
-          currentPaidFee: row.paid_fee,
-          dueFee: row.due_fee,
-          paymentPlan: row.payment_plan
-        });
-
-        if (!dueInfo || !dueInfo.dueDateYmd || dueInfo.dueDateYmd > todayYmd) continue;
-
-        const studentName = (row.student_name || 'Student').trim();
-        const meta = {
-          studentId: row.student_id,
-          studentIdCode: row.student_id_code,
-          studentName,
-          admissionNo: row.admission_no || '',
-          course: row.course || '',
-          dueDate: dueInfo.dueDateYmd,
-          dueAmount: dueInfo.remainingDue,
-          installmentAmount: dueInfo.installmentAmount,
-          installmentNumber: dueInfo.installmentNumber
-        };
-
-        if (dueInfo.dueDateYmd === todayYmd) {
-          await createNotification({
-            type: 'payment',
-            title: `Fee installment due today: ${studentName}`,
-            description: `Installment (${dueInfo.installmentNumber}) of ₹${formatINR(dueInfo.installmentAmount)} is due today for ${row.course || 'course tuition'}.`,
-            category: 'Fees & Payment',
-            related_id: row.student_id,
-            entity_type: 'fee',
-            event_key: `fee_due_today:${row.enrollment_id}:${todayYmd}`,
-            metadata: meta
-          });
-        } else {
-          await createNotification({
-            type: 'overdue',
-            title: `Fee payment overdue: ${studentName}`,
-            description: `Balance of ₹${formatINR(dueInfo.remainingDue)} (${dueInfo.installmentNumber}) has remained unpaid since ${dueInfo.dueDateYmd}.`,
-            category: 'Fees & Payment',
-            related_id: row.student_id,
-            entity_type: 'fee',
-            event_key: `fee_overdue:${row.enrollment_id}:${dueInfo.dueDateYmd}`,
-            metadata: meta
-          });
-        }
+        await evaluateEnrollmentFeeNotifications(row, todayYmd);
       }
 
       lastSyncAt = Date.now();
