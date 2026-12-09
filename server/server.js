@@ -22,6 +22,7 @@ import {
   ensureNotificationsTable,
   checkLeadFollowUpNotification,
   syncDueAndOverdueNotifications,
+  syncEnrollmentFeeNotificationsById,
   isValidEmployeeAssignee,
   isConvertedLeadStatus,
   isTerminalLeadStatus,
@@ -2235,15 +2236,19 @@ app.post('/api/admissions', async (req, res) => {
     }
 
     // 4. If fee paid, insert receipt
+    let admissionReceiptNo = null;
     if (numPaid > 0) {
       const feeCountRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
       const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
-      const receiptNo = `RCP-2026-${rcpSeq}`;
+      admissionReceiptNo = `RCP-2026-${rcpSeq}`;
       await dbQuery(req, 
-        `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO fee_payments (
+           enrollment_id, receipt_no, amount, payment_mode, received_by, notes,
+           student_id_code_snapshot, student_name_snapshot, course_snapshot
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (receipt_no) DO NOTHING`,
-        [enrollmentId, receiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT']
+        [enrollmentId, admissionReceiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT', studentIdCode, studentName, course]
       );
     }
 
@@ -2302,6 +2307,7 @@ app.post('/api/admissions', async (req, res) => {
         });
       }
       if (numPaid > 0) {
+        const payKeySuffix = admissionReceiptNo || admRow.admission_no;
         if (numDue > 0) {
           await createNotification({
             type: 'payment',
@@ -2310,8 +2316,8 @@ app.post('/api/admissions', async (req, res) => {
             category: 'Fees & Payment',
             related_id: studentDbId || admRow.id,
             entity_type: 'fee',
-            event_key: `payment_partial:${admRow.admission_no}`,
-            metadata: { ...admMeta, amount: numPaid, remainingDue: numDue },
+            event_key: `payment_partial:${payKeySuffix}`,
+            metadata: { ...admMeta, receiptNo: admissionReceiptNo, amount: numPaid, remainingDue: numDue },
           });
         } else {
           await createNotification({
@@ -2321,10 +2327,14 @@ app.post('/api/admissions', async (req, res) => {
             category: 'Fees & Payment',
             related_id: studentDbId || admRow.id,
             entity_type: 'fee',
-            event_key: `payment_received:${admRow.admission_no}`,
-            metadata: { ...admMeta, amount: numPaid, remainingDue: 0 },
+            event_key: `payment_received:${payKeySuffix}`,
+            metadata: { ...admMeta, receiptNo: admissionReceiptNo, amount: numPaid, remainingDue: 0 },
           });
         }
+      }
+
+      if (enrollmentId) {
+        await syncEnrollmentFeeNotificationsById(enrollmentId);
       }
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
@@ -3044,34 +3054,127 @@ app.get('/api/fees', async (req, res) => {
 });
 
 app.post('/api/fees', async (req, res) => {
+  let resolvedStudent = null;
+  const { receiptNo, amount, mode, collectedBy, studentId, studentName, transactionId, status } = req.body || {};
+  const numAmount = Number(amount) || 0;
+
   try {
-    const { receiptNo, amount, mode, collectedBy, studentId } = req.body;
-    const numAmount = Number(amount) || 0;
+    const numStuId = Number(studentId);
+    const isIntStuId = Number.isInteger(numStuId) && numStuId > 0 && numStuId <= 2147483647;
+    if (studentId || studentName) {
+      const stuRes = await dbQuery(
+        req,
+        `SELECT
+           s.id AS student_db_id,
+           s.student_id_code,
+           s.admission_no,
+           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+           COALESCE(NULLIF(s.course, ''), c.name) AS course,
+           e.id AS enrollment_id,
+           COALESCE(e.paid_fee, 0) AS paid_fee,
+           COALESCE(e.due_fee, 0) AS due_fee
+         FROM students s
+         LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+         LEFT JOIN courses c ON e.course_id = c.id
+         WHERE s.deleted_at IS NULL
+           AND (
+             ($1::text <> '' AND s.student_id_code = $1)
+             OR ($2::int IS NOT NULL AND s.id = $2)
+             OR ($1::text = '' AND $3::text <> '' AND LOWER(TRIM(CONCAT_WS(' ', s.first_name, s.last_name))) = LOWER(TRIM($3)))
+           )
+         ORDER BY e.id DESC NULLS LAST
+         LIMIT 1`,
+        [studentId ? String(studentId).trim() : '', isIntStuId ? numStuId : null, studentName ? String(studentName).trim() : '']
+      );
+      resolvedStudent = stuRes.rows[0] || null;
+    }
+
+    const effectiveStudentName = (resolvedStudent?.student_name || studentName || 'Student').trim();
+    const effectiveStudentCode = resolvedStudent?.student_id_code || (studentId ? String(studentId) : '');
+    const effectiveCourse = resolvedStudent?.course || req.body?.course || 'Tuition Fee';
+    const enrollmentId = resolvedStudent?.enrollment_id || null;
+    const rawStatus = String(status || 'Success').trim().toLowerCase();
+    const isExplicitFailure = ['failed', 'fail', 'error', 'declined', 'rejected'].includes(rawStatus);
+
+    if (isExplicitFailure || numAmount <= 0 || (enrollmentId && numAmount > Number(resolvedStudent.due_fee || 0) + 0.01)) {
+      const failReason = isExplicitFailure
+        ? `Payment status was ${status || 'Failed'} via ${mode || 'UPI'}.`
+        : numAmount <= 0
+          ? 'Payment amount must be greater than ₹0.'
+          : `Payment amount ₹${formatINR(numAmount)} exceeds remaining fee due ₹${formatINR(resolvedStudent.due_fee)}.`;
+
+      await createNotification({
+        type: 'payment',
+        title: `Payment failed for ${effectiveStudentName}`,
+        description: `${failReason}${effectiveCourse ? ` (${effectiveCourse})` : ''}`,
+        category: 'Fees & Payment',
+        related_id: resolvedStudent?.student_db_id || null,
+        entity_type: 'fee',
+        metadata: {
+          studentId: resolvedStudent?.student_db_id || null,
+          studentIdCode: effectiveStudentCode,
+          studentName: effectiveStudentName,
+          course: effectiveCourse,
+          amount: numAmount,
+          mode: mode || 'UPI',
+          status: 'Failed'
+        }
+      }).catch(() => null);
+
+      return res.status(400).json({ success: false, message: failReason });
+    }
+
     const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
     const rcpSeq = String(Number(countRes.rows[0].count) + 1).padStart(4, '0');
     const rNo = receiptNo || `RCP-2026-${rcpSeq}`;
 
-    let enrollmentId = null;
-    if (studentId) {
-      const stuRes = await dbQuery(req, 
-        'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1', 
-        [studentId]
-      );
-      enrollmentId = stuRes.rows[0]?.id || null;
-    }
-
-    const result = await dbQuery(req, 
-      `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
-       VALUES ($1, $2, $3, $4, $5)
+    const result = await dbQuery(
+      req,
+      `INSERT INTO fee_payments (
+         receipt_no, amount, payment_mode, received_by, enrollment_id, notes,
+         student_id_code_snapshot, student_name_snapshot, course_snapshot
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
-      [rNo, numAmount, mode || 'UPI', collectedBy || 'Finance Desk', enrollmentId]
+      [
+        rNo,
+        numAmount,
+        mode || 'UPI',
+        collectedBy || 'Finance Desk',
+        enrollmentId,
+        transactionId || null,
+        effectiveStudentCode || null,
+        effectiveStudentName || null,
+        effectiveCourse || null
+      ]
     );
 
+    let afterDue = Math.max(0, Number(resolvedStudent?.due_fee || 0) - numAmount);
     if (enrollmentId) {
-      await dbQuery(req, 
-        'UPDATE enrollments SET paid_fee = paid_fee + $1, due_fee = GREATEST(0, due_fee - $1) WHERE id = $2',
+      const updRes = await dbQuery(
+        req,
+        `UPDATE enrollments
+         SET paid_fee = paid_fee + $1,
+             due_fee = GREATEST(0, due_fee - $1),
+             status = CASE WHEN GREATEST(0, due_fee - $1) <= 0 THEN 'Enrolled' ELSE 'Fee Pending' END
+         WHERE id = $2
+         RETURNING due_fee`,
         [numAmount, enrollmentId]
       );
+      if (updRes.rows[0]) {
+        afterDue = Number(updRes.rows[0].due_fee) || 0;
+      }
+
+      if (resolvedStudent?.admission_no) {
+        await dbQuery(
+          req,
+          `UPDATE admissions
+           SET fee_due = $1,
+               status = CASE WHEN $1 <= 0 THEN 'Admission Confirmed' ELSE status END
+           WHERE admission_no = $2`,
+          [afterDue, resolvedStudent.admission_no]
+        ).catch(() => null);
+      }
     }
 
     await recordAudit(pool, {
@@ -3079,33 +3182,75 @@ app.post('/api/fees', async (req, res) => {
       action: 'fee_payment_recorded',
       entityType: 'fee_payments',
       entityId: result.rows[0]?.id,
-      changes: { receiptNo: rNo, amount: numAmount, mode: mode || 'UPI', studentId },
+      changes: { receiptNo: rNo, amount: numAmount, mode: mode || 'UPI', studentId: effectiveStudentCode },
       req,
     });
 
     try {
-      await createNotification({
-        type: 'payment',
-        title: `Payment received: ₹${formatINR(numAmount)}${studentId ? ` (${studentId})` : ''}`,
-        description: `Receipt ${rNo} via ${mode || 'UPI'}.`,
-        category: 'Fees & Payment',
-        related_id: result.rows[0]?.id || null,
-        entity_type: 'fee',
-        event_key: `payment_received:${rNo}`,
-        metadata: {
-          studentIdCode: studentId ? String(studentId) : '',
-          receiptNo: rNo,
-          amount: numAmount,
-          mode: mode || 'UPI',
-        },
-      });
+      const payMeta = {
+        studentId: resolvedStudent?.student_db_id || null,
+        studentIdCode: effectiveStudentCode,
+        studentName: effectiveStudentName,
+        course: effectiveCourse,
+        receiptNo: result.rows[0].receipt_no,
+        amount: numAmount,
+        remainingDue: afterDue,
+        mode: mode || 'UPI'
+      };
+
+      if (afterDue > 0) {
+        await createNotification({
+          type: 'payment',
+          title: `Partial payment received: ₹${formatINR(numAmount)} from ${effectiveStudentName}`,
+          description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'}. Remaining due: ₹${formatINR(afterDue)}.`,
+          category: 'Fees & Payment',
+          related_id: resolvedStudent?.student_db_id || null,
+          entity_type: 'fee',
+          event_key: `payment_partial:${result.rows[0].receipt_no}`,
+          metadata: payMeta
+        });
+      } else {
+        await createNotification({
+          type: 'payment',
+          title: `Payment received: ₹${formatINR(numAmount)} from ${effectiveStudentName}`,
+          description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'} cleared full balance for ${effectiveCourse}.`,
+          category: 'Fees & Payment',
+          related_id: resolvedStudent?.student_db_id || null,
+          entity_type: 'fee',
+          event_key: `payment_received:${result.rows[0].receipt_no}`,
+          metadata: payMeta
+        });
+      }
+
+      if (enrollmentId) {
+        await syncEnrollmentFeeNotificationsById(enrollmentId);
+      }
     } catch (notifErr) {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
 
-    res.status(201).json({ success: true, receipt: result.rows[0] });
+    res.status(201).json({ success: true, receipt: result.rows[0], remainingDue: afterDue });
   } catch (err) {
     console.error('Fee payment error:', err.message);
+    const failedStudentName = (resolvedStudent?.student_name || studentName || '').trim();
+    if (failedStudentName) {
+      await createNotification({
+        type: 'payment',
+        title: `Payment failed for ${failedStudentName}`,
+        description: `Could not record payment of ₹${formatINR(numAmount)}: ${err.message}`,
+        category: 'Fees & Payment',
+        related_id: resolvedStudent?.student_db_id || null,
+        entity_type: 'fee',
+        metadata: {
+          studentId: resolvedStudent?.student_db_id || null,
+          studentIdCode: resolvedStudent?.student_id_code || (studentId ? String(studentId) : ''),
+          studentName: failedStudentName,
+          amount: numAmount,
+          mode: mode || 'UPI',
+          status: 'Failed'
+        }
+      }).catch(() => null);
+    }
     res.status(500).json({ success: false, error: 'Failed to record fee payment' });
   }
 });
@@ -3173,10 +3318,12 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
         req,
         `UPDATE enrollments
          SET paid_fee = GREATEST(0, paid_fee + $1),
-             due_fee = due_fee + ABS($1)
+             due_fee = due_fee + ABS($1),
+             status = 'Fee Pending'
          WHERE id = $2`,
         [reversalAmount, orig.enrollment_id]
       );
+      await syncEnrollmentFeeNotificationsById(orig.enrollment_id);
     }
 
     await recordAudit(pool, {

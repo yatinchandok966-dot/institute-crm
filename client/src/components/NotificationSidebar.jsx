@@ -167,8 +167,8 @@ export default function NotificationSidebar({
   const filtered = notifications.filter((n) => {
     if (filter === 'unread') return !n.read_at;
     if (filter === 'read') return Boolean(n.read_at);
-    if (filter === 'leads_admissions') return ['lead', 'admission'].includes(n.type);
-    if (filter === 'fees_payment') return ['payment', 'overdue'].includes(n.type);
+    if (filter === 'leads_admissions') return !n.read_at && ['lead', 'admission'].includes(n.type);
+    if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
     return true;
   });
 
