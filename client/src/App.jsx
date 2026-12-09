@@ -1027,7 +1027,7 @@ export default function App() {
     }).catch(console.warn);
   };
 
-  const handleBatchCreated = (batchData, isEdit = false) => {
+  const handleBatchCreated = async (batchData, isEdit = false) => {
     setInstituteData((prev) => {
       const updatedBatches = isEdit
         ? prev.batches.map(b => b.id === batchData.id ? batchData : b)
@@ -1045,11 +1045,22 @@ export default function App() {
     const method = isEdit ? 'PUT' : 'POST';
     const url = isEdit ? `/api/batches/${batchData.id}` : '/api/batches';
 
-    apiFetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(batchData)
-    }).catch(() => null);
+    try {
+      const res = await apiFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batchData)
+      });
+      const json = await res.json().catch(() => null);
+      if (!isEdit && json?.success && json?.batch) {
+        setInstituteData((prev) => ({
+          ...prev,
+          batches: prev.batches.map(b => (b.id === batchData.id ? json.batch : b)),
+        }));
+      }
+    } catch (err) {
+      console.warn('Batch save error:', err);
+    }
 
     setBatchToEdit(null);
   };
