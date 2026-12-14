@@ -10,7 +10,6 @@ import BatchesModule from './components/BatchesModule';
 import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
-import AttendanceModule from './components/AttendanceModule';
 import TrainersModule from './components/TrainersModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
@@ -35,7 +34,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees', 'attendance'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees'];
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
@@ -1702,13 +1701,6 @@ export default function App() {
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenReceipt={(receipt) => setSelectedReceipt(receipt)}
             focusedRecord={focusedFeeRecord}
-          />
-        );
-      case "attendance":
-        return (
-          <AttendanceModule
-            batches={instituteData.batches}
-            students={instituteData.students}
           />
         );
       default:
