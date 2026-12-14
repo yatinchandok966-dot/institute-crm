@@ -682,6 +682,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
           f.payment_mode, 
           f.payment_date, 
           f.received_by,
+          f.remaining_fees,
           COALESCE(s.student_id_code, f.student_id_code_snapshot) AS "studentId", 
           COALESCE(NULLIF(CONCAT_WS(' ', s.first_name, s.last_name), ''), f.student_name_snapshot) AS "studentName",
           COALESCE(c.name, f.course_snapshot) AS "course"
@@ -831,6 +832,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       mode: f.payment_mode,
       date: f.payment_date,
       collectedBy: f.received_by || 'Finance Desk',
+      remainingFees: f.remaining_fees !== null && f.remaining_fees !== undefined ? Number(f.remaining_fees) : null,
       status: 'Success'
     }));
 
@@ -2244,11 +2246,11 @@ app.post('/api/admissions', async (req, res) => {
       await dbQuery(req, 
         `INSERT INTO fee_payments (
            enrollment_id, receipt_no, amount, payment_mode, received_by, notes,
-           student_id_code_snapshot, student_name_snapshot, course_snapshot
+           student_id_code_snapshot, student_name_snapshot, course_snapshot, remaining_fees
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (receipt_no) DO NOTHING`,
-        [enrollmentId, admissionReceiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT', studentIdCode, studentName, course]
+        [enrollmentId, admissionReceiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT', studentIdCode, studentName, course, numDue]
       );
     }
 
@@ -3128,27 +3130,6 @@ app.post('/api/fees', async (req, res) => {
     const rcpSeq = String(Number(countRes.rows[0].count) + 1).padStart(4, '0');
     const rNo = receiptNo || `RCP-2026-${rcpSeq}`;
 
-    const result = await dbQuery(
-      req,
-      `INSERT INTO fee_payments (
-         receipt_no, amount, payment_mode, received_by, enrollment_id, notes,
-         student_id_code_snapshot, student_name_snapshot, course_snapshot
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING *`,
-      [
-        rNo,
-        numAmount,
-        mode || 'UPI',
-        collectedBy || 'Finance Desk',
-        enrollmentId,
-        transactionId || null,
-        effectiveStudentCode || null,
-        effectiveStudentName || null,
-        effectiveCourse || null
-      ]
-    );
-
     let afterDue = Math.max(0, Number(resolvedStudent?.due_fee || 0) - numAmount);
     if (enrollmentId) {
       const updRes = await dbQuery(
@@ -3176,6 +3157,28 @@ app.post('/api/fees', async (req, res) => {
         ).catch(() => null);
       }
     }
+
+    const result = await dbQuery(
+      req,
+      `INSERT INTO fee_payments (
+         receipt_no, amount, payment_mode, received_by, enrollment_id, notes,
+         student_id_code_snapshot, student_name_snapshot, course_snapshot, remaining_fees
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING *`,
+      [
+        rNo,
+        numAmount,
+        mode || 'UPI',
+        collectedBy || 'Finance Desk',
+        enrollmentId,
+        transactionId || null,
+        effectiveStudentCode || null,
+        effectiveStudentName || null,
+        effectiveCourse || null,
+        afterDue
+      ]
+    );
 
     await recordAudit(pool, {
       actor: req.user,
@@ -3292,12 +3295,29 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
     const reversalAmount = -Math.abs(Number(orig.amount));
     const reversalReceipt = `REV-${orig.receipt_no}-${Date.now().toString().slice(-4)}`;
 
+    let updatedRemainingAfterReversal = null;
+    if (orig.enrollment_id) {
+      const revUpdRes = await dbQuery(
+        req,
+        `UPDATE enrollments
+         SET paid_fee = GREATEST(0, paid_fee + $1),
+             due_fee = due_fee + ABS($1),
+             status = 'Fee Pending'
+         WHERE id = $2
+         RETURNING due_fee`,
+        [reversalAmount, orig.enrollment_id]
+      );
+      if (revUpdRes.rows[0]) {
+        updatedRemainingAfterReversal = Number(revUpdRes.rows[0].due_fee);
+      }
+    }
+
     const revRes = await dbQuery(
       req,
       `INSERT INTO fee_payments
          (enrollment_id, receipt_no, amount, payment_mode, received_by, notes, entry_type, reference_payment_id,
-          student_id_code_snapshot, student_name_snapshot, course_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, 'REVERSAL', $7, $8, $9, $10)
+          student_id_code_snapshot, student_name_snapshot, course_snapshot, remaining_fees)
+       VALUES ($1, $2, $3, $4, $5, $6, 'REVERSAL', $7, $8, $9, $10, $11)
        RETURNING *`,
       [
         orig.enrollment_id,
@@ -3310,19 +3330,11 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
         orig.student_id_code_snapshot || null,
         orig.student_name_snapshot || null,
         orig.course_snapshot || null,
+        updatedRemainingAfterReversal
       ]
     );
 
     if (orig.enrollment_id) {
-      await dbQuery(
-        req,
-        `UPDATE enrollments
-         SET paid_fee = GREATEST(0, paid_fee + $1),
-             due_fee = due_fee + ABS($1),
-             status = 'Fee Pending'
-         WHERE id = $2`,
-        [reversalAmount, orig.enrollment_id]
-      );
       await syncEnrollmentFeeNotificationsById(orig.enrollment_id);
     }
 
