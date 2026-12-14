@@ -946,14 +946,20 @@ export default function App() {
 
   const handlePaymentRecorded = (newReceipt) => {
     setInstituteData((prev) => {
+      let updatedStudentTotal = 0;
+      let updatedStudentPaid = Number(newReceipt.amount || 0);
+      let updatedStudentDue = 0;
+
       const updatedStudents = prev.students.map((s) => {
-        if (
-          s.name.toLowerCase() === newReceipt.studentName.toLowerCase() ||
-          s.studentId === newReceipt.studentId
-        ) {
-          const newPaid =
-            Number(s.feePaid || 0) + Number(newReceipt.amount || 0);
-          const newDue = Math.max(0, Number(s.feeTotal || 0) - newPaid);
+        const matchesId = newReceipt.studentId && s.studentId && s.studentId === newReceipt.studentId;
+        const matchesName = !newReceipt.studentId && s.name && newReceipt.studentName && s.name.toLowerCase() === newReceipt.studentName.toLowerCase();
+        if (matchesId || matchesName) {
+          const newPaid = Number(s.feePaid || 0) + Number(newReceipt.amount || 0);
+          const total = Number(s.feeTotal || 0);
+          const newDue = Math.max(0, total - newPaid);
+          updatedStudentTotal = total;
+          updatedStudentPaid = newPaid;
+          updatedStudentDue = newDue;
           return {
             ...s,
             feePaid: newPaid,
@@ -964,7 +970,22 @@ export default function App() {
         return s;
       });
 
-      const updatedFees = [newReceipt, ...prev.feeTransactions];
+      const consolidatedTx = {
+        ...newReceipt,
+        amount: updatedStudentPaid,
+        feesPaid: updatedStudentPaid,
+        totalFees: updatedStudentTotal,
+        remainingFees: updatedStudentDue,
+      };
+
+      const existingIdx = (prev.feeTransactions || []).findIndex((tx) =>
+        (newReceipt.studentId && tx.studentId && tx.studentId.toLowerCase() === newReceipt.studentId.toLowerCase()) ||
+        (!newReceipt.studentId && newReceipt.studentName && tx.studentName && tx.studentName.toLowerCase() === newReceipt.studentName.toLowerCase())
+      );
+
+      const updatedFees = existingIdx >= 0
+        ? prev.feeTransactions.map((tx, idx) => (idx === existingIdx ? { ...tx, ...consolidatedTx } : tx))
+        : [consolidatedTx, ...prev.feeTransactions];
       const totalRevenue = updatedStudents.reduce(
         (acc, s) => acc + Number(s.feePaid || 0),
         0,
