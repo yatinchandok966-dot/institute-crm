@@ -442,7 +442,7 @@ export default function LeadTimelinePage({
           urgency: data?.lead?.urgency || payload.urgency,
           category: data?.lead?.category || payload.category,
           communicationChannel: data?.lead?.communicationChannel || payload.channel,
-          nextFollowUpDate: data?.lead?.nextFollowUpDate || payload.nextFollowUpDate,
+          nextFollowUpDate: payload.nextFollowUpDate || data?.lead?.nextFollowUpDate,
           ...(data?.profile ? { timelineProfile: data.profile } : {}),
           ...(newComm ? { newCommunication: newComm } : {})
         });
@@ -582,7 +582,7 @@ export default function LeadTimelinePage({
         onLeadTimelineSaved(lead.id, {
           ...(data?.profile ? { timelineProfile: data.profile } : {}),
           newCommunication: newComm,
-          nextFollowUpDate: data?.lead?.nextFollowUpDate || autoNextFollowUpMail,
+          nextFollowUpDate: autoNextFollowUpMail || data?.lead?.nextFollowUpDate,
         });
       }
 
