@@ -12,6 +12,7 @@ import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
+import AccountSettingsModule from './components/AccountSettingsModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
 import BatchAlerts from './components/BatchAlerts';
@@ -36,7 +37,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
@@ -551,17 +552,45 @@ export default function App() {
       .catch(() => null);
   };
 
-  const handleUpdateLeadPriority = (leadId, priority) => {
-    setInstituteData(prev => ({
-      ...prev,
-      recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
-    }));
-    apiFetch(`/api/leads/${leadId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ priority })
-    }).catch(() => null);
-  };
+  // const handleUpdateLeadPriority = (leadId, priority) => {
+  //   setInstituteData(prev => ({
+  //     ...prev,
+  //     recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
+  //   }));
+  //   apiFetch(`/api/leads/${leadId}`, {
+  //     method: 'PUT',
+  //     headers: { 'Content-Type': 'application/json' },
+  //     body: JSON.stringify({ priority })
+  //   }).catch(() => null);
+  // };
+
+  const handleUpdateLeadPriority = (leadId, newPriority, nextFollowUpDate) => {
+  // 1. Optimistic update — use instituteData, not setLeads
+  setInstituteData((prev) => ({
+    ...prev,
+    recentLeads: (prev.recentLeads || []).map((l) =>
+      l.id === leadId
+        ? {
+            ...l,
+            priority: newPriority,
+            ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+          }
+        : l
+    ),
+  }));
+
+  // 2. Persist to Postgres (this is what makes the follow-up survive reload)
+  apiFetch(`/api/leads/${leadId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      priority: newPriority,
+      ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+    }),
+  })
+    .then(() => triggerNotificationsRefresh())
+    .catch(() => null);
+};
 
   const handleAddLeadNote = (leadId, note) => {
     setInstituteData(prev => ({
@@ -620,6 +649,7 @@ export default function App() {
           urgency: updates.urgency || l.urgency,
           category: updates.category || l.category,
           communicationChannel: updates.communicationChannel || l.communicationChannel,
+          nextFollowUpDate: updates.nextFollowUpDate || l.nextFollowUpDate,
           communications: nextComms
         };
       })
@@ -636,6 +666,7 @@ export default function App() {
         urgency: updates.urgency || prev.urgency,
         category: updates.category || prev.category,
         communicationChannel: updates.communicationChannel || prev.communicationChannel,
+        nextFollowUpDate: updates.nextFollowUpDate || prev.nextFollowUpDate,
         communications: nextComms
       };
     });
@@ -1778,6 +1809,8 @@ export default function App() {
             focusedRecord={focusedFeeRecord}
           />
         );
+      case 'account-settings':
+        return <AccountSettingsModule currentUser={authState.user} />;
       default:
         return (
           <Dashboard
