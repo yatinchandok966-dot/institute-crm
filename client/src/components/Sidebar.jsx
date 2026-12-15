@@ -105,7 +105,16 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
 
       {/* Profile Footer */}
       <div className="p-3 border-t border-slate-200 bg-slate-50/60 space-y-2">
-        <div className="flex items-center justify-between p-2 rounded-xl bg-white border border-slate-200 shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setActiveTab('account-settings')}
+          title="Open Privacy & Account Settings"
+          className={`w-full text-left flex items-center justify-between p-2 rounded-xl bg-white border shadow-2xs transition-colors ${
+            activeTab === 'account-settings'
+              ? 'border-indigo-300 ring-2 ring-indigo-500/15'
+              : 'border-slate-200 hover:border-indigo-200'
+          }`}
+        >
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-xs text-white shadow-xs shrink-0">
               {initials}
@@ -118,7 +127,20 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold">
             {roleLabel}
           </span>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('account-settings')}
+          className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            activeTab === 'account-settings'
+              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+              : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+          Privacy & Account
+        </button>
 
         <div className="flex items-center gap-1.5">
           {role === 'director' && onOpenUsersAdmin && (

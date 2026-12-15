@@ -12,6 +12,7 @@ import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
+import AccountSettingsModule from './components/AccountSettingsModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
 import BatchAlerts from './components/BatchAlerts';
@@ -35,7 +36,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
@@ -1779,6 +1780,8 @@ export default function App() {
             focusedRecord={focusedFeeRecord}
           />
         );
+      case 'account-settings':
+        return <AccountSettingsModule currentUser={authUser} />;
       default:
         return (
           <Dashboard
