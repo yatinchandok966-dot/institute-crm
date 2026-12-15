@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  UserCog,
+  LogOut,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -32,7 +34,7 @@ function formatCreatedDate(dateStr) {
   });
 }
 
-export default function AccountSettingsModule({ currentUser }) {
+export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, onLogout }) {
   const [account, setAccount] = useState(currentUser || null);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [profileError, setProfileError] = useState('');
@@ -128,18 +130,58 @@ export default function AccountSettingsModule({ currentUser }) {
     { label: 'Account Created', value: formatCreatedDate(account?.created_at), icon: Calendar },
   ];
 
+  const initials = (account?.name || 'S')
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0].toUpperCase())
+    .join('') || 'S';
+
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-6xl mx-auto">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <ShieldCheck className="w-6 h-6 text-indigo-600" />
-            Privacy & Account Settings
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            View your staff account details and keep your login credentials secure.
-          </p>
+      {/* Dedicated Account Header Banner */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-600 to-indigo-700 text-white font-bold text-lg flex items-center justify-center shadow-sm shrink-0">
+            {initials}
+          </div>
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+                {account?.name || 'Account Settings'}
+              </h1>
+              <span className="px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {formatRole(account?.role)}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+              Privacy &amp; Account Settings • {account?.email || 'Manage your profile and security'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {account?.role === 'director' && onOpenUsersAdmin && (
+            <button
+              type="button"
+              onClick={onOpenUsersAdmin}
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 text-xs font-semibold text-slate-700 flex items-center gap-2 transition-colors shadow-2xs"
+            >
+              <UserCog className="w-4 h-4 text-indigo-600" />
+              <span>Staff Management</span>
+            </button>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-xs font-semibold text-rose-700 flex items-center gap-2 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </div>
 

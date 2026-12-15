@@ -125,11 +125,11 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         <button
           type="button"
           onClick={() => setActiveTab('account-settings')}
-          title="Open Privacy & Account Settings"
-          className={`w-full text-left flex items-center justify-between p-2 rounded-xl bg-white border shadow-2xs transition-colors ${
+          title="Open Account Settings"
+          className={`w-full text-left flex items-center justify-between p-2.5 rounded-xl bg-white border shadow-2xs transition-all cursor-pointer ${
             activeTab === 'account-settings'
               ? 'border-indigo-300 ring-2 ring-indigo-500/15'
-              : 'border-slate-200 hover:border-indigo-200'
+              : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50/60'
           }`}
         >
           <div className="flex items-center gap-2.5 overflow-hidden">
@@ -141,7 +141,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
               <p className="text-[10px] text-slate-400 truncate">{currentUser?.email || ''}</p>
             </div>
           </div>
-          <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold">
+          <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold shrink-0">
             {roleLabel}
           </span>
         </button>
