@@ -28,6 +28,12 @@ import {
   formatINR,
   toISTDateStr
 } from './notificationHelper.js';
+import {
+  sendWhatsAppMessage,
+  sendInquiryWelcome,
+  getWhatsAppState,
+  logoutWhatsApp
+} from './Whatsapp.js';
 
 dotenv.config();
 
@@ -84,7 +90,8 @@ const publicReadLimiter = createRateLimiter({
 
 app.get('/api/public/courses', publicReadLimiter, async (req, res) => {
   try {
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `SELECT id, name, duration_weeks AS "durationWeeks"
        FROM courses
        WHERE COALESCE(is_active, TRUE) = TRUE
@@ -131,6 +138,9 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
+        if (reqPath.startsWith('/whatsapp')) {
+          return requireRole('director', 'counselor')(req, res, next);
+        }
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
@@ -168,6 +178,30 @@ app.get('/api/health', async (req, res) => {
       mode: dbConnected ? 'PostgreSQL Live' : 'Disconnected'
     }
   });
+});
+
+// ==========================================
+// WhatsApp Automation Gateway Endpoints
+// ==========================================
+app.get('/api/whatsapp/status', (req, res) => {
+  res.json(getWhatsAppState());
+});
+
+app.post('/api/whatsapp/send', async (req, res) => {
+  const { phone, message } = req.body || {};
+  if (!phone || !message) {
+    return res.status(400).json({ success: false, error: 'Phone and message are required' });
+  }
+  const result = await sendWhatsAppMessage(phone, message);
+  if (!result.success) {
+    return res.status(400).json(result);
+  }
+  return res.json({ success: true, message: 'WhatsApp message sent' });
+});
+
+app.post('/api/whatsapp/logout', async (req, res) => {
+  const result = await logoutWhatsApp();
+  return res.json(result);
 });
 
 // ==========================================
@@ -209,7 +243,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
     const adms = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
     for (const adm of adms.rows) {
       const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
-      const stuCheck = await dbQuery(req, 
+      const stuCheck = await dbQuery(
+        req,
         `SELECT id FROM students
          WHERE admission_no = $1
             OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
@@ -225,7 +260,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
         const firstName = nameParts[0];
         const lastName = nameParts.slice(1).join(' ') || '';
 
-        const insRes = await dbQuery(req, 
+        const insRes = await dbQuery(
+          req,
           `INSERT INTO students (
              student_id_code, first_name, last_name, email, phone,
              guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status
@@ -266,7 +302,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
           const paidFee = Number(adm.admission_fee_paid) || 0;
           const dueFee = Math.max(0, totalFee - discount - paidFee);
 
-          await dbQuery(req, 
+          await dbQuery(
+            req,
             `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [
@@ -287,7 +324,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
         const nameParts = (adm.student_name || '').trim().split(/\s+/).filter(Boolean);
         const fName = nameParts[0] || '';
         const lName = nameParts.slice(1).join(' ') || '';
-        await dbQuery(req, 
+        await dbQuery(
+          req,
           `UPDATE students
            SET admission_no = COALESCE(admission_no, $1),
                first_name = CASE WHEN $3 <> '' THEN $3 ELSE first_name END,
@@ -298,7 +336,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
           [adm.admission_no, studentId, fName, lName, adm.course || '', adm.admission_date || null]
         );
 
-        // FIX: Ensure enrollment exists/updates for existing students as well
         let courseId = null;
         let batchId = null;
         if (adm.course) {
@@ -316,7 +353,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
 
         const enrollCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentId]);
         if (enrollCheck.rows.length > 0) {
-          await dbQuery(req, 
+          await dbQuery(
+            req,
             `UPDATE enrollments SET
                course_id = COALESCE($1, course_id),
                batch_id = COALESCE($2, batch_id),
@@ -328,7 +366,8 @@ const syncAdmissionsAndStudents = async (req = null) => {
             [courseId, batchId, totalFee, discount, paidFee, dueFee, studentId]
           );
         } else {
-          await dbQuery(req, 
+          await dbQuery(
+            req,
             `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
             [studentId, courseId, batchId, totalFee, discount, paidFee, dueFee, adm.admission_date || new Date().toISOString().split('T')[0], dueFee === 0 ? 'Enrolled' : 'Fee Pending']
@@ -337,7 +376,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       }
     }
 
-    // Backfill: fix enrollments that have NULL course_id/batch_id
     await dbQuery(req, `
       UPDATE enrollments e
       SET course_id = sub.cid
@@ -366,7 +404,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       WHERE e.id = sub.eid
     `).catch(e => console.warn('Backfill batch_id warning:', e.message));
 
-    // Backfill students.course where NULL/empty from courses or admissions
     await dbQuery(req, `
       UPDATE students s
       SET course = sub.resolved_course
@@ -383,7 +420,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       WHERE s.id = sub.sid
     `).catch(e => console.warn('Backfill students.course warning:', e.message));
 
-    // Synchronize students.date with admissions.admission_date (and fallback for students without an admission)
     await dbQuery(req, `
       UPDATE students s
       SET date = sub.resolved_date
@@ -944,7 +980,8 @@ app.get('/api/leads', async (req, res) => {
     }
     res.json({ success: true, data: leads });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1062,6 +1099,12 @@ app.post('/api/leads', async (req, res) => {
     );
 
     const r = result.rows[0];
+
+    // Automatically send WhatsApp welcome message in background
+    if (r?.phone) {
+      sendInquiryWelcome(r.phone, r.full_name, r.interested_course).catch(() => null);
+    }
+
     try {
       const leadMeta = {
         leadId: r.id,
@@ -1124,7 +1167,7 @@ app.post('/api/leads', async (req, res) => {
       },
     });
   } catch (err) {
-    console.warn('Ã¢Å¡Â Ã¯Â¸Â PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
+    console.warn('PostgreSQL unavailable for POST /api/leads:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to submit inquiry' });
   }
 });
@@ -1140,7 +1183,8 @@ app.put('/api/leads/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `UPDATE leads SET
         full_name = COALESCE($1, full_name),
         phone = COALESCE($2, phone),
@@ -1212,7 +1256,8 @@ app.put('/api/leads/:id', async (req, res) => {
 
     res.json({ success: true, lead: updatedLead });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1263,7 +1308,6 @@ function parseSafeFollowUpDate(raw) {
   const str = String(raw).trim();
   if (!str || /^#+$/.test(str)) return null;
 
-  // Match DD-MM-YYYY or DD/MM/YYYY with optional time (e.g. 22-11-2026 11:00 or 22/11/2026 11:00 AM)
   const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\s+(.*))?$/);
   if (dmyMatch) {
     const [, dd, mm, yyyy, timePart] = dmyMatch;
@@ -1291,7 +1335,8 @@ app.post('/api/leads/bulk', async (req, res) => {
       try {
         const cleanPhone = String(lead.phone).replace(/\D/g, '').slice(-10);
         if (cleanPhone.length >= 10) {
-          const existing = await dbQuery(req, 
+          const existing = await dbQuery(
+            req,
             `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
             [cleanPhone]
           );
@@ -1321,7 +1366,8 @@ app.post('/api/leads/bulk', async (req, res) => {
         }
 
         const safeFollowUp = parseSafeFollowUpDate(lead.nextFollowUpDate);
-        const result = await dbQuery(req, 
+        const result = await dbQuery(
+          req,
           `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            RETURNING *`,
@@ -1343,7 +1389,8 @@ app.post('/api/leads/bulk', async (req, res) => {
         );
         const r = result.rows[0];
         if (lead.notes && String(lead.notes).trim()) {
-          await dbQuery(req, 
+          await dbQuery(
+            req,
             'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
             [r.id, String(lead.notes).trim(), String(lead.counselor || 'Imported').trim().slice(0, 100)]
           ).catch(() => null);
@@ -1374,7 +1421,8 @@ app.post('/api/leads/bulk', async (req, res) => {
     }
     res.status(201).json({ success: true, count: added.length, leads: added, errors });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1382,13 +1430,15 @@ app.post('/api/leads/:id/notes', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
     const { text, author } = req.body;
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
       [leadId, text, author || 'Counselor']
     );
     res.status(201).json({ success: true, note: result.rows[0] });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1396,7 +1446,8 @@ app.post('/api/leads/:id/calls', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
     const { outcome, duration, notes, counselor, nextFollowUpDate } = req.body;
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
     );
@@ -1416,7 +1467,8 @@ app.post('/api/leads/:id/calls', async (req, res) => {
     }
     res.status(201).json({ success: true, call: result.rows[0] });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1509,7 +1561,7 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
         toName: cleanToName,
         fromName: cleanFromName,
         fromEmail: cleanFromEmail,
-        subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — EduPulse Academy`,
+        subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — Progressive Careers`,
         body: cleanMsg || cleanSubj,
       });
 
@@ -1704,7 +1756,8 @@ app.get('/api/courses', async (req, res) => {
     });
     res.json({ success: true, data: courses });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1715,7 +1768,8 @@ app.post('/api/courses', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
     const courseCode = code || `CRS-${Date.now().toString().slice(-4)}`;
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `INSERT INTO courses (name, code, category, duration_weeks, fee_amount, description)
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (code) DO UPDATE SET name = $1, category = $3, duration_weeks = $4, fee_amount = $5, description = $6
@@ -1736,7 +1790,8 @@ app.post('/api/courses', async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1744,7 +1799,8 @@ app.put('/api/courses/:id', async (req, res) => {
   try {
     const courseId = parseInt(req.params.id, 10);
     const { name, category, durationWeeks, fee, description } = req.body;
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `UPDATE courses SET
         name = COALESCE($1, name),
         category = COALESCE($2, category),
@@ -1758,7 +1814,8 @@ app.put('/api/courses/:id', async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
     res.json({ success: true, course: result.rows[0] });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1773,7 +1830,6 @@ app.delete('/api/courses/:id', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Course identifier required' });
     }
 
-    // Strict exact ID or exact code lookup only (never broad ILIKE)
     const findRes = await dbQuery(
       req,
       isInt
@@ -1826,7 +1882,8 @@ app.get('/api/batches', async (req, res) => {
     }));
     res.json({ success: true, data: batches });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1835,7 +1892,8 @@ app.post('/api/batches', async (req, res) => {
     const { name, instructor, timing, startDate, capacity, mode } = req.body;
     if (!name) return res.status(400).json({ success: false, message: 'Batch name is required' });
 
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `INSERT INTO batches (batch_name, instructor_name, start_date, schedule_time, mode, max_capacity, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
@@ -1857,7 +1915,8 @@ app.post('/api/batches', async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1865,7 +1924,8 @@ app.put('/api/batches/:id', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
     const { name, instructor, timing, mode, capacity, status } = req.body;
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `UPDATE batches SET
         batch_name = COALESCE($1, batch_name),
         instructor_name = COALESCE($2, instructor_name),
@@ -1880,7 +1940,8 @@ app.put('/api/batches/:id', async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
     res.json({ success: true, batch: result.rows[0] });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -1967,9 +2028,9 @@ app.post('/api/admissions', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Student Name and Phone are required' });
     }
 
-    // Prevent duplicate admission/student creation for the same student + phone + course (or admissionNo)
     const cleanLast10 = String(phone).replace(/\D/g, '').slice(-10);
-    const existingAdmRes = await dbQuery(req, 
+    const existingAdmRes = await dbQuery(
+      req,
       `SELECT * FROM admissions
        WHERE ($1::text IS NOT NULL AND admission_no = $1)
           OR (
@@ -2025,15 +2086,14 @@ app.post('/api/admissions', async (req, res) => {
     const numPaid = Number(admissionFeePaid) || 0;
     const numDue = Math.max(0, numNetFee - numPaid);
 
-    // 1. Insert into admissions table
-    const admResult = await dbQuery(req, 
+    const admResult = await dbQuery(
+      req,
       `INSERT INTO admissions (admission_no, application_no, student_name, phone, email, guardian_name, guardian_phone, address, course, batch, duration, admission_date, total_course_fee, discount, discount_reason, net_fee, admission_fee_paid, fee_due, payment_plan, status, counselor, notes)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
        RETURNING *`,
       [admissionNo, applicationNo, studentName, phone, email, guardianName, guardianPhone, address, course, batch, duration, admissionDate, numTotalFee, numDiscount, discountReason, numNetFee, numPaid, numDue, paymentPlan, status, counselor, notes]
     );
 
-    // 2. Insert into students table
     const stuCountRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM students');
     const stuSeq = String(Number(stuCountRes.rows[0].max_id) + 1).padStart(4, '0');
     const studentIdCode = req.body.studentId || `STU-2026-${stuSeq}`;
@@ -2041,7 +2101,8 @@ app.post('/api/admissions', async (req, res) => {
     const firstName = nameParts[0];
     const lastName = nameParts.slice(1).join(' ') || '';
 
-    const stuResult = await dbQuery(req, 
+    const stuResult = await dbQuery(
+      req,
       `INSERT INTO students (student_id_code, first_name, last_name, email, phone, guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        ON CONFLICT (student_id_code) DO NOTHING
@@ -2052,7 +2113,6 @@ app.post('/api/admissions', async (req, res) => {
     const studentDbId = stuResult.rows[0]?.id;
     let enrollmentId = null;
     if (studentDbId) {
-      // 3. Resolve course_id and batch_id from names
       let courseId = null;
       let batchId = null;
       if (course) {
@@ -2063,8 +2123,8 @@ app.post('/api/admissions', async (req, res) => {
         const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE LOWER(TRIM(batch_name)) = LOWER(TRIM($1)) LIMIT 1', [batch]);
         batchId = bRes.rows[0]?.id || null;
       }
-      // 4. Insert enrollment with course_id and batch_id
-      const enrollResult = await dbQuery(req, 
+      const enrollResult = await dbQuery(
+        req,
         `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
         [studentDbId, courseId, batchId, numTotalFee, numDiscount, numPaid, numDue, admissionDate, numDue === 0 ? 'Enrolled' : 'Fee Pending']
@@ -2072,12 +2132,12 @@ app.post('/api/admissions', async (req, res) => {
       enrollmentId = enrollResult.rows[0]?.id;
     }
 
-    // 4. If fee paid, insert receipt
     if (numPaid > 0) {
       const feeCountRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
       const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
       const receiptNo = `RCP-2026-${rcpSeq}`;
-      await dbQuery(req, 
+      await dbQuery(
+        req,
         `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (receipt_no) DO NOTHING`,
@@ -2085,9 +2145,9 @@ app.post('/api/admissions', async (req, res) => {
       );
     }
 
-    // 5. Remove converted lead from leads table so it never appears in the leads pipeline again
     if (cleanLast10 || studentName) {
-      await dbQuery(req, 
+      await dbQuery(
+        req,
         `DELETE FROM leads
          WHERE ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
             OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))`,
@@ -2167,6 +2227,7 @@ app.post('/api/admissions', async (req, res) => {
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
     }
+
     const formattedAdm = {
       id: admRow.id,
       admissionNo: admRow.admission_no,
@@ -2259,22 +2320,24 @@ app.delete('/api/admissions/:id', async (req, res) => {
     try {
       let delAdmRes;
       if (isNum) {
-        delAdmRes = await dbQuery(req, 
+        delAdmRes = await dbQuery(
+          req,
           'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone',
           [Number(id), String(id)]
         );
       } else {
-        delAdmRes = await dbQuery(req, 
+        delAdmRes = await dbQuery(
+          req,
           'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone',
           [String(id)]
         );
       }
       deletedAdmissions = delAdmRes.rows || [];
 
-      // Keep Students Directory in sync: remove linked student & enrollment rows
       for (const stu of deletedAdmissions) {
         const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
-        const stuRes = await dbQuery(req, 
+        const stuRes = await dbQuery(
+          req,
           `SELECT id FROM students
            WHERE ($1::text IS NOT NULL AND admission_no = $1)
               OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
@@ -2317,7 +2380,7 @@ app.delete('/api/admissions/:id', async (req, res) => {
     res.json({ success: true, message: 'Admission deleted successfully' });
   } catch (err) {
     console.error('Error deleting admission:', err.message);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2391,7 +2454,8 @@ app.get('/api/students', async (req, res) => {
 
     res.json({ success: true, count: students.length, data: students });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2421,7 +2485,6 @@ app.put('/api/students/:id', async (req, res) => {
       date
     } = req.body;
 
-    // Backend Validations
     const effectiveName = (name || `${inputFirstName || ''} ${inputLastName || ''}`).trim();
     if (!effectiveName || effectiveName.length < 2) {
       return res.status(400).json({
@@ -2485,19 +2548,20 @@ app.put('/api/students/:id', async (req, res) => {
     const effectiveAdmissionNo = (admissionNo || '').trim() || null;
     const effectiveStatus = (status || 'Active').trim();
 
-    // Check if student exists by integer ID, student_id_code, admission_no, or phone
     let checkStu = { rows: [] };
     const numId = Number(paramId);
     const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
 
     try {
       if (isValidInt) {
-        checkStu = await dbQuery(req, 
+        checkStu = await dbQuery(
+          req,
           'SELECT * FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2',
           [numId, String(paramId)]
         );
       } else {
-        checkStu = await dbQuery(req, 
+        checkStu = await dbQuery(
+          req,
           `SELECT * FROM students
            WHERE student_id_code = $1
               OR admission_no = $1
@@ -2508,7 +2572,8 @@ app.put('/api/students/:id', async (req, res) => {
       }
 
       if (checkStu.rows.length === 0 && effectiveAdmissionNo) {
-        checkStu = await dbQuery(req, 
+        checkStu = await dbQuery(
+          req,
           `SELECT * FROM students
            WHERE admission_no = $1
               OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
@@ -2527,12 +2592,12 @@ app.put('/api/students/:id', async (req, res) => {
     const effectiveDate = date ? String(date).split('T')[0] : null;
 
     if (checkStu.rows.length === 0) {
-      // Auto-insert student into PostgreSQL so changes definitely persist in database!
       const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students').catch(() => ({ rows: [{ count: 0 }] }));
       const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
       studentCode = req.body.studentId || (String(paramId).startsWith('STU-') ? paramId : `STU-2026-${seq}`);
 
-      const insRes = await dbQuery(req, 
+      const insRes = await dbQuery(
+        req,
         `INSERT INTO students (
            student_id_code, first_name, last_name, email, phone,
            guardian_name, guardian_phone, address, date_of_birth, gender,
@@ -2565,8 +2630,8 @@ app.put('/api/students/:id', async (req, res) => {
       studentDbId = checkStu.rows[0].id;
       studentCode = checkStu.rows[0].student_id_code;
 
-      // Update students record
-      await dbQuery(req, 
+      await dbQuery(
+        req,
         `UPDATE students
          SET
            first_name = $1,
@@ -2608,7 +2673,6 @@ app.put('/api/students/:id', async (req, res) => {
       );
     }
 
-    // Update course/batch in enrollments if provided
     if (course || batch) {
       let courseId = null;
       let batchId = null;
@@ -2623,7 +2687,8 @@ app.put('/api/students/:id', async (req, res) => {
 
       const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentDbId]);
       if (enrCheck.rows.length > 0) {
-        await dbQuery(req, 
+        await dbQuery(
+          req,
           `UPDATE enrollments
            SET course_id = COALESCE($1, course_id),
                batch_id = COALESCE($2, batch_id)
@@ -2633,8 +2698,8 @@ app.put('/api/students/:id', async (req, res) => {
       }
     }
 
-    // Sync corresponding admission record if exists
-    await dbQuery(req, 
+    await dbQuery(
+      req,
       `UPDATE admissions
        SET student_name = $1,
            phone = $2,
@@ -2665,7 +2730,6 @@ app.put('/api/students/:id', async (req, res) => {
       ]
     ).catch(() => null);
 
-    // Return the updated student with all joins
     const updatedResult = await dbQuery(req, `
       SELECT
         s.id,
@@ -2712,7 +2776,6 @@ app.put('/api/students/:id', async (req, res) => {
               : 'Overdue'
     };
 
-    // Also sync with data_store.json if it exists
     if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
       try {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
@@ -2790,7 +2853,7 @@ app.put('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error updating student:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2804,12 +2867,14 @@ app.delete('/api/students/:id', async (req, res) => {
     try {
       let delRes;
       if (isValidInt) {
-        delRes = await dbQuery(req, 
+        delRes = await dbQuery(
+          req,
           'DELETE FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2 RETURNING *',
           [numId, String(paramId)]
         );
       } else {
-        delRes = await dbQuery(req, 
+        delRes = await dbQuery(
+          req,
           'DELETE FROM students WHERE student_id_code = $1 OR admission_no = $1 RETURNING *',
           [String(paramId)]
         );
@@ -2819,7 +2884,8 @@ app.delete('/api/students/:id', async (req, res) => {
       for (const stu of deletedRows) {
         const cleanStuPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
         if (stu.admission_no || cleanStuPhone) {
-          await dbQuery(req, 
+          await dbQuery(
+            req,
             `UPDATE admissions
              SET student_deleted = TRUE
              WHERE ($1::text IS NOT NULL AND admission_no = $1)
@@ -2865,7 +2931,7 @@ app.delete('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error deleting student:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2877,7 +2943,8 @@ app.get('/api/fees', async (req, res) => {
     const result = await dbQuery(req, 'SELECT * FROM fee_payments ORDER BY id DESC');
     res.json({ success: true, data: result.rows });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -2891,14 +2958,16 @@ app.post('/api/fees', async (req, res) => {
 
     let enrollmentId = null;
     if (studentId) {
-      const stuRes = await dbQuery(req, 
-        'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1', 
+      const stuRes = await dbQuery(
+        req,
+        'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1',
         [studentId]
       );
       enrollmentId = stuRes.rows[0]?.id || null;
     }
 
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
@@ -2906,10 +2975,27 @@ app.post('/api/fees', async (req, res) => {
     );
 
     if (enrollmentId) {
-      await dbQuery(req, 
+      await dbQuery(
+        req,
         'UPDATE enrollments SET paid_fee = paid_fee + $1, due_fee = GREATEST(0, due_fee - $1) WHERE id = $2',
         [numAmount, enrollmentId]
       );
+    }
+
+    // Automatically send WhatsApp fee receipt if student phone exists
+    if (studentId) {
+      const stuPhoneRes = await dbQuery(
+        req,
+        `SELECT CONCAT_WS(' ', first_name, last_name) AS name, phone FROM students WHERE student_id_code = $1 LIMIT 1`,
+        [studentId]
+      ).catch(() => ({ rows: [] }));
+      const stuInfo = stuPhoneRes.rows[0];
+      if (stuInfo?.phone) {
+        sendWhatsAppMessage(
+          stuInfo.phone,
+          `Hi ${stuInfo.name || 'Student'}, we received your fee payment of ₹${formatINR(numAmount)}. Receipt #${rNo} (${mode || 'UPI'}). Thank you!`
+        ).catch(() => null);
+      }
     }
 
     await recordAudit(pool, {
@@ -3059,7 +3145,8 @@ app.get('/api/trainers', async (req, res) => {
     }));
     res.json({ success: true, data: trainers });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -3080,7 +3167,8 @@ app.post('/api/trainers', async (req, res) => {
     const safeBatches = JSON.stringify(Array.isArray(assignedBatches) ? assignedBatches : []);
     const safeSchedule = JSON.stringify(Array.isArray(schedule) ? schedule : []);
 
-    const result = await dbQuery(req, 
+    const result = await dbQuery(
+      req,
       `INSERT INTO trainers (
          employee_id, name, role, department, phone, email, qualification, experience, bio,
          status, skills, assigned_courses, assigned_batches, schedule, joining_date
@@ -3131,7 +3219,8 @@ app.post('/api/trainers', async (req, res) => {
 
     res.status(201).json({ success: true, trainer: trainerFormatted });
   } catch (err) {
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    console.error('API route error:', err.message);
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -3153,7 +3242,8 @@ app.put('/api/trainers/:id', async (req, res) => {
 
     let result;
     if (isValidInt) {
-      result = await dbQuery(req, 
+      result = await dbQuery(
+        req,
         `UPDATE trainers SET
           name = COALESCE($1, name),
           phone = COALESCE($2, phone),
@@ -3177,7 +3267,8 @@ app.put('/api/trainers/:id', async (req, res) => {
         ]
       );
     } else {
-      result = await dbQuery(req, 
+      result = await dbQuery(
+        req,
         `UPDATE trainers SET
           name = COALESCE($1, name),
           phone = COALESCE($2, phone),
@@ -3207,7 +3298,8 @@ app.put('/api/trainers/:id', async (req, res) => {
       const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
       const empId = employeeId || (String(rawId).startsWith('EMP-') ? rawId : `EMP-2026-${nextSeq}`);
 
-      const insRes = await dbQuery(req, 
+      const insRes = await dbQuery(
+        req,
         `INSERT INTO trainers (
            employee_id, name, role, department, phone, email, qualification, experience, bio,
            status, skills, assigned_courses, assigned_batches, schedule
@@ -3246,7 +3338,7 @@ app.put('/api/trainers/:id', async (req, res) => {
     res.json({ success: true, trainer: trainerFormatted });
   } catch (err) {
     console.error('Error updating trainer:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
