@@ -26,13 +26,10 @@ import { apiFetch } from '../utils/api';
 
 const EMPTY_COLLEGE_FORM = {
   name: '',
-  code: '',
-  collegeType: 'Engineering',
   city: '',
   state: '',
   address: '',
   contactPerson: '',
-  contactDesignation: 'Placement Officer',
   contactPhone: '',
   contactEmail: '',
   website: '',
@@ -138,10 +135,8 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
       if (!q) return true;
       return (
         (c.name || '').toLowerCase().includes(q) ||
-        (c.code || '').toLowerCase().includes(q) ||
         (c.city || '').toLowerCase().includes(q) ||
-        (c.contactPerson || '').toLowerCase().includes(q) ||
-        (c.collegeType || '').toLowerCase().includes(q)
+        (c.contactPerson || '').toLowerCase().includes(q)
       );
     });
   }, [colleges, searchQuery, statusFilter]);
@@ -173,13 +168,10 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
     setEditingCollegeId(college.id);
     setCollegeForm({
       name: college.name || '',
-      code: college.code || '',
-      collegeType: college.collegeType || 'Engineering',
       city: college.city || '',
       state: college.state || '',
       address: college.address || '',
       contactPerson: college.contactPerson || '',
-      contactDesignation: college.contactDesignation || 'Placement Officer',
       contactPhone: college.contactPhone || '',
       contactEmail: college.contactEmail || '',
       website: college.website || '',
@@ -562,17 +554,10 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-sm font-bold text-slate-900 leading-snug">{college.name}</h3>
-                        {college.code && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                            {college.code}
-                          </span>
-                        )}
-                      </div>
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug">{college.name}</h3>
                       <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
                         <MapPin className="w-3 h-3 text-slate-400" />
-                        {[college.city, college.state].filter(Boolean).join(', ') || 'Location not specified'} • {college.collegeType}
+                        {[college.city, college.state].filter(Boolean).join(', ') || 'Location not specified'}
                       </p>
                     </div>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${partnershipBadge(college.partnershipStatus)}`}>
@@ -587,9 +572,6 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
                         <UserCheck className="w-3.5 h-3.5 text-indigo-500" />
                         {college.contactPerson || 'No primary contact'}
                       </span>
-                      {college.contactDesignation && (
-                        <span className="text-[10px] text-slate-500">{college.contactDesignation}</span>
-                      )}
                     </div>
                     {college.contactPhone && (
                       <p className="text-slate-600 flex items-center gap-1.5">
@@ -835,46 +817,19 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
               </div>
 
               <form onSubmit={handleSaveCollege} className="p-6 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">College Name *</label>
-                    <input
-                      type="text"
-                      required
-                      value={collegeForm.name}
-                      onChange={(e) => setCollegeForm(prev => ({ ...prev, name: e.target.value }))}
-                      placeholder="e.g., St. Xavier Institute of Engineering"
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">College Code</label>
-                    <input
-                      type="text"
-                      value={collegeForm.code}
-                      onChange={(e) => setCollegeForm(prev => ({ ...prev, code: e.target.value }))}
-                      placeholder="e.g., SXIE-MUM"
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">College Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={collegeForm.name}
+                    onChange={(e) => setCollegeForm(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="e.g., St. Xavier Institute of Engineering"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">College Type</label>
-                    <select
-                      value={collegeForm.collegeType}
-                      onChange={(e) => setCollegeForm(prev => ({ ...prev, collegeType: e.target.value }))}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="Engineering">Engineering</option>
-                      <option value="Degree / Arts & Science">Degree / Arts &amp; Science</option>
-                      <option value="Polytechnic / Diploma">Polytechnic / Diploma</option>
-                      <option value="Management / MBA">Management / MBA</option>
-                      <option value="University">University</option>
-                    </select>
-                  </div>
-
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Partnership Status</label>
                     <select
@@ -934,7 +889,7 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Primary Contact Person</label>
                     <input
@@ -942,16 +897,6 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
                       value={collegeForm.contactPerson}
                       onChange={(e) => setCollegeForm(prev => ({ ...prev, contactPerson: e.target.value }))}
                       placeholder="e.g., Dr. Rajesh Kulkarni"
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Designation</label>
-                    <input
-                      type="text"
-                      value={collegeForm.contactDesignation}
-                      onChange={(e) => setCollegeForm(prev => ({ ...prev, contactDesignation: e.target.value }))}
-                      placeholder="e.g., Placement Officer / HOD"
                       className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
