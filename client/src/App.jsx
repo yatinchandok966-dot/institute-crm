@@ -1811,7 +1811,13 @@ export default function App() {
           />
         );
       case 'account-settings':
-        return <AccountSettingsModule currentUser={authState.user} />;
+        return (
+          <AccountSettingsModule
+            currentUser={authState.user}
+            onOpenUsersAdmin={() => setIsUsersAdminOpen(true)}
+            onLogout={handleLogout}
+          />
+        );
       default:
         return (
           <Dashboard

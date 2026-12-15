@@ -104,15 +104,15 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       </div>
 
       {/* Profile Footer */}
-      <div className="p-3 border-t border-slate-200 bg-slate-50/60 space-y-2">
+      <div className="p-3 border-t border-slate-200 bg-slate-50/60">
         <button
           type="button"
           onClick={() => setActiveTab('account-settings')}
-          title="Open Privacy & Account Settings"
-          className={`w-full text-left flex items-center justify-between p-2 rounded-xl bg-white border shadow-2xs transition-colors ${
+          title="Open Account Settings"
+          className={`w-full text-left flex items-center justify-between p-2.5 rounded-xl bg-white border shadow-2xs transition-all cursor-pointer ${
             activeTab === 'account-settings'
               ? 'border-indigo-300 ring-2 ring-indigo-500/15'
-              : 'border-slate-200 hover:border-indigo-200'
+              : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50/60'
           }`}
         >
           <div className="flex items-center gap-2.5 overflow-hidden">
@@ -124,46 +124,10 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
               <p className="text-[10px] text-slate-400 truncate">{currentUser?.email || ''}</p>
             </div>
           </div>
-          <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold">
+          <span className="text-[9px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 font-bold shrink-0">
             {roleLabel}
           </span>
         </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('account-settings')}
-          className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'account-settings'
-              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-              : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-          Privacy & Account
-        </button>
-
-        <div className="flex items-center gap-1.5">
-          {role === 'director' && onOpenUsersAdmin && (
-            <button
-              type="button"
-              onClick={onOpenUsersAdmin}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center justify-center gap-1.5"
-            >
-              <UserCog className="w-3.5 h-3.5 text-indigo-600" />
-              Staff
-            </button>
-          )}
-          {onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold text-slate-600 flex items-center justify-center gap-1.5"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
-          )}
-        </div>
       </div>
     </aside>
   );
