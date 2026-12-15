@@ -11,7 +11,8 @@ import {
   Users,
   LogOut,
   UserCog,
-  ClipboardCheck
+  ClipboardCheck,
+  MessageSquareText
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -22,7 +23,8 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       items: [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'counselor', 'trainer'] },
         { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'counselor'] },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'counselor'] }
+        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'counselor'] },
+        { id: 'whatsapp', label: 'WhatsApp Hub', icon: MessageSquareText, roles: ['director', 'counselor'] }
       ]
     },
     {
@@ -70,7 +72,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         </div>
       </div>
 
-      {/* Navigation Links (All counts removed) */}
+      {/* Navigation Links */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
         {sections.map((section, idx) => (
           <div key={idx}>
