@@ -1147,28 +1147,33 @@ export default function LeadsModule({
       {/* 9. Delete Confirmation Dialog */}
       {deleteConfirmationLead && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2.5 text-amber-600 font-bold text-sm">
-              <AlertTriangle className="w-5 h-5" />
-              <span>Move Lead to Recycle Bin?</span>
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4 text-indigo-600" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">Move Lead to Recycle Bin?</h3>
+                <p className="text-[11px] text-slate-500">Soft-delete &bull; Restorable anytime</p>
+              </div>
             </div>
-            <p className="text-slate-600">
+            <p className="text-slate-600 leading-relaxed">
               Are you sure you want to move prospective lead{' '}
               <strong className="text-slate-900">{deleteConfirmationLead.name}</strong> (
               {deleteConfirmationLead.phone}) to the Recycle Bin? You can restore it anytime from Recycle Bin.
             </p>
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
               <button
                 type="button"
                 onClick={() => setDeleteConfirmationLead(null)}
-                className="px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                className="px-3.5 py-2 font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleConfirmDelete}
-                className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition-colors shadow-xs"
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg transition-colors shadow-xs"
               >
                 Move to Recycle Bin
               </button>
