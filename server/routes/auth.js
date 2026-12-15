@@ -450,6 +450,60 @@ authRouter.get('/me', requireAuth, (req, res) => {
   return res.json({ user: sanitizeUser(req.user), csrfToken });
 });
 
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters').max(128),
+});
+
+authRouter.post('/change-password', requireAuth, requireCsrf, validateBody(changePasswordSchema), async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.validatedBody;
+
+    const userRow = await withDbContext(req.user, async (client) => {
+      const r = await client.query(
+        'SELECT id, password_hash FROM crm_users WHERE id = $1 LIMIT 1',
+        [req.user.id]
+      );
+      return r.rows[0] || null;
+    });
+
+    if (!userRow || !userRow.password_hash) {
+      return res.status(404).json({ error: 'User account not found' });
+    }
+
+    const isCurrentValid = await verifyPassword(userRow.password_hash, currentPassword);
+    if (!isCurrentValid) {
+      return res.status(400).json({ error: 'Current password is incorrect' });
+    }
+
+    const isSameAsOld = await verifyPassword(userRow.password_hash, newPassword);
+    if (isSameAsOld) {
+      return res.status(400).json({ error: 'New password must be different from your current password' });
+    }
+
+    const newHash = await hashPassword(newPassword);
+    await withDbContext(req.user, async (client) => {
+      await client.query(
+        'UPDATE crm_users SET password_hash = $1 WHERE id = $2',
+        [newHash, req.user.id]
+      );
+    });
+
+    await recordAudit(pool, {
+      actor: req.user,
+      action: 'password_changed',
+      entityType: 'crm_users',
+      entityId: req.user.id,
+      req,
+    });
+
+    return res.json({ success: true, message: 'Password updated successfully' });
+  } catch (err) {
+    console.error('Change password error:', err.message);
+    return res.status(500).json({ error: 'Failed to update password' });
+  }
+});
+
 authRouter.get('/csrf', requireAuth, (req, res) => {
   const csrfToken = computeCsrfToken(req.session.id, req.session.csrf_nonce);
   return res.json({ csrfToken });

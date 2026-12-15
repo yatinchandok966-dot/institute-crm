@@ -52,7 +52,7 @@ export async function requireAuth(req, res, next) {
     // Load user inside RLS context (app.user_id = session.user_id)
     const user = await withDbContext({ id: session.user_id, role: '', trainer_id: null }, async (client) => {
       const userRes = await client.query(
-        `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled
+        `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled, created_at
          FROM crm_users
          WHERE id = $1
          LIMIT 1`,

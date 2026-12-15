@@ -23,36 +23,58 @@ export default function FeesModule({ feeTransactions, stats, students, onOpenPay
   // Remove duplicates (just in case)
   const uniqueOverdueStudents = Array.from(new Map(overdueStudents.map(s => [s.studentId, s])).values());
 
-  // FIX: Added (tx.studentName || '') to prevent crash if undefined
-  // Student-wise fee records with complete payment history
-const studentFeeRows = students
-  .map(student => {
-    const payments = feeTransactions.filter(tx =>
-      (student.studentId && tx.studentId &&
-        student.studentId.toLowerCase() === tx.studentId.toLowerCase()) ||
-      (student.name && tx.studentName &&
-        student.name.toLowerCase() === tx.studentName.toLowerCase())
-    );
-
-    // Calculate fallback if database fee values are missing
-    const calculatedPaid = Number(student.feePaid ?? 0) || payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const calculatedTotal = Number(student.feeTotal ?? 0);
-    const calculatedDue = Math.max(0, calculatedTotal - calculatedPaid);
-
-    return {
-      student,
-      payments,
-      totalPaid: calculatedPaid,
-      remaining: Number(student.feeDue ?? calculatedDue),
-      totalFees: calculatedTotal
-    };
-  })
-  
-  .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0)
-  .filter(row =>
-    (row.student.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-    (row.student.studentId || '').toLowerCase().includes(searchQuery.toLowerCase())
+  // Deduplicate students so each student has a single fee record on UI
+  const uniqueStudents = Array.from(
+    new Map(
+      (students || []).map(s => [
+        String(s.studentId || s.id || s.name || '').trim().toLowerCase(),
+        s
+      ])
+    ).values()
   );
+
+  // Student-wise single consolidated fee record
+  const studentFeeRows = uniqueStudents
+    .map(student => {
+      const payments = feeTransactions.filter(tx => {
+        if (student.studentId && tx.studentId && tx.studentId !== 'STU') {
+          return student.studentId.toLowerCase() === tx.studentId.toLowerCase();
+        }
+        return Boolean(
+          student.name &&
+          tx.studentName &&
+          student.name.trim().toLowerCase() === tx.studentName.trim().toLowerCase()
+        );
+      });
+
+      const latestTx = payments[0] || null;
+      const calculatedPaid =
+        student.feePaid !== undefined && student.feePaid !== null
+          ? Number(student.feePaid)
+          : Number(latestTx?.feesPaid ?? latestTx?.amount ?? 0);
+      const calculatedTotal =
+        Number(student.feeTotal ?? 0) ||
+        Number(latestTx?.totalFees ?? 0);
+      const calculatedDue =
+        student.feeDue !== undefined && student.feeDue !== null
+          ? Math.max(0, Number(student.feeDue))
+          : latestTx?.remainingFees !== undefined && latestTx?.remainingFees !== null
+            ? Math.max(0, Number(latestTx.remainingFees))
+            : Math.max(0, calculatedTotal - calculatedPaid);
+
+      return {
+        student,
+        payments,
+        totalPaid: calculatedPaid,
+        remaining: calculatedDue,
+        totalFees: calculatedTotal
+      };
+    })
+    .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0)
+    .filter(row =>
+      (row.student.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (row.student.studentId || '').toLowerCase().includes(searchQuery.toLowerCase())
+    );
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">

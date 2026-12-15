@@ -26,6 +26,28 @@ import {
   LEAD_PRIORITIES
 } from '../data/constants';
 
+// Auto follow-up scheduler: Hot = 2 days, Warm = 4 days, Cold = 14 days
+// Preserves the time from `existingDate` if valid, otherwise defaults to 11:00 AM.
+// Returns a local `YYYY-MM-DDTHH:MM` string suitable for <input type="datetime-local">.
+const getAutoFollowUpDateTime = (priority, existingDate) => {
+  const days = priority === 'Hot' ? 2 : priority === 'Warm' ? 4 : 14;
+  const base = new Date();
+  base.setDate(base.getDate() + days);
+
+  let hour = 11, minute = 0;
+  if (existingDate) {
+    const parsed = new Date(existingDate);
+    if (!isNaN(parsed.getTime())) {
+      hour = parsed.getHours();
+      minute = parsed.getMinutes();
+    }
+  }
+  base.setHours(hour, minute, 0, 0);
+
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}T${pad(base.getHours())}:${pad(base.getMinutes())}`;
+};
+
 export default function NewLeadModal({
   isOpen,
   onClose,
@@ -141,19 +163,14 @@ export default function NewLeadModal({
         nextFollowUpDate: leadToEdit.nextFollowUpDate || '',
         notes: leadToEdit.notes || ''
       });
-    } else {
-      // Default next follow-up date to tomorrow 11:00 AM
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      tomorrow.setHours(11, 0, 0, 0);
-      const isoDateTime = tomorrow.toISOString().slice(0, 16);
-
-      setFormData({
-        ...initialForm,
-        course: '',
-        nextFollowUpDate: isoDateTime
-      });
-    }
+} else {
+  setFormData({
+    ...initialForm,
+    course: '',
+    // Default priority is 'Warm' → today + 4 days at 11:00 AM
+    nextFollowUpDate: getAutoFollowUpDateTime('Warm')
+  });
+}
     setError(null);
   }, [leadToEdit, isOpen]);
 
@@ -230,6 +247,9 @@ export default function NewLeadModal({
       email: cleanEmail,
       course: formData.course.trim() || 'General Inquiry',
       counselor: formData.counselor.trim() || 'Unassigned',
+      // Fallback if user cleared the datetime field
+      nextFollowUpDate:
+        formData.nextFollowUpDate || getAutoFollowUpDateTime(formData.priority),
       createdAt: isEditMode && leadToEdit?.createdAt ? leadToEdit.createdAt : new Date().toISOString().split('T')[0]
     };
 
@@ -581,7 +601,7 @@ export default function NewLeadModal({
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, priority: 'Hot' })}
+                    onClick={() => setFormData({ ...formData, priority: 'Hot', nextFollowUpDate: getAutoFollowUpDateTime('Hot', formData.nextFollowUpDate) })}
                     className={`py-1.5 rounded-lg border text-center font-bold flex items-center justify-center gap-1 transition-all ${formData.priority === 'Hot'
                       ? 'bg-rose-50 border-rose-300 text-rose-700 shadow-xs'
                       : 'border-slate-200 text-slate-500 hover:bg-slate-50'
@@ -593,7 +613,7 @@ export default function NewLeadModal({
 
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, priority: 'Warm' })}
+                    onClick={() => setFormData({ ...formData, priority: 'Warm', nextFollowUpDate: getAutoFollowUpDateTime('Warm', formData.nextFollowUpDate) })}
                     className={`py-1.5 rounded-lg border text-center font-bold flex items-center justify-center gap-1 transition-all ${formData.priority === 'Warm'
                       ? 'bg-amber-50 border-amber-300 text-amber-700 shadow-xs'
                       : 'border-slate-200 text-slate-500 hover:bg-slate-50'
@@ -605,7 +625,7 @@ export default function NewLeadModal({
 
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, priority: 'Cold' })}
+                    onClick={() => setFormData({ ...formData, priority: 'Cold', nextFollowUpDate: getAutoFollowUpDateTime('Cold', formData.nextFollowUpDate)   })}
                     className={`py-1.5 rounded-lg border text-center font-bold flex items-center justify-center gap-1 transition-all ${formData.priority === 'Cold'
                       ? 'bg-sky-50 border-sky-300 text-sky-700 shadow-xs'
                       : 'border-slate-200 text-slate-500 hover:bg-slate-50'

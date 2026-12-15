@@ -9,7 +9,6 @@ import {
   PieChart,
   Filter,
   BookOpen,
-  ClipboardCheck,
   Calendar
 } from 'lucide-react';
 
@@ -240,7 +239,7 @@ export default function Dashboard({
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {isTrainer
-              ? 'Overview of your assigned batches, active students, course curriculum, and attendance.'
+              ? 'Overview of your assigned batches, active students, and course curriculum.'
               : 'Overview of prospective inquiries, confirmed admissions, cohort batches, and tuition fee collection.'}
           </p>
         </div>
@@ -249,11 +248,11 @@ export default function Dashboard({
           {isTrainer ? (
             <button
               type="button"
-              onClick={() => onNavigate && onNavigate('attendance')}
+              onClick={() => onNavigate && onNavigate('batches')}
               className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
             >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>Mark Attendance</span>
+              <Calendar className="w-3.5 h-3.5" />
+              <span>View Batches</span>
             </button>
           ) : (
             <>
@@ -354,25 +353,25 @@ export default function Dashboard({
             </div>
           </div>
 
-          {/* Trainer KPI 4: Avg Attendance */}
+          {/* Trainer KPI 4: Faculty & Schedule */}
           <div
-            onClick={() => onNavigate && onNavigate('attendance')}
+            onClick={() => onNavigate && onNavigate('trainers')}
             className="bg-gradient-to-br from-white via-white to-amber-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(217,119,6,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(217,119,6,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer"
           >
             <div className="flex justify-between items-center mb-2.5 z-10">
-              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Attendance Register</h3>
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Faculty Directory</h3>
               <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center shadow-sm">
-                <ClipboardCheck className="w-4 h-4 text-white" />
+                <UserCheck className="w-4 h-4 text-white" />
               </div>
             </div>
             <div className="flex items-baseline gap-2.5 z-10">
-              <span className="text-3xl font-black text-slate-900 tracking-tight">{stats.attendanceAverage || '100%'}</span>
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{Array.isArray(safeData.trainers) ? safeData.trainers.length : 0}</span>
               <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-full">
-                Open Register
+                Active Faculty
               </span>
             </div>
             <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
-              <p className="text-[11px] text-slate-500 font-semibold">Click to mark today&apos;s attendance</p>
+              <p className="text-[11px] text-slate-500 font-semibold">Click to view trainer schedules</p>
             </div>
             <div className="absolute bottom-0 left-0 right-0 opacity-95">
               <Sparkline color="#d97706" />
@@ -494,10 +493,10 @@ export default function Dashboard({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigate && onNavigate('attendance')}
+                  onClick={() => onNavigate && onNavigate('batches')}
                   className="text-xs font-bold text-indigo-600 hover:text-indigo-800"
                 >
-                  Open Attendance →
+                  Open Batches →
                 </button>
               </div>
 

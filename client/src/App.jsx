@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
 import LeadsModule from './components/LeadsModule';
+import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
 import CoursesModule from './components/CoursesModule';
@@ -10,10 +11,14 @@ import BatchesModule from './components/BatchesModule';
 import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
-import AttendanceModule from './components/AttendanceModule';
 import TrainersModule from './components/TrainersModule';
+import AttendanceModule from './components/AttendanceModule';
 import CollegesModule from './components/CollegesModule';
 import SocialIntegrationsModule from './components/SocialIntegrationsModule';
+import AccountSettingsModule from './components/AccountSettingsModule';
+import AssignStudentsModal from './components/AssignStudentsModal';
+import BatchCalendarModal from './components/BatchCalendarModal';
+import BatchAlerts from './components/BatchAlerts';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -28,18 +33,22 @@ import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
 import LoginPage from "./components/LoginPage";
 import UsersAdminModal from "./components/UsersAdminModal";
+import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./components/SkeletonLoader";
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
 
 // Deepak : Change mock data to original data
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
   try {
+    if (window.location.pathname === '/leads/recycle-bin') {
+      return 'leads';
+    }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
     if (paramTab && VALID_TABS.includes(paramTab)) {
@@ -83,6 +92,7 @@ export default function App() {
   }));
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [dbStatus, setDbStatus] = useState({
     connected: false,
     engine: "PostgreSQL",
@@ -205,6 +215,11 @@ export default function App() {
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchToEdit, setBatchToEdit] = useState(null);
+  const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [batchToAssign, setBatchToAssign] = useState(null);
+  const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
+  const [batchForCalendar, setBatchForCalendar] = useState(null);
   const [isCourseModalOpen, setIsCourseModalOpen] = useState(false);
   const [courseForEdit, setCourseForEdit] = useState(null);
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -212,6 +227,46 @@ export default function App() {
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
   const [selectedLeadForTimeline, setSelectedLeadForTimeline] = useState(null);
+  const [isLeadsRecycleBin, setIsLeadsRecycleBin] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/leads/recycle-bin';
+  });
+
+  const openLeadsRecycleBin = () => {
+    setSelectedLeadForTimeline(null);
+    setSelectedLeadForTimelineId(null);
+    setIsLeadsRecycleBin(true);
+    setActiveTab('leads');
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.pushState({ tab: 'leads', recycleBin: true }, '', '/leads/recycle-bin');
+    }
+  };
+
+  const closeLeadsRecycleBin = () => {
+    setIsLeadsRecycleBin(false);
+    setActiveTab('leads');
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.pushState({ tab: 'leads' }, '', '/?tab=leads');
+    }
+  };
+
+  const handleLeadRestored = (restoredLead) => {
+    if (!restoredLead) return;
+    setInstituteData((prev) => {
+      const exists = (prev.recentLeads || []).some((l) => String(l.id) === String(restoredLead.id));
+      const updatedLeads = exists
+        ? prev.recentLeads
+        : [restoredLead, ...(prev.recentLeads || [])];
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length,
+        },
+      };
+    });
+  };
   const [selectedLeadForTimelineId, setSelectedLeadForTimelineId] = useState(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -270,26 +325,18 @@ export default function App() {
   // Fetch initial dashboard stats & DB status from Express backend
   const fetchDashboardData = async () => {
     setIsRefreshing(true);
-    const minSpin = new Promise((r) => setTimeout(r, 450));
     try {
       const ts = Date.now();
-      let [statsRes, healthRes] = await Promise.all([
-        apiFetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null),
-        apiFetch(`/api/health?t=${ts}`, { cache: "no-store" }).catch(() => null),
-      ]);
+      let statsRes = await apiFetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null);
 
       // Retry once if cold start caused a transient failure
       if (!statsRes || !statsRes.ok) {
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 400));
         statsRes = await apiFetch(`/api/dashboard/stats?t=${Date.now()}`, { cache: "no-store" }).catch(() => null);
       }
 
-      if (healthRes && healthRes.ok) {
-        const health = await healthRes.json();
-        setDbStatus(health.database || { connected: false });
-      }
-
       if (statsRes && statsRes.ok) {
+        setDbStatus({ engine: 'PostgreSQL', connected: true, mode: 'PostgreSQL Live' });
         const result = await statsRes.json();
         if (result.success) {
           setInstituteData(prev => {
@@ -385,8 +432,8 @@ export default function App() {
       console.warn("Backend running in local fallback mode:", err);
       return false;
     } finally {
-      await minSpin;
       setIsRefreshing(false);
+      setHasLoadedOnce(true);
     }
     return true;
   };
@@ -394,7 +441,6 @@ export default function App() {
   useEffect(() => {
     if (authState.user) {
       fetchDashboardData();
-      fetchStudents();
     }
   }, [authState.user]);
 
@@ -527,17 +573,45 @@ export default function App() {
       .catch(() => null);
   };
 
-  const handleUpdateLeadPriority = (leadId, priority) => {
-    setInstituteData(prev => ({
-      ...prev,
-      recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
-    }));
-    apiFetch(`/api/leads/${leadId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ priority })
-    }).catch(() => null);
-  };
+  // const handleUpdateLeadPriority = (leadId, priority) => {
+  //   setInstituteData(prev => ({
+  //     ...prev,
+  //     recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
+  //   }));
+  //   apiFetch(`/api/leads/${leadId}`, {
+  //     method: 'PUT',
+  //     headers: { 'Content-Type': 'application/json' },
+  //     body: JSON.stringify({ priority })
+  //   }).catch(() => null);
+  // };
+
+  const handleUpdateLeadPriority = (leadId, newPriority, nextFollowUpDate) => {
+  // 1. Optimistic update — use instituteData, not setLeads
+  setInstituteData((prev) => ({
+    ...prev,
+    recentLeads: (prev.recentLeads || []).map((l) =>
+      l.id === leadId
+        ? {
+            ...l,
+            priority: newPriority,
+            ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+          }
+        : l
+    ),
+  }));
+
+  // 2. Persist to Postgres (this is what makes the follow-up survive reload)
+  apiFetch(`/api/leads/${leadId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      priority: newPriority,
+      ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+    }),
+  })
+    .then(() => triggerNotificationsRefresh())
+    .catch(() => null);
+};
 
   const handleAddLeadNote = (leadId, note) => {
     setInstituteData(prev => ({
@@ -596,6 +670,7 @@ export default function App() {
           urgency: updates.urgency || l.urgency,
           category: updates.category || l.category,
           communicationChannel: updates.communicationChannel || l.communicationChannel,
+          nextFollowUpDate: updates.nextFollowUpDate || l.nextFollowUpDate,
           communications: nextComms
         };
       })
@@ -612,6 +687,7 @@ export default function App() {
         urgency: updates.urgency || prev.urgency,
         category: updates.category || prev.category,
         communicationChannel: updates.communicationChannel || prev.communicationChannel,
+        nextFollowUpDate: updates.nextFollowUpDate || prev.nextFollowUpDate,
         communications: nextComms
       };
     });
@@ -959,14 +1035,20 @@ export default function App() {
 
   const handlePaymentRecorded = (newReceipt) => {
     setInstituteData((prev) => {
+      let updatedStudentTotal = 0;
+      let updatedStudentPaid = Number(newReceipt.amount || 0);
+      let updatedStudentDue = 0;
+
       const updatedStudents = prev.students.map((s) => {
-        if (
-          s.name.toLowerCase() === newReceipt.studentName.toLowerCase() ||
-          s.studentId === newReceipt.studentId
-        ) {
-          const newPaid =
-            Number(s.feePaid || 0) + Number(newReceipt.amount || 0);
-          const newDue = Math.max(0, Number(s.feeTotal || 0) - newPaid);
+        const matchesId = newReceipt.studentId && s.studentId && s.studentId === newReceipt.studentId;
+        const matchesName = !newReceipt.studentId && s.name && newReceipt.studentName && s.name.toLowerCase() === newReceipt.studentName.toLowerCase();
+        if (matchesId || matchesName) {
+          const newPaid = Number(s.feePaid || 0) + Number(newReceipt.amount || 0);
+          const total = Number(s.feeTotal || 0);
+          const newDue = Math.max(0, total - newPaid);
+          updatedStudentTotal = total;
+          updatedStudentPaid = newPaid;
+          updatedStudentDue = newDue;
           return {
             ...s,
             feePaid: newPaid,
@@ -977,7 +1059,22 @@ export default function App() {
         return s;
       });
 
-      const updatedFees = [newReceipt, ...prev.feeTransactions];
+      const consolidatedTx = {
+        ...newReceipt,
+        amount: updatedStudentPaid,
+        feesPaid: updatedStudentPaid,
+        totalFees: updatedStudentTotal,
+        remainingFees: updatedStudentDue,
+      };
+
+      const existingIdx = (prev.feeTransactions || []).findIndex((tx) =>
+        (newReceipt.studentId && tx.studentId && tx.studentId.toLowerCase() === newReceipt.studentId.toLowerCase()) ||
+        (!newReceipt.studentId && newReceipt.studentName && tx.studentName && tx.studentName.toLowerCase() === newReceipt.studentName.toLowerCase())
+      );
+
+      const updatedFees = existingIdx >= 0
+        ? prev.feeTransactions.map((tx, idx) => (idx === existingIdx ? { ...tx, ...consolidatedTx } : tx))
+        : [consolidatedTx, ...prev.feeTransactions];
       const totalRevenue = updatedStudents.reduce(
         (acc, s) => acc + Number(s.feePaid || 0),
         0,
@@ -1008,13 +1105,45 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newReceipt)
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => triggerNotificationsRefresh());
   };
 
-  const handleBatchCreated = (newBatch) => {
+  const handleRescheduleClass = async (batchId, originalDate, newTime, newRoom, isCancelled) => {
+    const updateBatchState = (b) => {
+      if (b.id === batchId) {
+        const sessions = Array.isArray(b.rescheduledSessions) ? b.rescheduledSessions : [];
+        const idx = sessions.findIndex(s => s.originalDate === originalDate);
+        const newSession = { originalDate, newTime, newRoom, isCancelled };
+        const newSessions = [...sessions];
+        if (idx > -1) newSessions[idx] = newSession;
+        else newSessions.push(newSession);
+        return { ...b, rescheduledSessions: newSessions };
+      }
+      return b;
+    };
+
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.map(updateBatchState)
+    }));
+    setBatchForCalendar(prev => prev ? updateBatchState(prev) : null);
+
+    apiFetch(`/api/batches/${batchId}/reschedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ originalDate, newTime, newRoom, isCancelled })
+    }).catch(console.warn);
+  };
+
+  const handleBatchCreated = async (batchData, isEdit = false) => {
     setInstituteData((prev) => {
-      const updatedBatches = [newBatch, ...prev.batches];
+      const updatedBatches = isEdit
+        ? prev.batches.map(b => b.id === batchData.id ? batchData : b)
+        : [batchData, ...prev.batches];
       return {
         ...prev,
         batches: updatedBatches,
@@ -1025,11 +1154,72 @@ export default function App() {
       };
     });
 
-    apiFetch('/api/batches', {
+    const method = isEdit ? 'PUT' : 'POST';
+    const url = isEdit ? `/api/batches/${batchData.id}` : '/api/batches';
+
+    try {
+      const res = await apiFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(batchData)
+      });
+      const json = await res.json().catch(() => null);
+      if (!isEdit && json?.success && json?.batch) {
+        setInstituteData((prev) => ({
+          ...prev,
+          batches: prev.batches.map(b => (b.id === batchData.id ? json.batch : b)),
+        }));
+      }
+    } catch (err) {
+      console.warn('Batch save error:', err);
+    }
+
+    setBatchToEdit(null);
+  };
+
+  const handleDeleteBatch = (batch) => {
+    if (!window.confirm(`Are you sure you want to delete batch "${batch.name}"?`)) return;
+
+    setInstituteData(prev => ({
+      ...prev,
+      batches: prev.batches.filter(b => b.id !== batch.id)
+    }));
+
+    apiFetch(`/api/batches/${batch.id}`, { method: 'DELETE' }).catch(() => null);
+  };
+
+  const handleAssignStudents = async (batchId, studentIds) => {
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === batchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s =>
+        studentIds.includes(s.id) ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    apiFetch(`/api/batches/${batchId}/assign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newBatch)
-    }).catch(() => null);
+      body: JSON.stringify({ studentIds })
+    }).then(() => fetchDashboardData()).catch(console.warn);
+  };
+
+  const handleTransferStudent = async (studentId, newBatchId) => {
+    setInstituteData(prev => {
+      const batch = prev.batches.find(b => b.id === newBatchId);
+      const batchName = batch ? batch.name : '';
+      const updatedStudents = prev.students.map(s =>
+        s.id === studentId ? { ...s, batch: batchName } : s
+      );
+      return { ...prev, students: updatedStudents };
+    });
+
+    apiFetch('/api/batches/transfer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId, newBatchId })
+    }).then(() => fetchDashboardData()).catch(console.warn);
   };
 
   const handleCourseCreated = (courseData, isEdit) => {
@@ -1443,6 +1633,12 @@ export default function App() {
 
   // Render Module Content
   const renderContent = () => {
+    if (!hasLoadedOnce && isRefreshing) {
+      if (activeTab === 'dashboard') return <DashboardSkeleton />;
+      if (['courses', 'batches', 'trainers'].includes(activeTab)) return <ModuleGridSkeleton />;
+      return <ModuleTableSkeleton showCards={activeTab === 'leads' || activeTab === 'fees'} />;
+    }
+
     switch (activeTab) {
       case "dashboard":
         return (
@@ -1462,6 +1658,16 @@ export default function App() {
           />
         );
       case "leads": {
+        if (isLeadsRecycleBin) {
+          return (
+            <LeadsRecycleBin
+              userRole={authState.user?.role}
+              onBack={closeLeadsRecycleBin}
+              onLeadRestored={handleLeadRestored}
+            />
+          );
+        }
+
         const targetTimelineId = selectedLeadForTimeline?.id ?? selectedLeadForTimelineId;
         const activeTimelineLead = targetTimelineId
           ? (instituteData.recentLeads || []).find(l => String(l.id) === String(targetTimelineId)) || selectedLeadForTimeline
@@ -1498,6 +1704,7 @@ export default function App() {
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
             onOpenLeadTimeline={openLeadTimeline}
+            onOpenRecycleBin={openLeadsRecycleBin}
             focusedRecord={focusedLeadRecord}
           />
         );
@@ -1549,7 +1756,24 @@ export default function App() {
             courses={instituteData.courses}
             admissions={instituteData.admissions}
             students={instituteData.students}
-            onOpenNewBatch={() => setIsBatchModalOpen(true)}
+            trainers={instituteData.trainers}
+            onOpenNewBatch={() => {
+              setBatchToEdit(null);
+              setIsBatchModalOpen(true);
+            }}
+            onEditBatch={(batch) => {
+              setBatchToEdit(batch);
+              setIsBatchModalOpen(true);
+            }}
+            onDeleteBatch={handleDeleteBatch}
+            onViewCalendar={(batch) => {
+              setBatchForCalendar(batch);
+              setIsCalendarModalOpen(true);
+            }}
+            onManageStudents={(batch) => {
+              setBatchToAssign(batch);
+              setIsAssignModalOpen(true);
+            }}
           />
         );
       case 'trainers':
@@ -1641,6 +1865,8 @@ export default function App() {
           />
         );
       }
+      case 'account-settings':
+        return <AccountSettingsModule currentUser={authState.user} />;
       default:
         return (
           <Dashboard
@@ -1700,8 +1926,36 @@ export default function App() {
 
   if (!authState.checked) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white text-sm font-medium">
-        Verifying session...
+      <div className="flex h-screen bg-slate-50 text-slate-900 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={() => {}}
+          currentUser={{ name: 'EduPulse Staff', email: '', role: 'director' }}
+          onLogout={() => {}}
+          onOpenUsersAdmin={() => {}}
+        />
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          <Header
+            onOpenNewLead={() => {}}
+            onOpenNewAdmission={() => {}}
+            onOpenPayment={() => {}}
+            onRefresh={() => {}}
+            isRefreshing={true}
+            dbStatus={dbStatus}
+            data={instituteData}
+            onNavigate={() => {}}
+            onOpenNotificationRecord={() => {}}
+          />
+          <main className="flex-1 overflow-y-auto">
+            {activeTab === 'dashboard' ? (
+              <DashboardSkeleton />
+            ) : ['courses', 'batches', 'trainers'].includes(activeTab) ? (
+              <ModuleGridSkeleton />
+            ) : (
+              <ModuleTableSkeleton showCards={activeTab === 'leads' || activeTab === 'fees'} />
+            )}
+          </main>
+        </div>
       </div>
     );
   }
@@ -1711,8 +1965,6 @@ export default function App() {
       <LoginPage
         onLoginSuccess={(user) => {
           setAuthState({ checked: true, user });
-          fetchDashboardData();
-          fetchStudents();
         }}
       />
     );
@@ -1725,11 +1977,13 @@ export default function App() {
       // ignore network error on logout
     }
     clearCsrfToken();
+    setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
   };
 
   const handleTabChange = (tab) => {
     if (!VALID_TABS.includes(tab)) return;
+    setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
       if (PATH_TABS.has(tab)) {
@@ -1781,6 +2035,11 @@ export default function App() {
           onOpenNotificationRecord={handleOpenNotificationRecord}
         />
 
+        <BatchAlerts
+          batches={instituteData.batches}
+          onNavigateToBatches={() => handleTabChange('batches')}
+        />
+
         <main className="flex-1 overflow-y-auto">{renderContent()}</main>
       </div>
 
@@ -1824,9 +2083,36 @@ export default function App() {
 
       <NewBatchModal
         isOpen={isBatchModalOpen}
-        onClose={() => setIsBatchModalOpen(false)}
+        onClose={() => {
+          setIsBatchModalOpen(false);
+          setBatchToEdit(null);
+        }}
         onBatchCreated={handleBatchCreated}
         courses={instituteData.courses}
+        trainers={instituteData.trainers}
+        batchToEdit={batchToEdit}
+      />
+
+      <BatchCalendarModal
+        isOpen={isCalendarModalOpen}
+        onClose={() => {
+          setIsCalendarModalOpen(false);
+          setBatchForCalendar(null);
+        }}
+        batch={batchForCalendar}
+        onReschedule={handleRescheduleClass}
+      />
+
+      <AssignStudentsModal
+        isOpen={isAssignModalOpen}
+        onClose={() => {
+          setIsAssignModalOpen(false);
+          setBatchToAssign(null);
+        }}
+        batch={batchToAssign}
+        allStudents={instituteData.students}
+        onAssign={handleAssignStudents}
+        onTransfer={handleTransferStudent}
       />
 
       <NewCourseModal
