@@ -331,11 +331,39 @@ export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadR
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
-                <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400">
-                    Loading deleted leads...
-                  </td>
-                </tr>
+                Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={idx}>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-full bg-slate-200/80 animate-pulse shrink-0" />
+                        <div className="space-y-1.5">
+                          <div className="h-3.5 w-24 bg-slate-200/80 animate-pulse rounded" />
+                          <div className="h-3 w-16 bg-slate-200/80 animate-pulse rounded" />
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 space-y-1.5">
+                      <div className="h-3.5 w-28 bg-slate-200/80 animate-pulse rounded" />
+                      <div className="h-3 w-32 bg-slate-200/80 animate-pulse rounded" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="h-6 w-24 bg-slate-200/80 animate-pulse rounded-md" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="h-6 w-20 bg-slate-200/80 animate-pulse rounded-md" />
+                    </td>
+                    <td className="px-4 py-3.5 space-y-1.5">
+                      <div className="h-3.5 w-28 bg-slate-200/80 animate-pulse rounded" />
+                      <div className="h-3 w-16 bg-slate-200/80 animate-pulse rounded" />
+                    </td>
+                    <td className="px-4 py-3.5 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        <div className="h-7 w-20 bg-slate-200/80 animate-pulse rounded-lg" />
+                        <div className="h-7 w-7 bg-slate-200/80 animate-pulse rounded-lg" />
+                      </div>
+                    </td>
+                  </tr>
+                ))
               ) : filteredLeads.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-14 text-center text-slate-400">

@@ -30,6 +30,7 @@ import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
 import LoginPage from "./components/LoginPage";
 import UsersAdminModal from "./components/UsersAdminModal";
+import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./components/SkeletonLoader";
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
 
 // Deepak : Change mock data to original data
@@ -83,6 +84,7 @@ export default function App() {
   }));
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [dbStatus, setDbStatus] = useState({
     connected: false,
     engine: "PostgreSQL",
@@ -302,26 +304,18 @@ export default function App() {
   // Fetch initial dashboard stats & DB status from Express backend
   const fetchDashboardData = async () => {
     setIsRefreshing(true);
-    const minSpin = new Promise((r) => setTimeout(r, 450));
     try {
       const ts = Date.now();
-      let [statsRes, healthRes] = await Promise.all([
-        apiFetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null),
-        apiFetch(`/api/health?t=${ts}`, { cache: "no-store" }).catch(() => null),
-      ]);
+      let statsRes = await apiFetch(`/api/dashboard/stats?t=${ts}`, { cache: "no-store" }).catch(() => null);
 
       // Retry once if cold start caused a transient failure
       if (!statsRes || !statsRes.ok) {
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, 400));
         statsRes = await apiFetch(`/api/dashboard/stats?t=${Date.now()}`, { cache: "no-store" }).catch(() => null);
       }
 
-      if (healthRes && healthRes.ok) {
-        const health = await healthRes.json();
-        setDbStatus(health.database || { connected: false });
-      }
-
       if (statsRes && statsRes.ok) {
+        setDbStatus({ engine: 'PostgreSQL', connected: true, mode: 'PostgreSQL Live' });
         const result = await statsRes.json();
         if (result.success) {
           setInstituteData(prev => {
@@ -417,8 +411,8 @@ export default function App() {
       console.warn("Backend running in local fallback mode:", err);
       return false;
     } finally {
-      await minSpin;
       setIsRefreshing(false);
+      setHasLoadedOnce(true);
     }
     return true;
   };
@@ -426,7 +420,6 @@ export default function App() {
   useEffect(() => {
     if (authState.user) {
       fetchDashboardData();
-      fetchStudents();
     }
   }, [authState.user]);
 
@@ -1619,6 +1612,12 @@ export default function App() {
 
   // Render Module Content
   const renderContent = () => {
+    if (!hasLoadedOnce && isRefreshing) {
+      if (activeTab === 'dashboard') return <DashboardSkeleton />;
+      if (['courses', 'batches', 'trainers'].includes(activeTab)) return <ModuleGridSkeleton />;
+      return <ModuleTableSkeleton showCards={activeTab === 'leads' || activeTab === 'fees'} />;
+    }
+
     switch (activeTab) {
       case "dashboard":
         return (
@@ -1877,8 +1876,36 @@ export default function App() {
 
   if (!authState.checked) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-white text-sm font-medium">
-        Verifying session...
+      <div className="flex h-screen bg-slate-50 text-slate-900 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={() => {}}
+          currentUser={{ name: 'EduPulse Staff', email: '', role: 'director' }}
+          onLogout={() => {}}
+          onOpenUsersAdmin={() => {}}
+        />
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          <Header
+            onOpenNewLead={() => {}}
+            onOpenNewAdmission={() => {}}
+            onOpenPayment={() => {}}
+            onRefresh={() => {}}
+            isRefreshing={true}
+            dbStatus={dbStatus}
+            data={instituteData}
+            onNavigate={() => {}}
+            onOpenNotificationRecord={() => {}}
+          />
+          <main className="flex-1 overflow-y-auto">
+            {activeTab === 'dashboard' ? (
+              <DashboardSkeleton />
+            ) : ['courses', 'batches', 'trainers'].includes(activeTab) ? (
+              <ModuleGridSkeleton />
+            ) : (
+              <ModuleTableSkeleton showCards={activeTab === 'leads' || activeTab === 'fees'} />
+            )}
+          </main>
+        </div>
       </div>
     );
   }
@@ -1888,8 +1915,6 @@ export default function App() {
       <LoginPage
         onLoginSuccess={(user) => {
           setAuthState({ checked: true, user });
-          fetchDashboardData();
-          fetchStudents();
         }}
       />
     );
@@ -1902,6 +1927,7 @@ export default function App() {
       // ignore network error on logout
     }
     clearCsrfToken();
+    setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
   };
 
