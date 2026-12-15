@@ -1781,7 +1781,7 @@ export default function App() {
           />
         );
       case 'account-settings':
-        return <AccountSettingsModule currentUser={authUser} />;
+        return <AccountSettingsModule currentUser={authState.user} />;
       default:
         return (
           <Dashboard
