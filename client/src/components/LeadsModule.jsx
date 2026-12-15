@@ -115,6 +115,14 @@ export default function LeadsModule({
     return now.toISOString().split('T')[0];
   }, []);
 
+  // Auto follow-up scheduler: Hot = 2 days, Warm = 4 days, Cold = 14 days (2 weeks)
+  const getAutoFollowUpDate = (priority) => {
+    const days = priority === 'Hot' ? 2 : priority === 'Warm' ? 4 : 14;
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return d.toISOString().split('T')[0]; // YYYY-MM-DD (matches formatFollowUpDate)
+  };
+
   // Helper to determine follow-up urgency status
   const getFollowUpStatus = (dateStr) => {
     if (!dateStr) return { type: 'none', label: 'Unscheduled', badgeClass: 'bg-slate-100 text-slate-500 border-slate-200' };
@@ -983,10 +991,12 @@ export default function LeadsModule({
                         <select
                           value={lead.priority || 'Warm'}
                           onChange={(e) => {
+                            const newPriority = e.target.value;
+                            const newFollowUp = getAutoFollowUpDate(newPriority); // 👈 added
                             if (onUpdateLeadPriority) {
-                              onUpdateLeadPriority(lead.id, e.target.value);
+                              onUpdateLeadPriority(lead.id, newPriority, newFollowUp); // 3rd arg
                             } else if (onLeadUpdated) {
-                              onLeadUpdated({ ...lead, priority: e.target.value });
+                              onLeadUpdated({ ...lead, priority: newPriority, nextFollowUpDate: newFollowUp });
                             }
                           }}
                           className={`text-[10px] font-bold rounded-md px-2 py-0.5 border cursor-pointer focus:outline-none transition-colors shadow-2xs ${lead.priority === 'Hot'

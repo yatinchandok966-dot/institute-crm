@@ -397,6 +397,11 @@ export default function LeadTimelinePage({
         ? 'Cold'
         : 'Warm';
 
+    // inside handleFormSubmit, after computing mappedPriority:
+    const days = mappedPriority === 'Hot' ? 2 : mappedPriority === 'Warm' ? 4 : 14;
+    const d = new Date(); d.setDate(d.getDate() + days);
+    const autoNextFollowUp = d.toISOString().split('T')[0];
+
     const payload = {
       name: formState.name.trim(),
       urgency: formState.urgency,
@@ -407,6 +412,7 @@ export default function LeadTimelinePage({
       message: formState.message.trim(),
       author: (lead.counselor && lead.counselor !== 'Unassigned') ? lead.counselor : 'Admission Desk',
       priority: mappedPriority,
+      nextFollowUpDate: autoNextFollowUp,
       updateMeta: true,
       updateLeadFields: true
     };
@@ -436,6 +442,7 @@ export default function LeadTimelinePage({
           urgency: data?.lead?.urgency || payload.urgency,
           category: data?.lead?.category || payload.category,
           communicationChannel: data?.lead?.communicationChannel || payload.channel,
+          nextFollowUpDate: data?.lead?.nextFollowUpDate || payload.nextFollowUpDate,
           ...(data?.profile ? { timelineProfile: data.profile } : {}),
           ...(newComm ? { newCommunication: newComm } : {})
         });
@@ -519,6 +526,17 @@ export default function LeadTimelinePage({
     const senderName = mailDraft.fromName.trim() || 'Admission Desk';
     const senderEmail = mailDraft.fromEmail.trim() || 'admissions@edupulse.org';
 
+    const mappedPriorityForMail =
+      formState.urgency === 'Urgent' || formState.urgency === 'High'
+        ? 'Hot'
+        : formState.urgency === 'Low'
+        ? 'Cold'
+        : 'Warm';
+    const mailDays = mappedPriorityForMail === 'Hot' ? 2 : mappedPriorityForMail === 'Warm' ? 4 : 14;
+    const mailDate = new Date();
+    mailDate.setDate(mailDate.getDate() + mailDays);
+    const autoNextFollowUpMail = mailDate.toISOString().split('T')[0];
+
     const payload = {
       name: recipientName,
       urgency: formState.urgency,
@@ -537,6 +555,7 @@ export default function LeadTimelinePage({
       updateLeadFields: false,
       updateMeta: false,
       updateMailPrefs: true,
+      nextFollowUpDate: autoNextFollowUpMail,
       sendRealEmail: !openExternalGmail
     };
 
@@ -562,7 +581,8 @@ export default function LeadTimelinePage({
       if (onLeadTimelineSaved) {
         onLeadTimelineSaved(lead.id, {
           ...(data?.profile ? { timelineProfile: data.profile } : {}),
-          newCommunication: newComm
+          newCommunication: newComm,
+          nextFollowUpDate: data?.lead?.nextFollowUpDate || autoNextFollowUpMail,
         });
       }
 
@@ -923,7 +943,7 @@ export default function LeadTimelinePage({
               </div>
               <div>
                 <h2 className="text-sm font-bold text-slate-900 leading-tight">
-                  Messages Sent & Received
+                  Timeline
                 </h2>
                 <p className="text-[11px] text-slate-500">
                   Total messages & conversation log with {lead.name}

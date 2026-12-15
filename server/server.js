@@ -1659,6 +1659,7 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       mailFromEmail,
       mailToName,
       mailToEmail,
+      nextFollowUpDate,
       updateLeadFields,
       updateMeta,
       updateMailPrefs,
@@ -1702,18 +1703,27 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
     }
 
     let updatedLeadRow = null;
-    if (updateLeadFields !== false && (cleanName || cleanUrgency)) {
+    if (nextFollowUpDate || (updateLeadFields !== false && (cleanName || cleanUrgency))) {
       const mappedPriority = cleanUrgency ? mapPriorityFromUrgency(cleanUrgency) : null;
       const upd = await dbQuery(
         req,
         `UPDATE leads
-         SET full_name = COALESCE($1, full_name),
-             priority = COALESCE($2, priority)
-         WHERE id = $3
-         RETURNING *`,
-        [cleanName, mappedPriority, leadId]
+        SET full_name = COALESCE($1, full_name),
+            priority = COALESCE($2, priority),
+            next_follow_up_date = COALESCE($3, next_follow_up_date)
+        WHERE id = $4
+        RETURNING *`,
+        [
+          updateLeadFields !== false ? cleanName : null,
+          updateLeadFields !== false ? mappedPriority : null,
+          nextFollowUpDate || null,
+          leadId
+        ]
       );
       if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
+      if (updatedLeadRow && updatedLeadRow.next_follow_up_date && !isTerminalLeadStatus(updatedLeadRow.lead_status)) {
+        await checkLeadFollowUpNotification(updatedLeadRow).catch(() => null);
+      }
     }
 
     const shouldUpdateFormProfile = updateMeta !== false;
@@ -1834,6 +1844,7 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
             urgency: cleanUrgency || mapUrgencyFromPriority(updatedLeadRow.priority),
             category: cleanCategory || 'Course Inquiry',
             communicationChannel: cleanChannel || 'WhatsApp',
+            nextFollowUpDate: updatedLeadRow.next_follow_up_date || nextFollowUpDate || '',
           }
         : null,
     });
