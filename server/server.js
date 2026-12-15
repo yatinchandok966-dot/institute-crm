@@ -617,96 +617,95 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = [], timelineMsgRows
 // Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
-    await cleanupDuplicateLeads(req);
     const runDashboardQueries = async (client) => {
-      const coursesRes = await client.query('SELECT * FROM courses ORDER BY id ASC');
-      const batchesRes = await client.query(`
-        SELECT b.*, t.name as trainer_name, c.name as course_name
-        FROM batches b
-        LEFT JOIN trainers t ON b.trainer_id = t.id
-        LEFT JOIN courses c ON b.course_id = c.id
-        ORDER BY b.id ASC
-      `);
-      const leadsRes = await client.query('SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC');
-      const admissionsRes = await client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC');
-      const studentsRes = await client.query(`
-        SELECT
-          s.id,
-          s.student_id_code AS "studentId",
-          CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-          s.first_name AS "firstName",
-          s.last_name AS "lastName",
-          s.email,
-          s.phone,
-          s.guardian_name AS guardian,
-          s.guardian_phone AS "guardianPhone",
-          s.address,
-          TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
-          s.gender,
-          s.qualification,
-          s.college,
-          s.passing_year AS "passingYear",
-          COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
-          s.enrollment_status AS status,
-          COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
-          COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
-          COALESCE(
-            e.due_fee,
-            a.fee_due,
-            GREATEST(0, COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) - COALESCE(e.paid_fee, a.admission_fee_paid, 0)),
-            0
-          ) AS "feeDue",
-          COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-          COALESCE(b.batch_name, a.batch) AS batch,
-          TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
-        FROM students s
-        LEFT JOIN enrollments e ON s.id = e.student_id
-        LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN batches b ON e.batch_id = b.id
-        LEFT JOIN LATERAL (
-          SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
-          FROM admissions
-          WHERE admission_no = s.admission_no
-             OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-          ORDER BY (admission_no = s.admission_no) DESC, id DESC
-          LIMIT 1
-        ) a ON true
-        LEFT JOIN LATERAL (
-          SELECT fee_amount
-          FROM courses
-          WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
-          LIMIT 1
-        ) ac ON true
-        ORDER BY s.id DESC
-      `);
-      const feesRes = await client.query(`
-        SELECT 
-          f.id, 
-          f.receipt_no, 
-          f.fees_paid, 
-          f.total_fees,
-          f.payment_mode, 
-          f.payment_date, 
-          f.received_by,
-          f.remaining_fees,
-          COALESCE(s.student_id_code, f.student_id_code_snapshot) AS "studentId", 
-          COALESCE(NULLIF(CONCAT_WS(' ', s.first_name, s.last_name), ''), f.student_name_snapshot) AS "studentName",
-          COALESCE(c.name, f.course_snapshot) AS "course"
-        FROM fee_payments f
-        LEFT JOIN enrollments e ON f.enrollment_id = e.id
-        LEFT JOIN students s ON e.student_id = s.id
-        LEFT JOIN courses c ON e.course_id = c.id
-        ORDER BY f.id DESC
-      `);
-      const trainersRes = await client.query('SELECT * FROM trainers ORDER BY id ASC');
-      const leadNotesRes = await client.query('SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
-      const leadCallsRes = await client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] }));
-      const timelineMsgsRes = await client.query('SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
-      const timelineProfilesRes = await client.query('SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] }));
-      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes];
+      return Promise.all([
+        client.query('SELECT * FROM courses ORDER BY id ASC'),
+        client.query(`
+          SELECT b.*, t.name as trainer_name, c.name as course_name
+          FROM batches b
+          LEFT JOIN trainers t ON b.trainer_id = t.id
+          LEFT JOIN courses c ON b.course_id = c.id
+          ORDER BY b.id ASC
+        `),
+        client.query('SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC'),
+        client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
+        client.query(`
+          SELECT
+            s.id,
+            s.student_id_code AS "studentId",
+            CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+            s.first_name AS "firstName",
+            s.last_name AS "lastName",
+            s.email,
+            s.phone,
+            s.guardian_name AS guardian,
+            s.guardian_phone AS "guardianPhone",
+            s.address,
+            TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
+            s.gender,
+            s.qualification,
+            s.college,
+            s.passing_year AS "passingYear",
+            COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
+            s.enrollment_status AS status,
+            COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
+            COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
+            COALESCE(
+              e.due_fee,
+              a.fee_due,
+              GREATEST(0, COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) - COALESCE(e.paid_fee, a.admission_fee_paid, 0)),
+              0
+            ) AS "feeDue",
+            COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
+            COALESCE(b.batch_name, a.batch) AS batch,
+            TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
+          FROM students s
+          LEFT JOIN enrollments e ON s.id = e.student_id
+          LEFT JOIN courses c ON e.course_id = c.id
+          LEFT JOIN batches b ON e.batch_id = b.id
+          LEFT JOIN LATERAL (
+            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
+            FROM admissions
+            WHERE admission_no = s.admission_no
+               OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
+            ORDER BY (admission_no = s.admission_no) DESC, id DESC
+            LIMIT 1
+          ) a ON true
+          LEFT JOIN LATERAL (
+            SELECT fee_amount
+            FROM courses
+            WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
+            LIMIT 1
+          ) ac ON true
+          ORDER BY s.id DESC
+        `),
+        client.query(`
+          SELECT 
+            f.id, 
+            f.receipt_no, 
+            f.fees_paid, 
+            f.total_fees,
+            f.payment_mode, 
+            f.payment_date, 
+            f.received_by,
+            f.remaining_fees,
+            COALESCE(s.student_id_code, f.student_id_code_snapshot) AS "studentId", 
+            COALESCE(NULLIF(CONCAT_WS(' ', s.first_name, s.last_name), ''), f.student_name_snapshot) AS "studentName",
+            COALESCE(c.name, f.course_snapshot) AS "course"
+          FROM fee_payments f
+          LEFT JOIN enrollments e ON f.enrollment_id = e.id
+          LEFT JOIN students s ON e.student_id = s.id
+          LEFT JOIN courses c ON e.course_id = c.id
+          ORDER BY f.id DESC
+        `),
+        client.query('SELECT * FROM trainers ORDER BY id ASC'),
+        client.query('SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC'),
+        client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC'),
+        client.query('SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC'),
+        client.query('SELECT * FROM lead_timeline_profiles'),
+      ]);
     };
 
-    await ensureTimelineTables().catch(() => false);
     const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes] = req.user
       ? await withDbContext(req.user, runDashboardQueries)
       : await runDashboardQueries(pool);
