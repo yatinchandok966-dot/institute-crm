@@ -69,6 +69,7 @@ export default function LeadsModule({
   onAddLeadNote,
   onLogLeadCall,
   onOpenLeadTimeline,
+  onOpenRecycleBin,
   focusedRecord = null
 }) {
   // Filters & Search
@@ -473,6 +474,19 @@ export default function LeadsModule({
 
         {/* Action Buttons (Table View Only - Pipeline View Removed) */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* Recycle Bin */}
+          {onOpenRecycleBin && (
+            <button
+              type="button"
+              onClick={onOpenRecycleBin}
+              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 border border-slate-300 hover:border-amber-300 text-xs font-bold rounded-lg shadow-2xs transition-all"
+              title="Open Soft-Deleted Leads Recycle Bin"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-amber-600" />
+              <span className="hidden sm:inline">Recycle Bin</span>
+            </button>
+          )}
+
           {/* Import CSV */}
           <button
             onClick={() => setIsImportModalOpen(true)}
@@ -1134,14 +1148,14 @@ export default function LeadsModule({
       {deleteConfirmationLead && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2.5 text-rose-600 font-bold text-sm">
+            <div className="flex items-center gap-2.5 text-amber-600 font-bold text-sm">
               <AlertTriangle className="w-5 h-5" />
-              <span>Confirm Delete Lead</span>
+              <span>Move Lead to Recycle Bin?</span>
             </div>
             <p className="text-slate-600">
-              Are you sure you want to permanently delete prospective lead{' '}
+              Are you sure you want to move prospective lead{' '}
               <strong className="text-slate-900">{deleteConfirmationLead.name}</strong> (
-              {deleteConfirmationLead.phone})? This action cannot be undone.
+              {deleteConfirmationLead.phone}) to the Recycle Bin? You can restore it anytime from Recycle Bin.
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
               <button
@@ -1154,9 +1168,9 @@ export default function LeadsModule({
               <button
                 type="button"
                 onClick={handleConfirmDelete}
-                className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg transition-colors shadow-xs"
+                className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition-colors shadow-xs"
               >
-                Delete Lead
+                Move to Recycle Bin
               </button>
             </div>
           </div>

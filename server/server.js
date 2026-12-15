@@ -178,27 +178,32 @@ const cleanupDuplicateLeads = async (req = null) => {
   try {
     await dbQuery(req, `
       DELETE FROM leads
-      WHERE id NOT IN (
+      WHERE deleted_at IS NULL
+      AND id NOT IN (
         SELECT MAX(id)
         FROM leads
+        WHERE deleted_at IS NULL
         GROUP BY RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
       )
       AND phone IS NOT NULL
       AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
     `);
 
-    // Strictly remove any leads that have already been converted into confirmed admissions
+    // Strictly remove any active leads that have already been converted into confirmed admissions
     await dbQuery(req, `
       DELETE FROM leads
-      WHERE (
-        phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
-        RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
-          SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
-          FROM admissions
-          WHERE phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
+      WHERE deleted_at IS NULL
+      AND (
+        (
+          phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
+          RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
+            SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
+            FROM admissions
+            WHERE phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
+          )
         )
+        OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
       )
-      OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
     `).catch(() => null);
   } catch (err) {
     console.warn('Cleanup duplicate leads warning:', err.message);
@@ -622,7 +627,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
         LEFT JOIN courses c ON b.course_id = c.id
         ORDER BY b.id ASC
       `);
-      const leadsRes = await client.query('SELECT * FROM leads ORDER BY id DESC');
+      const leadsRes = await client.query('SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC');
       const admissionsRes = await client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC');
       const studentsRes = await client.query(`
         SELECT
@@ -915,7 +920,7 @@ app.get('/api/leads', async (req, res) => {
     await cleanupDuplicateLeads(req);
     await ensureTimelineTables().catch(() => false);
     const [result, notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
+      dbQuery(req, 'SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC'),
       dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
       dbQuery(req, 'SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
@@ -1035,7 +1040,7 @@ app.post('/api/leads', async (req, res) => {
     if (cleanPhone) {
       const existing = await dbQuery(
         req,
-        `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
+        `SELECT * FROM leads WHERE deleted_at IS NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
         [cleanPhone]
       ).catch(() => null);
 
@@ -1235,21 +1240,171 @@ app.put('/api/leads/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/leads/:id', async (req, res) => {
+// Recycle Bin: list soft-deleted leads
+app.get('/api/leads/recycle-bin', async (req, res) => {
+  try {
+    const result = await dbQuery(
+      req,
+      `SELECT l.*, u.name AS deleted_by_name, u.email AS deleted_by_email
+       FROM leads l
+       LEFT JOIN crm_users u ON l.deleted_by = u.id
+       WHERE l.deleted_at IS NOT NULL
+       ORDER BY l.deleted_at DESC, l.id DESC`
+    );
+    const leads = result.rows.map(r => ({
+      id: r.id,
+      name: r.full_name,
+      phone: r.phone,
+      email: r.email || '',
+      city: r.city || '',
+      qualification: r.qualification || '',
+      college: r.college_university || '',
+      course: r.interested_course || '',
+      source: r.lead_source || 'Website',
+      status: r.lead_status || 'New',
+      priority: r.priority || 'Warm',
+      counselor: r.assigned_counsellor || 'Admissions Desk',
+      nextFollowUpDate: r.next_follow_up_date || '',
+      notes: r.notes || '',
+      createdAt: r.created_date,
+      deletedAt: r.deleted_at,
+      deletedBy: r.deleted_by,
+      deletedByName: r.deleted_by_name || r.deleted_by_email || 'Staff',
+    }));
+    res.json({ success: true, data: leads });
+  } catch (err) {
+    console.error('Recycle bin fetch error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to load recycle bin' });
+  }
+});
+
+// Restore a soft-deleted lead from Recycle Bin
+app.post('/api/leads/:id/restore', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
-    await dbQuery(req, 'DELETE FROM leads WHERE id = $1', [leadId]);
+    if (!Number.isInteger(leadId) || leadId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const result = await dbQuery(
+      req,
+      `UPDATE leads
+       SET deleted_at = NULL, deleted_by = NULL
+       WHERE id = $1 AND deleted_at IS NOT NULL
+       RETURNING *`,
+      [leadId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Deleted lead not found' });
+    }
+    const r = result.rows[0];
     await recordAudit(pool, {
       actor: req.user,
-      action: 'lead_deleted',
+      action: 'lead_restored',
       entityType: 'leads',
       entityId: leadId,
       req,
     });
-    res.json({ success: true, message: 'Lead deleted successfully' });
+    res.json({
+      success: true,
+      lead: {
+        id: r.id,
+        name: r.full_name,
+        phone: r.phone,
+        email: r.email || '',
+        city: r.city || '',
+        qualification: r.qualification || '',
+        college: r.college_university || '',
+        course: r.interested_course || '',
+        source: r.lead_source || 'Website',
+        status: r.lead_status || 'New',
+        priority: r.priority || 'Warm',
+        counselor: r.assigned_counsellor || 'Admissions Desk',
+        nextFollowUpDate: r.next_follow_up_date || '',
+        notes: r.notes || '',
+        notesList: [],
+        communications: [],
+        callHistory: [],
+        createdAt: r.created_date,
+      },
+    });
   } catch (err) {
-    console.error('Lead delete error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete lead' });
+    console.error('Lead restore error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to restore lead' });
+  }
+});
+
+// Empty entire Recycle Bin permanently (Director-only via DELETE RBAC)
+app.delete('/api/leads/recycle-bin/empty', async (req, res) => {
+  try {
+    const result = await dbQuery(req, 'DELETE FROM leads WHERE deleted_at IS NOT NULL RETURNING id');
+    await recordAudit(pool, {
+      actor: req.user,
+      action: 'leads_recycle_bin_emptied',
+      entityType: 'leads',
+      changes: { deletedCount: result.rowCount || 0 },
+      req,
+    });
+    res.json({ success: true, deletedCount: result.rowCount || 0 });
+  } catch (err) {
+    console.error('Empty recycle bin error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to empty recycle bin' });
+  }
+});
+
+// Permanently delete a single lead from Recycle Bin (Director-only via DELETE RBAC)
+app.delete('/api/leads/:id/permanent', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(leadId) || leadId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const result = await dbQuery(req, 'DELETE FROM leads WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id', [leadId]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Lead not found in recycle bin' });
+    }
+    await recordAudit(pool, {
+      actor: req.user,
+      action: 'lead_permanently_deleted',
+      entityType: 'leads',
+      entityId: leadId,
+      req,
+    });
+    res.json({ success: true, message: 'Lead permanently deleted' });
+  } catch (err) {
+    console.error('Permanent lead delete error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to permanently delete lead' });
+  }
+});
+
+// Soft-delete lead -> moves to Recycle Bin
+app.delete('/api/leads/:id', async (req, res) => {
+  try {
+    const leadId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(leadId) || leadId <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
+    }
+    const result = await dbQuery(
+      req,
+      `UPDATE leads
+       SET deleted_at = NOW(), deleted_by = $2
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [leadId, req.user?.id || null]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'Lead not found' });
+    }
+    await recordAudit(pool, {
+      actor: req.user,
+      action: 'lead_soft_deleted',
+      entityType: 'leads',
+      entityId: leadId,
+      req,
+    });
+    res.json({ success: true, message: 'Lead moved to Recycle Bin' });
+  } catch (err) {
+    console.error('Lead soft-delete error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to move lead to Recycle Bin' });
   }
 });
 
@@ -1259,21 +1414,24 @@ app.delete('/api/leads/by-phone/:phone', async (req, res) => {
     if (cleanPhone) {
       await dbQuery(
         req,
-        `DELETE FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1`,
-        [cleanPhone]
+        `UPDATE leads
+         SET deleted_at = NOW(), deleted_by = $2
+         WHERE deleted_at IS NULL
+           AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1`,
+        [cleanPhone, req.user?.id || null]
       );
       await recordAudit(pool, {
         actor: req.user,
-        action: 'lead_deleted_by_phone',
+        action: 'lead_soft_deleted_by_phone',
         entityType: 'leads',
         changes: { phoneLast4: cleanPhone.slice(-4) },
         req,
       });
     }
-    res.json({ success: true, message: 'Lead deleted by phone successfully' });
+    res.json({ success: true, message: 'Lead moved to Recycle Bin' });
   } catch (err) {
     console.error('Lead delete by phone error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete lead' });
+    res.status(500).json({ success: false, error: 'Failed to move lead to Recycle Bin' });
   }
 });
 

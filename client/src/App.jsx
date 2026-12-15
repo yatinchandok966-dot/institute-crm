@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
 import LeadsModule from './components/LeadsModule';
+import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
 import CoursesModule from './components/CoursesModule';
@@ -39,6 +40,9 @@ const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 't
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
   try {
+    if (window.location.pathname === '/leads/recycle-bin') {
+      return 'leads';
+    }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
     if (paramTab && VALID_TABS.includes(paramTab)) {
@@ -199,6 +203,46 @@ export default function App() {
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
   const [selectedLeadForTimeline, setSelectedLeadForTimeline] = useState(null);
+  const [isLeadsRecycleBin, setIsLeadsRecycleBin] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/leads/recycle-bin';
+  });
+
+  const openLeadsRecycleBin = () => {
+    setSelectedLeadForTimeline(null);
+    setSelectedLeadForTimelineId(null);
+    setIsLeadsRecycleBin(true);
+    setActiveTab('leads');
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.pushState({ tab: 'leads', recycleBin: true }, '', '/leads/recycle-bin');
+    }
+  };
+
+  const closeLeadsRecycleBin = () => {
+    setIsLeadsRecycleBin(false);
+    setActiveTab('leads');
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.pushState({ tab: 'leads' }, '', '/?tab=leads');
+    }
+  };
+
+  const handleLeadRestored = (restoredLead) => {
+    if (!restoredLead) return;
+    setInstituteData((prev) => {
+      const exists = (prev.recentLeads || []).some((l) => String(l.id) === String(restoredLead.id));
+      const updatedLeads = exists
+        ? prev.recentLeads
+        : [restoredLead, ...(prev.recentLeads || [])];
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length,
+        },
+      };
+    });
+  };
   const [selectedLeadForTimelineId, setSelectedLeadForTimelineId] = useState(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -1563,6 +1607,16 @@ export default function App() {
           />
         );
       case "leads": {
+        if (isLeadsRecycleBin) {
+          return (
+            <LeadsRecycleBin
+              userRole={authState.user?.role}
+              onBack={closeLeadsRecycleBin}
+              onLeadRestored={handleLeadRestored}
+            />
+          );
+        }
+
         const targetTimelineId = selectedLeadForTimeline?.id ?? selectedLeadForTimelineId;
         const activeTimelineLead = targetTimelineId
           ? (instituteData.recentLeads || []).find(l => String(l.id) === String(targetTimelineId)) || selectedLeadForTimeline
@@ -1599,6 +1653,7 @@ export default function App() {
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
             onOpenLeadTimeline={openLeadTimeline}
+            onOpenRecycleBin={openLeadsRecycleBin}
             focusedRecord={focusedLeadRecord}
           />
         );
@@ -1813,8 +1868,10 @@ export default function App() {
 
   const handleTabChange = (tab) => {
     if (!VALID_TABS.includes(tab)) return;
+    setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
+      url.pathname = '/';
       url.searchParams.set('tab', tab);
       url.searchParams.delete('timeline');
       if (tab !== activeTab) {
