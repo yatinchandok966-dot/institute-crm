@@ -14,7 +14,8 @@ import {
   ClipboardCheck,
   Share2,
   Building2,
-  Layers
+  Layers,
+  Mail
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -26,7 +27,8 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       items: [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
         { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] }
+        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
+        { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
       ]
     },
     {

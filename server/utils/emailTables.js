@@ -37,6 +37,31 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_id
   ON password_reset_tokens(user_id, expires_at DESC);
+
+CREATE TABLE IF NOT EXISTS email_templates (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(150) NOT NULL,
+  category VARCHAR(60) NOT NULL DEFAULT 'Marketing',
+  subject VARCHAR(255) NOT NULL,
+  body TEXT NOT NULL,
+  created_by INT REFERENCES crm_users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS email_campaigns (
+  id BIGSERIAL PRIMARY KEY,
+  campaign_name VARCHAR(180) NOT NULL,
+  template_id INT REFERENCES email_templates(id) ON DELETE SET NULL,
+  subject VARCHAR(255) NOT NULL,
+  audience_type VARCHAR(50) NOT NULL DEFAULT 'custom',
+  total_recipients INT NOT NULL DEFAULT 0,
+  sent_count INT NOT NULL DEFAULT 0,
+  failed_count INT NOT NULL DEFAULT 0,
+  status VARCHAR(30) NOT NULL DEFAULT 'completed',
+  created_by INT REFERENCES crm_users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 export async function ensureEmailTables() {
@@ -52,6 +77,8 @@ export async function ensureEmailTables() {
           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_app_user') THEN
             GRANT SELECT, INSERT ON email_history TO crm_app_user;
             GRANT SELECT, INSERT, UPDATE ON password_reset_tokens TO crm_app_user;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON email_templates TO crm_app_user;
+            GRANT SELECT, INSERT, UPDATE ON email_campaigns TO crm_app_user;
             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO crm_app_user;
           END IF;
         END

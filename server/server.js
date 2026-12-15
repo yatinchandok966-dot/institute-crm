@@ -10,6 +10,7 @@ import { pool, isConnected, withDbContext } from './db.js';
 import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
+import emailCampaignsRouter from './routes/emailCampaigns.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
@@ -153,7 +154,7 @@ app.use('/api', (req, res, next) => {
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
-        if (reqPath.startsWith('/fees') || reqPath.startsWith('/leads') || reqPath.startsWith('/admissions')) {
+        if (reqPath.startsWith('/fees') || reqPath.startsWith('/leads') || reqPath.startsWith('/admissions') || reqPath.startsWith('/email')) {
           return requireRole('director', 'counselor')(req, res, next);
         }
         if (reqPath.startsWith('/trainers') && method !== 'GET') {
@@ -167,6 +168,8 @@ app.use('/api', (req, res, next) => {
     )
   );
 });
+
+app.use('/api/email', emailCampaignsRouter);
 
 // Health and DB status
 app.get('/api/health', async (req, res) => {

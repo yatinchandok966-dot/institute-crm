@@ -14,6 +14,7 @@ import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
 import AttendanceModule from './components/AttendanceModule';
 import CollegesModule from './components/CollegesModule';
+import EmailCampaignsModule from './components/EmailCampaignsModule';
 import SocialIntegrationsModule from './components/SocialIntegrationsModule';
 import AccountSettingsModule from './components/AccountSettingsModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
@@ -40,7 +41,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
@@ -1747,6 +1748,15 @@ export default function App() {
           <CollegesModule
             courses={instituteData.courses}
             trainers={instituteData.trainers}
+          />
+        );
+      case "email-campaigns":
+        return (
+          <EmailCampaignsModule
+            leads={instituteData.recentLeads}
+            students={instituteData.students}
+            courses={instituteData.courses}
+            userRole={authState.user?.role}
           />
         );
       case "batches":
