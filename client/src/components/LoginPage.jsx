@@ -25,12 +25,21 @@ import {
 import { setCsrfToken } from '../utils/api';
 
 export default function LoginPage({ onLoginSuccess }) {
-  const [step, setStep] = useState('credentials'); // 'credentials' | 'mfa_verify' | 'mfa_enroll' | 'recovery_codes'
+  const initialResetToken =
+    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('resetToken') || '') : '';
+  const [step, setStep] = useState(initialResetToken ? 'reset_password' : 'credentials'); // 'credentials' | 'mfa_verify' | 'mfa_enroll' | 'recovery_codes' | 'reset_password'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [keepSignedIn, setKeepSignedIn] = useState(true);
   const [showForgotNote, setShowForgotNote] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotStatus, setForgotStatus] = useState({ type: '', text: '' });
+  const [forgotSending, setForgotSending] = useState(false);
+  const [resetToken, setResetToken] = useState(initialResetToken);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
   const [code, setCode] = useState('');
   const [enrollData, setEnrollData] = useState(null);
   const [recoveryCodes, setRecoveryCodes] = useState([]);
@@ -342,7 +351,11 @@ export default function LoginPage({ onLoginSuccess }) {
                   </label>
                   <button
                     type="button"
-                    onClick={() => setShowForgotNote((prev) => !prev)}
+                    onClick={() => {
+                      setShowForgotNote((prev) => !prev);
+                      setForgotEmail((prev) => prev || email);
+                      setForgotStatus({ type: '', text: '' });
+                    }}
                     className="text-xs font-medium text-[#6344e6] hover:text-[#5235cc] transition-colors"
                   >
                     Forgot password?
@@ -350,8 +363,61 @@ export default function LoginPage({ onLoginSuccess }) {
                 </div>
 
                 {showForgotNote && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 leading-relaxed">
-                    Please contact your Institute Director to reset your staff password from Staff Management.
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5 text-xs">
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      Enter your staff email to receive a single-use password reset link via Brevo.
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="email"
+                        value={forgotEmail}
+                        onChange={(e) => setForgotEmail(e.target.value)}
+                        placeholder="you@edupulse.org"
+                        className="flex-1 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6]"
+                      />
+                      <button
+                        type="button"
+                        disabled={forgotSending || !forgotEmail.trim()}
+                        onClick={async () => {
+                          setForgotSending(true);
+                          setForgotStatus({ type: '', text: '' });
+                          try {
+                            const res = await fetch('/api/auth/forgot-password', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ email: forgotEmail.trim() }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (!res.ok) {
+                              setForgotStatus({ type: 'error', text: data.error || 'Could not send reset email.' });
+                            } else {
+                              setForgotStatus({
+                                type: 'success',
+                                text: data.message || 'If an active account matches that email, a reset link has been sent.',
+                              });
+                            }
+                          } catch {
+                            setForgotStatus({ type: 'error', text: 'Network error sending reset email.' });
+                          } finally {
+                            setForgotSending(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#6344e6] hover:bg-[#5335d4] disabled:opacity-50 text-white text-[11px] font-semibold shrink-0"
+                      >
+                        {forgotSending ? 'Sending...' : 'Send Link'}
+                      </button>
+                    </div>
+                    {forgotStatus.text && (
+                      <p className={`text-[11px] font-medium ${forgotStatus.type === 'error' ? 'text-rose-600' : 'text-emerald-700'}`}>
+                        {forgotStatus.text}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {resetSuccessMsg && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+                    {resetSuccessMsg}
                   </div>
                 )}
 
@@ -526,6 +592,129 @@ export default function LoginPage({ onLoginSuccess }) {
                   I have saved these codes — Enter CRM
                 </button>
               </div>
+            )}
+
+            {step === 'reset_password' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setError('');
+                  if (newPassword.length < 10) {
+                    setError('Password must be at least 10 characters.');
+                    return;
+                  }
+                  if (newPassword !== confirmNewPassword) {
+                    setError('Passwords do not match.');
+                    return;
+                  }
+                  setLoading(true);
+                  try {
+                    const res = await fetch('/api/auth/reset-password', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ token: resetToken, newPassword }),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      setError(data.error || 'Could not reset password.');
+                      return;
+                    }
+                    if (typeof window !== 'undefined') {
+                      const url = new URL(window.location.href);
+                      url.searchParams.delete('resetToken');
+                      window.history.replaceState({}, '', url);
+                    }
+                    setResetToken('');
+                    setNewPassword('');
+                    setConfirmNewPassword('');
+                    setResetSuccessMsg(data.message || 'Password updated. Please sign in.');
+                    setStep('credentials');
+                  } catch {
+                    setError('Unable to reach server.');
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== 'undefined') {
+                      const url = new URL(window.location.href);
+                      url.searchParams.delete('resetToken');
+                      window.history.replaceState({}, '', url);
+                    }
+                    setError('');
+                    setStep('credentials');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back to Sign In
+                </button>
+
+                <div>
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#f4f1fe] text-[#6344e6] text-[11px] font-semibold">
+                    Password Reset
+                  </span>
+                  <h2 className="mt-3 text-2xl font-bold text-slate-900">Set a new password</h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Choose a strong password (minimum 10 characters) for your EduPulse CRM account.
+                  </p>
+                </div>
+
+                {error && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={10}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="At least 10 characters"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Confirm New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={10}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2.5 px-4 bg-[#6344e6] hover:bg-[#5335d4] disabled:opacity-60 text-white font-semibold text-sm rounded-xl shadow-md shadow-[#6344e6]/20 transition-all flex items-center justify-center gap-2"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Updating Password...
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      Update Password
+                    </>
+                  )}
+                </button>
+              </form>
             )}
         </div>
 

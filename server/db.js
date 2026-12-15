@@ -77,9 +77,15 @@ const poolConfig = {
     checkServerIdentity: (_host, cert) => tls.checkServerIdentity(originalHostname, cert),
   },
   connectionTimeoutMillis: 10000,
+  idleTimeoutMillis: 20000,
+  keepAlive: true,
 };
 
 const pool = new Pool(poolConfig);
+
+pool.on('error', (err) => {
+  console.warn('⚠️ PostgreSQL idle pool client error (auto-recovered):', err.message);
+});
 
 let isConnected = false;
 
@@ -90,6 +96,10 @@ let isConnected = false;
  */
 async function withDbContext(user, fn) {
   const client = await pool.connect();
+  const onClientError = (err) => {
+    console.warn('⚠️ PostgreSQL client error during query:', err.message);
+  };
+  client.on('error', onClientError);
   try {
     await client.query('BEGIN');
     await client.query(
@@ -111,6 +121,7 @@ async function withDbContext(user, fn) {
     }
     throw err;
   } finally {
+    client.off('error', onClientError);
     client.release();
   }
 }

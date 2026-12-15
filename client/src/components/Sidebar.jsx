@@ -11,33 +11,48 @@ import {
   Users,
   LogOut,
   UserCog,
-  ClipboardCheck
+  ClipboardCheck,
+  Share2,
+  Building2
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
   const role = currentUser?.role || 'counselor';
+  const isSuperadmin = role === 'director' || role === 'superadmin';
   const sections = [
     {
       title: 'RECRUITMENT & ADMISSIONS',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'counselor'] },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'counselor'] }
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
+        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] }
+      ]
+    },
+    {
+      title: 'EDUCATION & ADMISSIONS MANAGEMENT',
+      items: [
+        { id: 'courses', label: 'Courses', icon: BookOpen, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'colleges', label: 'Colleges & Visits', icon: Building2, roles: ['director', 'superadmin', 'counselor'] }
       ]
     },
     {
       title: 'ACADEMIC OPERATIONS',
       items: [
-        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, roles: ['director', 'trainer'] }
+        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, roles: ['director', 'superadmin', 'trainer'] }
       ]
     },
     {
       title: 'FINANCE & BILLING',
       items: [
-        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'counselor'] }
+        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'superadmin', 'counselor'] }
+      ]
+    },
+    {
+      title: 'SUPERADMIN PANEL',
+      items: [
+        { id: 'social-integrations', label: 'Social Integrations', icon: Share2, roles: ['director', 'superadmin'] }
       ]
     }
   ]
@@ -121,7 +136,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         </div>
 
         <div className="flex items-center gap-1.5">
-          {role === 'director' && onOpenUsersAdmin && (
+          {isSuperadmin && onOpenUsersAdmin && (
             <button
               type="button"
               onClick={onOpenUsersAdmin}

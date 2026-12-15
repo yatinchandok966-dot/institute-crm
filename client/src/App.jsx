@@ -12,6 +12,8 @@ import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import AttendanceModule from './components/AttendanceModule';
 import TrainersModule from './components/TrainersModule';
+import CollegesModule from './components/CollegesModule';
+import SocialIntegrationsModule from './components/SocialIntegrationsModule';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -32,7 +34,8 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'batches', 'trainers', 'students', 'fees', 'attendance'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations'];
+const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
@@ -41,6 +44,10 @@ const getInitialTab = () => {
     const paramTab = params.get('tab');
     if (paramTab && VALID_TABS.includes(paramTab)) {
       return paramTab;
+    }
+    const pathTab = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (pathTab && VALID_TABS.includes(pathTab)) {
+      return pathTab;
     }
     const hash = window.location.hash.replace(/^#/, '');
     if (hash && hash !== 'inquire' && VALID_TABS.includes(hash)) {
@@ -141,14 +148,22 @@ export default function App() {
     };
   }, []);
 
-  // Automatically persist active tab to localStorage and sync with URL query
+  // Automatically persist active tab to localStorage and sync with URL path / query
   useEffect(() => {
     try {
       if (typeof window !== 'undefined' && VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         if (window.location.hash !== '#inquire') {
           const url = new URL(window.location.href);
-          if (url.searchParams.get('tab') !== activeTab) {
+          if (PATH_TABS.has(activeTab)) {
+            const expectedPath = `/${activeTab}`;
+            if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+              url.pathname = expectedPath;
+              url.searchParams.delete('tab');
+              window.history.replaceState({}, '', url);
+            }
+          } else if (url.pathname !== '/' || url.searchParams.get('tab') !== activeTab) {
+            url.pathname = '/';
             url.searchParams.set('tab', activeTab);
             window.history.replaceState({}, '', url);
           }
@@ -164,8 +179,13 @@ export default function App() {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
       const paramTab = params.get('tab');
+      const pathTab = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       const timelineId = params.get('timeline');
-      const targetTab = (paramTab && VALID_TABS.includes(paramTab)) ? paramTab : 'dashboard';
+      const targetTab = (paramTab && VALID_TABS.includes(paramTab))
+        ? paramTab
+        : (pathTab && VALID_TABS.includes(pathTab))
+        ? pathTab
+        : 'dashboard';
       setSelectedStudentForProfile(null);
       setSelectedLeadForTimelineId(timelineId ? String(timelineId) : null);
       setSelectedLeadForTimeline(null);
@@ -1515,6 +1535,13 @@ export default function App() {
             onDeleteCourse={handleDeleteCourse}
           />
         );
+      case "colleges":
+        return (
+          <CollegesModule
+            courses={instituteData.courses}
+            trainers={instituteData.trainers}
+          />
+        );
       case "batches":
         return (
           <BatchesModule
@@ -1593,6 +1620,27 @@ export default function App() {
             students={instituteData.students}
           />
         );
+      case 'social-integrations': {
+        const isSuperadmin = ['director', 'superadmin'].includes(authState.user?.role);
+        if (!isSuperadmin) {
+          return (
+            <div className="p-8 max-w-xl mx-auto mt-12 bg-white rounded-xl border border-rose-200 text-center space-y-2">
+              <h2 className="text-base font-bold text-slate-900">Superadmin Access Required</h2>
+              <p className="text-xs text-slate-500">
+                Only Director / Superadmin users can manage WhatsApp, Facebook, and Instagram integrations.
+              </p>
+            </div>
+          );
+        }
+        return (
+          <SocialIntegrationsModule
+            courses={instituteData.courses}
+            trainers={instituteData.trainers}
+            currentUser={authState.user}
+            onLeadSimulated={fetchDashboardData}
+          />
+        );
+      }
       default:
         return (
           <Dashboard
@@ -1684,7 +1732,13 @@ export default function App() {
     if (!VALID_TABS.includes(tab)) return;
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
-      url.searchParams.set('tab', tab);
+      if (PATH_TABS.has(tab)) {
+        url.pathname = `/${tab}`;
+        url.searchParams.delete('tab');
+      } else {
+        url.pathname = '/';
+        url.searchParams.set('tab', tab);
+      }
       url.searchParams.delete('timeline');
       if (tab !== activeTab) {
         window.history.pushState({ tab }, '', url);

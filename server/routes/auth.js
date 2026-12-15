@@ -12,6 +12,8 @@ import {
 import { createRateLimiter, getProgressiveLockoutMs } from '../middleware/rateLimit.js';
 import { intIdParamSchema, validateBody, validateParams } from '../middleware/validate.js';
 import { recordAudit, recordSecurityEvent } from '../utils/audit.js';
+import { ensureEmailTables } from '../utils/emailTables.js';
+import { sendPasswordResetEmail } from '../services/emailService.js';
 import {
   buildOtpAuthUri,
   computeCsrfToken,
@@ -451,6 +453,148 @@ authRouter.get('/me', requireAuth, (req, res) => {
 authRouter.get('/csrf', requireAuth, (req, res) => {
   const csrfToken = computeCsrfToken(req.session.id, req.session.csrf_nonce);
   return res.json({ csrfToken });
+});
+
+const forgotPasswordLimiter = createRateLimiter({
+  keyPrefix: 'forgot_pw_ip',
+  windowMs: 15 * 60 * 1000,
+  maxHits: 10,
+  failClosed: true,
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().max(150),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().trim().min(20).max(256),
+  newPassword: z.string().min(10, 'Password must be at least 10 characters').max(200),
+});
+
+authRouter.post('/forgot-password', forgotPasswordLimiter, validateBody(forgotPasswordSchema), async (req, res) => {
+  const normalizedEmail = req.validatedBody.email.toLowerCase();
+  const genericResponse = {
+    success: true,
+    message: 'If an active account matches that email, a password reset link has been sent.',
+  };
+
+  try {
+    await ensureEmailTables();
+    const userRes = await pool.query('SELECT * FROM auth_get_user_by_email($1)', [normalizedEmail]);
+    const user = userRes.rows[0];
+
+    if (!user || !user.is_active) {
+      return res.json(genericResponse);
+    }
+
+    // Invalidate any prior unused tokens for this user so only the latest token is valid
+    await pool.query(
+      'UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL',
+      [user.id]
+    );
+
+    const rawToken = generateRandomToken(32);
+    const tokenHash = sha256Hex(rawToken);
+    const expiresMinutes = 30;
+
+    await pool.query(
+      `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, requested_ip)
+       VALUES ($1, $2, NOW() + ($3 || ' minutes')::interval, $4::inet)`,
+      [user.id, tokenHash, String(expiresMinutes), req.ip || null]
+    );
+
+    const baseUrl = String(
+      process.env.CLIENT_APP_URL || process.env.APP_URL || 'http://localhost:3000'
+    ).replace(/\/+$/, '');
+    const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}`;
+
+    try {
+      await sendPasswordResetEmail({
+        toEmail: user.email,
+        userName: user.name,
+        resetUrl,
+        expiresMinutes,
+        userId: user.id,
+      });
+    } catch (emailErr) {
+      console.warn('Password reset email warning:', emailErr.message);
+    }
+
+    await recordSecurityEvent(pool, {
+      eventType: 'password_reset_requested',
+      severity: 'low',
+      actorUserId: user.id,
+      req,
+      details: { email: user.email },
+    });
+
+    return res.json(genericResponse);
+  } catch (err) {
+    console.error('Forgot password error:', err.message);
+    return res.status(500).json({ error: 'Unable to process password reset request' });
+  }
+});
+
+authRouter.post('/reset-password', forgotPasswordLimiter, validateBody(resetPasswordSchema), async (req, res) => {
+  const { token, newPassword } = req.validatedBody;
+  try {
+    await ensureEmailTables();
+    const tokenHash = sha256Hex(token);
+
+    const consumedRes = await pool.query(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE token_hash = $1
+         AND used_at IS NULL
+         AND expires_at > NOW()
+       RETURNING user_id`,
+      [tokenHash]
+    );
+
+    const consumed = consumedRes.rows[0];
+    if (!consumed) {
+      await recordSecurityEvent(pool, {
+        eventType: 'password_reset_invalid_or_expired',
+        severity: 'medium',
+        req,
+      });
+      return res.status(400).json({ error: 'Password reset link is invalid, expired, or has already been used.' });
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    await withDbContext({ id: consumed.user_id, role: '', trainer_id: null }, async (client) => {
+      await client.query(
+        `UPDATE crm_users
+         SET password_hash = $1,
+             failed_login_attempts = 0,
+             locked_until = NULL,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [passwordHash, consumed.user_id]
+      );
+    });
+
+    await pool.query(
+      'UPDATE crm_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL',
+      [consumed.user_id]
+    );
+
+    await recordAudit(pool, {
+      actor: { id: consumed.user_id, email: null, role: null },
+      action: 'auth_password_reset_completed',
+      entityType: 'crm_users',
+      entityId: consumed.user_id,
+      req,
+    }).catch(() => null);
+
+    return res.json({
+      success: true,
+      message: 'Your password has been updated. Please sign in with your new password.',
+    });
+  } catch (err) {
+    console.error('Reset password error:', err.message);
+    return res.status(500).json({ error: 'Failed to reset password' });
+  }
 });
 
 // ======================== DIRECTOR USER MANAGEMENT ========================

@@ -10,9 +10,15 @@ import { pool, isConnected, withDbContext } from './db.js';
 import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
+import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
+import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 import { ensureTimelineTables } from './utils/timelineTables.js';
+import { ensureSocialTables } from './utils/socialTables.js';
+import { ensureCollegeTables } from './utils/collegeTables.js';
+import { ensureEmailTables } from './utils/emailTables.js';
+import { sendStudentWelcomeEmail, sendLeadAcknowledgementEmail } from './services/emailService.js';
 import {
   createNotification,
   markAsRead,
@@ -64,15 +70,27 @@ app.use(
   })
 );
 app.use(cookieParser());
-app.use(express.json({ limit: '100kb' }));
+app.use(
+  express.json({
+    limit: '100kb',
+    verify: (req, _res, buf) => {
+      if (req.originalUrl?.startsWith('/api/webhooks/')) {
+        req.rawBody = buf;
+      }
+    },
+  })
+);
 
 // Helper to run queries with RLS context when authenticated
 const dbQuery = (req, sql, params = []) =>
   req?.user ? withDbContext(req.user, (client) => client.query(sql, params)) : pool.query(sql, params);
 
-// Auth & Director admin routes
+// Auth, Director/Superadmin & Social Webhook routes
 app.use('/api/auth', authRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/admin/social-integrations', socialAdminRouter);
+app.use('/api/webhooks/social', socialWebhookRouter);
+app.use('/api/colleges', collegesRouter);
 
 // Public course catalog (approved public fields only)
 const publicReadLimiter = createRateLimiter({
@@ -671,7 +689,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
         SELECT 
           f.id, 
           f.receipt_no, 
-          f.amount, 
+          f.fees_paid AS amount, 
           f.payment_mode, 
           f.payment_date, 
           f.received_by,
@@ -1097,6 +1115,25 @@ app.post('/api/leads', async (req, res) => {
       }
     } catch (notifErr) {
       console.warn('Lead creation notification warning:', notifErr.message);
+    }
+
+    if (r?.email) {
+      try {
+        const ackRes = await sendLeadAcknowledgementEmail({
+          toEmail: r.email,
+          leadName: r.full_name,
+          course: r.interested_course,
+          source: r.lead_source,
+          leadId: r.id,
+        });
+        if (ackRes?.sent) {
+          console.log(`✉️ Brevo lead acknowledgement sent to ${r.email} (messageId: ${ackRes.messageId || 'n/a'})`);
+        } else if (!ackRes?.skipped) {
+          console.warn(`⚠️ Brevo lead acknowledgement failed for ${r.email}: ${ackRes?.error || 'unknown error'}`);
+        }
+      } catch (emailErr) {
+        console.warn('Lead acknowledgement email warning:', emailErr.message);
+      }
     }
 
     if (!isStaff) {
@@ -2078,7 +2115,7 @@ app.post('/api/admissions', async (req, res) => {
       const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
       const receiptNo = `RCP-2026-${rcpSeq}`;
       await dbQuery(req, 
-        `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
+        `INSERT INTO fee_payments (enrollment_id, receipt_no, fees_paid, payment_mode, received_by, notes)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (receipt_no) DO NOTHING`,
         [enrollmentId, receiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT']
@@ -2167,6 +2204,28 @@ app.post('/api/admissions', async (req, res) => {
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
     }
+
+    if (studentDbId && email) {
+      try {
+        const welcomeRes = await sendStudentWelcomeEmail({
+          toEmail: email,
+          studentName,
+          studentIdCode,
+          admissionNo,
+          course,
+          batch,
+          studentId: studentDbId,
+        });
+        if (welcomeRes?.sent) {
+          console.log(`✉️ Brevo student welcome email sent to ${email} (messageId: ${welcomeRes.messageId || 'n/a'})`);
+        } else if (!welcomeRes?.skipped) {
+          console.warn(`⚠️ Brevo student welcome email failed for ${email}: ${welcomeRes?.error || 'unknown error'}`);
+        }
+      } catch (emailErr) {
+        console.warn('Student welcome email warning:', emailErr.message);
+      }
+    }
+
     const formattedAdm = {
       id: admRow.id,
       admissionNo: admRow.admission_no,
@@ -2874,7 +2933,7 @@ app.delete('/api/students/:id', async (req, res) => {
 // ==========================================
 app.get('/api/fees', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM fee_payments ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT *, fees_paid AS amount FROM fee_payments ORDER BY id DESC');
     res.json({ success: true, data: result.rows });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
@@ -2899,9 +2958,9 @@ app.post('/api/fees', async (req, res) => {
     }
 
     const result = await dbQuery(req, 
-      `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
+      `INSERT INTO fee_payments (receipt_no, fees_paid, payment_mode, received_by, enrollment_id)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
+       RETURNING *, fees_paid AS amount`,
       [rNo, numAmount, mode || 'UPI', collectedBy || 'Finance Desk', enrollmentId]
     );
 
@@ -2982,16 +3041,16 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
       return res.status(409).json({ success: false, error: 'This payment has already been reversed' });
     }
 
-    const reversalAmount = -Math.abs(Number(orig.amount));
+    const reversalAmount = -Math.abs(Number(orig.fees_paid ?? orig.amount ?? 0));
     const reversalReceipt = `REV-${orig.receipt_no}-${Date.now().toString().slice(-4)}`;
 
     const revRes = await dbQuery(
       req,
       `INSERT INTO fee_payments
-         (enrollment_id, receipt_no, amount, payment_mode, received_by, notes, entry_type, reference_payment_id,
+         (enrollment_id, receipt_no, fees_paid, payment_mode, received_by, notes, entry_type, reference_payment_id,
           student_id_code_snapshot, student_name_snapshot, course_snapshot)
        VALUES ($1, $2, $3, $4, $5, $6, 'REVERSAL', $7, $8, $9, $10)
-       RETURNING *`,
+       RETURNING *, fees_paid AS amount`,
       [
         orig.enrollment_id,
         reversalReceipt,
@@ -3365,8 +3424,11 @@ app.use((err, req, res, _next) => {
 
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
+    console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT}`);
     ensureTimelineTables().catch(() => null);
+    ensureSocialTables().catch(() => null);
+    ensureCollegeTables().catch(() => null);
+    ensureEmailTables().catch(() => null);
     setTimeout(() => {
       syncDueAndOverdueNotifications(true).catch(() => null);
     }, 2500);

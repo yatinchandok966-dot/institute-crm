@@ -1,49 +1,26 @@
-function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function isValidEmail(email) {
-  return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-}
-
-function buildHtmlEmail({ toName, fromName, subject, body }) {
-  const safeBody = escapeHtml(body).replace(/\r?\n/g, '<br />');
-  return `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #ffffff;">
-      <div style="background: #4f46e5; padding: 18px 24px; color: #ffffff;">
-        <div style="font-size: 16px; font-weight: 700;">EduPulse Academy</div>
-        <div style="font-size: 12px; color: #e0e7ff; margin-top: 2px;">${escapeHtml(subject)}</div>
-      </div>
-      <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-        ${safeBody}
-      </div>
-      <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b;">
-        Sent by <strong>${escapeHtml(fromName || 'Admissions Desk')}</strong> &bull; EduPulse CRM
-      </div>
-    </div>
-  `;
-}
+import {
+  escapeHtml,
+  isValidEmail,
+  isBrevoConfigured,
+  sendBrevoEmail,
+  wrapBrandedEmailHtml,
+} from '../services/emailService.js';
 
 export function isEmailDeliveryConfigured() {
   return Boolean(
-    process.env.BREVO_API_KEY ||
-    process.env.RESEND_API_KEY ||
-    (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) ||
-    (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)
+    isBrevoConfigured() ||
+      process.env.BREVO_API_KEY ||
+      process.env.RESEND_API_KEY ||
+      (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) ||
+      (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)
   );
 }
 
 /**
  * Attempts real email delivery via configured provider:
- * 1) Brevo API (BREVO_API_KEY)
+ * 1) Brevo Transactional REST API (Axios via services/emailService.js)
  * 2) Resend API (RESEND_API_KEY)
- * 3) Gmail SMTP (GMAIL_USER + GMAIL_APP_PASSWORD)
- * 4) Generic SMTP (SMTP_HOST + SMTP_PORT + SMTP_USER + SMTP_PASS)
+ * 3) Gmail SMTP / Custom SMTP via Nodemailer
  */
 export async function sendRealLeadEmail({
   toEmail,
@@ -52,6 +29,7 @@ export async function sendRealLeadEmail({
   fromEmail,
   subject,
   body,
+  leadId = null,
 }) {
   const cleanTo = String(toEmail || '').trim();
   if (!isValidEmail(cleanTo)) {
@@ -62,54 +40,42 @@ export async function sendRealLeadEmail({
     };
   }
 
-  const safeFromName = String(fromName || 'EduPulse Admissions Desk').trim();
+  const safeFromName = String(fromName || process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk').trim();
   const safeReplyTo = isValidEmail(fromEmail) ? fromEmail.trim() : undefined;
-  const html = buildHtmlEmail({ toName, fromName: safeFromName, subject, body });
+  const safeBody = escapeHtml(body).replace(/\r?\n/g, '<br />');
+  const html = wrapBrandedEmailHtml({
+    subject,
+    heading: 'EduPulse Academy',
+    bodyHtml: safeBody,
+    footerText: `Sent by <strong>${escapeHtml(safeFromName)}</strong> &bull; EduPulse CRM`,
+  });
 
-  // 1. Brevo Transactional Email API
+  // 1. Brevo Transactional Email API (Axios + PostgreSQL email_history logging)
   if (process.env.BREVO_API_KEY) {
-    const senderEmail = process.env.MAIL_FROM_EMAIL || process.env.BREVO_SENDER_EMAIL || safeReplyTo || 'admissions@edupulse.org';
-    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'accept': 'application/json',
-        'content-type': 'application/json',
-        'api-key': process.env.BREVO_API_KEY,
-      },
-      body: JSON.stringify({
-        sender: { name: safeFromName, email: senderEmail },
-        to: [{ email: cleanTo, name: toName || cleanTo }],
-        ...(safeReplyTo ? { replyTo: { email: safeReplyTo, name: safeFromName } } : {}),
-        subject,
-        textContent: body,
-        htmlContent: html,
-      }),
+    return sendBrevoEmail({
+      toEmail: cleanTo,
+      toName: toName || cleanTo,
+      subject,
+      htmlContent: html,
+      textContent: body,
+      senderName: safeFromName,
+      senderEmail: process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || safeReplyTo,
+      replyToEmail: safeReplyTo,
+      replyToName: safeFromName,
+      emailType: 'timeline_mail',
+      relatedEntityType: leadId ? 'lead' : null,
+      relatedEntityId: leadId,
     });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      return {
-        sent: false,
-        configured: true,
-        provider: 'brevo',
-        error: data?.message || `Brevo API error (${resp.status})`,
-      };
-    }
-    return {
-      sent: true,
-      configured: true,
-      provider: 'brevo',
-      messageId: data?.messageId || null,
-    };
   }
 
-  // 2. Resend API
+  // 2. Resend API fallback
   if (process.env.RESEND_API_KEY) {
     const senderEmail = process.env.MAIL_FROM_EMAIL || 'onboarding@resend.dev';
     const resp = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
       },
       body: JSON.stringify({
         from: `${safeFromName} <${senderEmail}>`,
@@ -137,7 +103,7 @@ export async function sendRealLeadEmail({
     };
   }
 
-  // 3. Gmail SMTP or Custom SMTP via Nodemailer
+  // 3. Gmail SMTP or Custom SMTP via Nodemailer fallback
   const smtpUser = process.env.GMAIL_USER || process.env.SMTP_USER;
   const smtpPass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
   const isGmail = Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);

@@ -195,6 +195,43 @@ test('Express app rejects unauthenticated private endpoints with 401 and sets He
   const adminRes = await invokeExpress({ method: 'GET', url: '/api/admin/users' });
   assert.equal(adminRes.status, 401);
 
+  const socialAdminGet = await invokeExpress({ method: 'GET', url: '/api/admin/social-integrations' });
+  assert.equal(socialAdminGet.status, 401);
+
+  const socialAdminPut = await invokeExpress({
+    method: 'PUT',
+    url: '/api/admin/social-integrations/whatsapp',
+    body: { enabled: true },
+  });
+  assert.equal(socialAdminPut.status, 401);
+
+  const badWebhook = await invokeExpress({ method: 'GET', url: '/api/webhooks/social/invalid_platform' });
+  assert.equal(badWebhook.status, 400);
+
+  const collegesGet = await invokeExpress({ method: 'GET', url: '/api/colleges' });
+  assert.equal(collegesGet.status, 401);
+
+  const collegeVisitPost = await invokeExpress({
+    method: 'POST',
+    url: '/api/colleges/visits',
+    body: { collegeId: 1, visitTitle: 'Campus Visit', visitDate: '2026-12-20' },
+  });
+  assert.equal(collegeVisitPost.status, 401);
+
+  const forgotBadEmail = await invokeExpress({
+    method: 'POST',
+    url: '/api/auth/forgot-password',
+    body: { email: 'not-an-email' },
+  });
+  assert.ok([400, 503].includes(forgotBadEmail.status));
+
+  const resetBadBody = await invokeExpress({
+    method: 'POST',
+    url: '/api/auth/reset-password',
+    body: { token: 'short', newPassword: '123' },
+  });
+  assert.ok([400, 503].includes(resetBadBody.status));
+
   const feesRes = await invokeExpress({ method: 'GET', url: '/api/fees' });
   assert.equal(feesRes.status, 401);
 

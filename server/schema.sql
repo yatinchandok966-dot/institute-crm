@@ -174,6 +174,132 @@ CREATE TABLE IF NOT EXISTS lead_timeline_messages (
 CREATE INDEX IF NOT EXISTS idx_lead_timeline_messages_lead_id
     ON lead_timeline_messages(lead_id, created_at DESC, id DESC);
 
+-- 9. Superadmin Social Media Integrations
+CREATE TABLE IF NOT EXISTS social_integrations (
+    id SERIAL PRIMARY KEY,
+    platform VARCHAR(30) UNIQUE NOT NULL,
+    display_name VARCHAR(100) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    account_name VARCHAR(160),
+    account_id VARCHAR(120),
+    business_id VARCHAR(120),
+    phone_or_handle VARCHAR(120),
+    access_token_enc TEXT,
+    webhook_verify_token_enc TEXT,
+    app_secret_enc TEXT,
+    auto_create_lead BOOLEAN NOT NULL DEFAULT TRUE,
+    default_course VARCHAR(150),
+    default_assignee VARCHAR(120) NOT NULL DEFAULT 'Admissions Desk',
+    default_priority VARCHAR(20) NOT NULL DEFAULT 'Warm',
+    sync_messages_to_timeline BOOLEAN NOT NULL DEFAULT TRUE,
+    settings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    connection_status VARCHAR(40) NOT NULL DEFAULT 'Not Configured',
+    last_tested_at TIMESTAMPTZ,
+    last_webhook_at TIMESTAMPTZ,
+    last_error TEXT,
+    updated_by INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS social_integration_logs (
+    id SERIAL PRIMARY KEY,
+    platform VARCHAR(30) NOT NULL,
+    event_type VARCHAR(50) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'success',
+    summary TEXT NOT NULL,
+    lead_id INT REFERENCES leads(id) ON DELETE SET NULL,
+    payload_preview JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_social_integration_logs_platform_created
+    ON social_integration_logs(platform, created_at DESC, id DESC);
+
+-- 10. Partner Colleges & College Visits
+CREATE TABLE IF NOT EXISTS partner_colleges (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(180) NOT NULL,
+    code VARCHAR(50),
+    college_type VARCHAR(60) NOT NULL DEFAULT 'Engineering',
+    city VARCHAR(100),
+    state VARCHAR(100),
+    address TEXT,
+    contact_person VARCHAR(120),
+    contact_designation VARCHAR(100),
+    contact_phone VARCHAR(30),
+    contact_email VARCHAR(150),
+    website VARCHAR(200),
+    partnership_status VARCHAR(40) NOT NULL DEFAULT 'Active',
+    mou_signed_date DATE,
+    student_strength INT DEFAULT 0,
+    assigned_coordinator VARCHAR(120) NOT NULL DEFAULT 'Admissions Desk',
+    notes TEXT,
+    created_by INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS college_visits (
+    id SERIAL PRIMARY KEY,
+    college_id INT NOT NULL REFERENCES partner_colleges(id) ON DELETE CASCADE,
+    visit_title VARCHAR(180) NOT NULL,
+    visit_type VARCHAR(60) NOT NULL DEFAULT 'Seminar / Workshop',
+    visit_date DATE NOT NULL,
+    visit_time VARCHAR(40),
+    visitor_name VARCHAR(120) NOT NULL DEFAULT 'Admissions Desk',
+    target_course VARCHAR(150),
+    status VARCHAR(30) NOT NULL DEFAULT 'Scheduled',
+    expected_students INT DEFAULT 0,
+    leads_generated INT DEFAULT 0,
+    outcome_notes TEXT,
+    next_follow_up_date DATE,
+    created_by INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_college_visits_college_date
+    ON college_visits(college_id, visit_date DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_college_visits_status_date
+    ON college_visits(status, visit_date ASC);
+
+-- 11. Email History & Password Reset Tokens
+CREATE TABLE IF NOT EXISTS email_history (
+    id BIGSERIAL PRIMARY KEY,
+    email_type VARCHAR(50) NOT NULL DEFAULT 'transactional',
+    recipient_email VARCHAR(150) NOT NULL,
+    recipient_name VARCHAR(150),
+    subject VARCHAR(255) NOT NULL,
+    status VARCHAR(30) NOT NULL,
+    provider VARCHAR(40) NOT NULL DEFAULT 'brevo',
+    message_id VARCHAR(255),
+    error_details TEXT,
+    related_entity_type VARCHAR(50),
+    related_entity_id VARCHAR(80),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_history_recipient_created
+    ON email_history(recipient_email, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_email_history_created_at
+    ON email_history(created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id INT NOT NULL REFERENCES crm_users(id) ON DELETE CASCADE,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    requested_ip INET,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_id
+    ON password_reset_tokens(user_id, expires_at DESC);
+
 -- =========================================================
 -- Sample Seed Data
 -- =========================================================
