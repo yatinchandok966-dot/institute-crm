@@ -457,13 +457,13 @@ export default function LeadsModule({
   return (
     <div className="p-4 sm:p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
       {/* 1. Header Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
               Leads & Inquiries
             </h1>
-            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
               {leads.length} Total Leads
             </span>
           </div>
@@ -472,17 +472,17 @@ export default function LeadsModule({
           </p>
         </div>
 
-        {/* Action Buttons (Table View Only - Pipeline View Removed) */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Action Buttons (Single Aligned Row on Desktop) */}
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
           {/* Recycle Bin */}
           {onOpenRecycleBin && (
             <button
               type="button"
               onClick={onOpenRecycleBin}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 border border-slate-300 hover:border-amber-300 text-xs font-bold rounded-lg shadow-2xs transition-all"
+              className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 border border-slate-300 hover:border-amber-300 text-xs font-bold rounded-lg shadow-2xs transition-all whitespace-nowrap shrink-0"
               title="Open Soft-Deleted Leads Recycle Bin"
             >
-              <Trash2 className="w-3.5 h-3.5 text-amber-600" />
+              <Trash2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span className="hidden sm:inline">Recycle Bin</span>
             </button>
           )}
@@ -490,20 +490,20 @@ export default function LeadsModule({
           {/* Import CSV */}
           <button
             onClick={() => setIsImportModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400"
+            className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400 whitespace-nowrap shrink-0"
             title="Bulk import leads from CSV"
           >
-            <Upload className="w-3.5 h-3.5 text-slate-600" />
+            <Upload className="w-3.5 h-3.5 text-slate-600 shrink-0" />
             <span className="hidden sm:inline">Import CSV</span>
           </button>
 
           {/* Export CSV */}
           <button
             onClick={() => handleExportCSV(false)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400"
+            className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400 whitespace-nowrap shrink-0"
             title="Export all leads to CSV"
           >
-            <Download className="w-3.5 h-3.5 text-slate-600" />
+            <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
             <span className="hidden sm:inline">Export CSV</span>
           </button>
 
@@ -511,9 +511,9 @@ export default function LeadsModule({
           {onOpenShareQR && (
             <button
               onClick={onOpenShareQR}
-              className="flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400"
+              className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs transition-all hover:border-slate-400 whitespace-nowrap shrink-0"
             >
-              <QrCode className="w-3.5 h-3.5 text-indigo-600" />
+              <QrCode className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span>QR Form</span>
             </button>
           )}
@@ -524,9 +524,9 @@ export default function LeadsModule({
               setEditingLead(null);
               setIsAddEditModalOpen(true);
             }}
-            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
+            className="h-9 inline-flex items-center gap-1.5 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all whitespace-nowrap shrink-0"
           >
-            <UserPlus className="w-4 h-4" />
+            <UserPlus className="w-4 h-4 shrink-0" />
             <span>Add Lead</span>
           </button>
         </div>
