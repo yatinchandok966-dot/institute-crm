@@ -549,7 +549,7 @@ authRouter.post('/forgot-password', forgotPasswordLimiter, validateBody(forgotPa
 
     const rawToken = generateRandomToken(32);
     const tokenHash = sha256Hex(rawToken);
-    const expiresMinutes = 30;
+    const expiresMinutes = 20;
 
     await pool.query(
       `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, requested_ip)

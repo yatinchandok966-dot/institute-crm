@@ -210,6 +210,11 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
       setResetToken('');
       setResetNewPassword('');
       setResetConfirmPassword('');
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('resetToken');
+        window.history.replaceState({}, '', url);
+      }
     } catch {
       setForgotError('Network error while resetting password.');
     } finally {
