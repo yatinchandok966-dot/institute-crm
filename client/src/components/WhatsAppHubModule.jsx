@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   QrCode,
   CheckCircle2,
@@ -41,11 +41,9 @@ const TEMPLATES = [
   }
 ];
 
-// Helper to safely extract leads & students from props OR localStorage
 function extractCrmArrays(data) {
   let leads = [];
   let students = [];
-  let admissions = [];
 
   if (Array.isArray(data?.recentLeads) && data.recentLeads.length > 0) {
     leads = data.recentLeads;
@@ -57,11 +55,6 @@ function extractCrmArrays(data) {
     students = data.students;
   }
 
-  if (Array.isArray(data?.admissions) && data.admissions.length > 0) {
-    admissions = data.admissions;
-  }
-
-  // Fallback: read directly from localStorage if props didn't include leads/students
   if (leads.length === 0 || students.length === 0) {
     try {
       for (let i = 0; i < localStorage.length; i++) {
@@ -82,18 +75,6 @@ function extractCrmArrays(data) {
           if (students.length === 0 && Array.isArray(parsed.students) && parsed.students.length > 0) {
             students = parsed.students;
           }
-          if (admissions.length === 0 && Array.isArray(parsed.admissions) && parsed.admissions.length > 0) {
-            admissions = parsed.admissions;
-          }
-        } else if (Array.isArray(parsed) && parsed.length > 0 && leads.length === 0) {
-          const sample = parsed[0];
-          if (
-            sample &&
-            (sample.phone || sample.mobile || sample.contact) &&
-            (sample.priority || sample.leadStatus || sample.source)
-          ) {
-            leads = parsed;
-          }
         }
       }
     } catch {
@@ -101,26 +82,38 @@ function extractCrmArrays(data) {
     }
   }
 
-  return { leads, students, admissions };
+  return { leads, students };
 }
 
 export default function WhatsAppHubModule({ data, showToast }) {
   const [gatewayStatus, setGatewayStatus] = useState('INITIALIZING');
   const [qrCode, setQrCode] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [liveLeads, setLiveLeads] = useState([]);
 
   const extracted = useMemo(() => extractCrmArrays(data), [data]);
 
-  const [baselineAdmissionIds] = useState(() => {
-    return new Set(extracted.admissions.map((a) => a.id));
-  });
-
-  const [initialLeadIds] = useState(() => {
-    return new Set(extracted.leads.map((l) => l.id));
-  });
-
-  const sentLeadIdsRef = useRef(new Set());
-  const sentAdmissionIdsRef = useRef(new Set());
+  // Fetch latest leads directly from backend API so newly added leads always appear immediately
+  useEffect(() => {
+    let active = true;
+    const loadFreshLeads = async () => {
+      try {
+        const res = await fetch(`${GATEWAY_URL}/api/leads`, { credentials: 'include' });
+        const json = await res.json();
+        if (active && json?.success && Array.isArray(json.data)) {
+          setLiveLeads(json.data);
+        }
+      } catch {
+        // fallback to extracted props/localStorage
+      }
+    };
+    loadFreshLeads();
+    const timer = setInterval(loadFreshLeads, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
 
   const [recipientGroup, setRecipientGroup] = useState('new-leads'); // 'new-leads' | 'due' | 'students'
   const [leadTempFilter, setLeadTempFilter] = useState('all'); // 'all' | 'hot' | 'warm' | 'cold'
@@ -131,40 +124,40 @@ export default function WhatsAppHubModule({ data, showToast }) {
   const [sending, setSending] = useState(false);
   const [bulkProgress, setBulkProgress] = useState('');
 
-  // Normalize phone field across different schemas (phone / mobile / contact)
   const getPhone = (item) => String(item?.phone || item?.mobile || item?.contact || '').trim();
 
-  // All available leads with a valid phone number
-  const allLeads = useMemo(() => {
-    return extracted.leads.filter((l) => getPhone(l).replace(/\D/g, '').length >= 10);
-  }, [extracted.leads]);
+  // Combine live API leads with props/localStorage fallback
+  const mergedLeads = useMemo(() => {
+    const base = liveLeads.length > 0 ? liveLeads : extracted.leads;
+    return base.filter((l) => getPhone(l).replace(/\D/g, '').length >= 10);
+  }, [liveLeads, extracted.leads]);
 
-  // Strictly show ONLY leads with "New" status (old/converted/closed leads stay blocked)
+  // Strictly show ONLY leads whose status is "New" (old/contacted/converted leads blocked)
   const newlyAddedLeads = useMemo(() => {
-    return allLeads.filter((l) => {
+    return mergedLeads.filter((l) => {
       const st = String(l.status || l.leadStatus || l.stage || '').toLowerCase();
       return l.isNew === true || st === 'new' || st === 'inquiry' || st === 'fresh';
     });
-  }, [allLeads]);
+  }, [mergedLeads]);
 
   const hotNewLeads = useMemo(
     () =>
       newlyAddedLeads.filter(
-        (l) => String(l.priority || l.leadPriority || l.temperature || l.status || '').toLowerCase() === 'hot'
+        (l) => String(l.priority || l.leadPriority || l.temperature || '').toLowerCase() === 'hot'
       ),
     [newlyAddedLeads]
   );
   const warmNewLeads = useMemo(
     () =>
       newlyAddedLeads.filter(
-        (l) => String(l.priority || l.leadPriority || l.temperature || l.status || '').toLowerCase() === 'warm'
+        (l) => String(l.priority || l.leadPriority || l.temperature || '').toLowerCase() === 'warm'
       ),
     [newlyAddedLeads]
   );
   const coldNewLeads = useMemo(
     () =>
       newlyAddedLeads.filter(
-        (l) => String(l.priority || l.leadPriority || l.temperature || l.status || '').toLowerCase() === 'cold'
+        (l) => String(l.priority || l.leadPriority || l.temperature || '').toLowerCase() === 'cold'
       ),
     [newlyAddedLeads]
   );
@@ -176,7 +169,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
     return newlyAddedLeads;
   }, [leadTempFilter, newlyAddedLeads, hotNewLeads, warmNewLeads, coldNewLeads]);
 
-  // Students & Pending Fee Students
   const students = extracted.students;
   const feeDueStudents = useMemo(
     () =>
@@ -194,7 +186,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
       ? feeDueStudents
       : students;
 
-  // Poll local backend every 3 seconds for live QR code & connection state
   const fetchGatewayStatus = async () => {
     try {
       const res = await fetch(`${GATEWAY_URL}/api/whatsapp/status`);
@@ -223,83 +214,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
       .replace(/\{course\}/g, contact.course || contact.interestedCourse || 'your course')
       .replace(/\{due\}/g, dueVal.toLocaleString('en-IN'));
   };
-
-  // Auto-send welcome message only when a brand new lead is added during active session
-  useEffect(() => {
-    if (gatewayStatus !== 'CONNECTED') return;
-    const brandNewLeads = newlyAddedLeads.filter(
-      (l) => getPhone(l) && !initialLeadIds.has(l.id) && !sentLeadIdsRef.current.has(l.id)
-    );
-    if (brandNewLeads.length === 0) return;
-
-    brandNewLeads.forEach(async (lead) => {
-      sentLeadIdsRef.current.add(lead.id);
-      const clean10 = getPhone(lead).replace(/\D/g, '').slice(-10);
-      if (clean10.length < 10) return;
-
-      const msg =
-        `Welcome to *Progressive Careers*! 🎓\n\n` +
-        `Hello *${lead.name || 'Student'}*,\n` +
-        `Thank you for inquiring about *${lead.course || lead.interestedCourse || 'our career programs'}*.\n` +
-        `Our academic counselor will connect with you shortly to schedule your free demo session.\n\n` +
-        `— *EduPulse Admissions Desk*`;
-
-      try {
-        const res = await fetch(`${GATEWAY_URL}/api/whatsapp/send`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: clean10, message: msg })
-        });
-        const json = await res.json();
-        if (json.success && showToast) {
-          showToast(`Welcome WhatsApp sent to ${lead.name} (${clean10})`, 'success');
-        }
-      } catch {
-        // ignore
-      }
-    });
-  }, [newlyAddedLeads, initialLeadIds, gatewayStatus, showToast]);
-
-  // Auto-send admission confirmation directly to the exact phone number entered during Admission
-  useEffect(() => {
-    if (gatewayStatus !== 'CONNECTED') return;
-    const newAdmissions = extracted.admissions.filter(
-      (a) => getPhone(a) && !baselineAdmissionIds.has(a.id) && !sentAdmissionIdsRef.current.has(a.id)
-    );
-    if (newAdmissions.length === 0) return;
-
-    newAdmissions.forEach(async (adm) => {
-      sentAdmissionIdsRef.current.add(adm.id);
-      const clean10 = getPhone(adm).replace(/\D/g, '').slice(-10);
-      if (clean10.length < 10) return;
-
-      const paid = Number(adm.admissionFeePaid ?? adm.paidFee ?? 0).toLocaleString('en-IN');
-      const due = Number(adm.feeDue ?? adm.dueFee ?? 0).toLocaleString('en-IN');
-      const msg =
-        `Admission Confirmed! ✅\n\n` +
-        `Dear *${adm.studentName || adm.name || 'Student'}*,\n` +
-        `Welcome to *Progressive Careers*! Your admission is confirmed.\n\n` +
-        `🆔 *Admission No:* ${adm.admissionNo || 'Confirmed'}\n` +
-        `📚 *Course:* ${adm.course || 'Enrolled Program'}\n` +
-        `⏰ *Batch:* ${adm.batch || 'Assigned Cohort'}\n` +
-        `💳 *Fee Paid:* ₹${paid}\n` +
-        `📌 *Pending Balance:* ₹${due}`;
-
-      try {
-        const res = await fetch(`${GATEWAY_URL}/api/whatsapp/send`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: clean10, message: msg })
-        });
-        const json = await res.json();
-        if (json.success && showToast) {
-          showToast(`Admission WhatsApp sent to ${adm.studentName} (${clean10})`, 'success');
-        }
-      } catch {
-        // ignore
-      }
-    });
-  }, [extracted.admissions, baselineAdmissionIds, gatewayStatus, showToast]);
 
   const handleRestartGateway = async () => {
     setIsRefreshing(true);
@@ -416,7 +330,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
         lastErr = err.message || 'Server connection failed';
       }
 
-      // 2-second safe delay between messages so WhatsApp/Baileys doesn't drop or block
       if (i < filteredNewLeads.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
@@ -487,7 +400,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
     }
   };
 
-  const blockedOldLeadsCount = Math.max(0, allLeads.length - newlyAddedLeads.length);
+  const blockedOldLeadsCount = Math.max(0, mergedLeads.length - newlyAddedLeads.length);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -715,7 +628,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
                   const ph = getPhone(c);
                   return (
                     <option key={c.id || idx} value={ph}>
-                      {c.name} ({ph})
+                      {c.name || 'Lead'} ({ph})
                       {recipientGroup === 'due' ? ` - Due: ₹${dueVal.toLocaleString('en-IN')}` : ''}
                     </option>
                   );
