@@ -164,7 +164,8 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
         return;
       }
       setResetTokenSent(true);
-      setForgotSuccess(`Reset token sent to ${targetEmail} via email. Check your inbox.`);
+      setResetToken('');
+      setForgotSuccess(`Reset token sent to ${targetEmail} via Brevo email. Check your inbox.`);
     } catch {
       setForgotError('Network error while sending reset token.');
     } finally {
@@ -592,10 +593,12 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
                   </label>
                   <input
                     type="text"
+                    name="crm_reset_token"
+                    autoComplete="off"
                     required
                     value={resetToken}
                     onChange={(e) => setResetToken(e.target.value)}
-                    placeholder="Paste reset token"
+                    placeholder="Paste reset token from email"
                     className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
