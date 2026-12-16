@@ -4,6 +4,7 @@ import {
   UserPlus,
   UserCheck,
   BookOpen,
+  Layers,
   GraduationCap,
   CreditCard,
   School,
@@ -16,35 +17,40 @@ import {
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
-  const role = currentUser?.role || 'counselor';
+  const role = (currentUser?.role || 'director').toLowerCase();
+
   const sections = [
     {
       title: 'RECRUITMENT & ADMISSIONS',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'counselor'] },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'counselor'] },
-        { id: 'whatsapp', label: 'WhatsApp Hub', icon: MessageSquareText, roles: ['director', 'counselor'] }
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus },
+        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck }
       ]
     },
     {
       title: 'ACADEMIC OPERATIONS',
       items: [
-        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'counselor', 'trainer'] },
-        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck, roles: ['director', 'trainer'] }
+        { id: 'courses', label: 'Courses & Syllabus', icon: BookOpen },
+        { id: 'batches', label: 'Batches & Timings', icon: Layers },
+        { id: 'trainers', label: 'Trainers / Faculty', icon: Users },
+        { id: 'students', label: 'Students Directory', icon: GraduationCap },
+        { id: 'attendance', label: 'Attendance', icon: ClipboardCheck }
       ]
     },
     {
       title: 'FINANCE & BILLING',
       items: [
-        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'counselor'] }
+        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard }
+      ]
+    },
+    {
+      title: 'COMMUNICATION & WORKFLOWS',
+      items: [
+        { id: 'whatsapp', label: 'Automation', icon: MessageSquareText }
       ]
     }
-  ]
-    .map((sec) => ({ ...sec, items: sec.items.filter((it) => it.roles.includes(role)) }))
-    .filter((sec) => sec.items.length > 0);
+  ];
 
   const initials = (currentUser?.name || 'Staff')
     .split(' ')
@@ -123,7 +129,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         </div>
 
         <div className="flex items-center gap-1.5">
-          {role === 'director' && onOpenUsersAdmin && (
+          {onOpenUsersAdmin && (
             <button
               type="button"
               onClick={onOpenUsersAdmin}

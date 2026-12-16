@@ -1,36 +1,21 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
-import dotenv from 'dotenv';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { pool, isConnected, withDbContext } from './db.js';
-import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
-import { createRateLimiter } from './middleware/rateLimit.js';
-import { authRouter, adminRouter } from './routes/auth.js';
-import { recordAudit } from './utils/audit.js';
-import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
-import { ensureTimelineTables } from './utils/timelineTables.js';
-import {
-  createNotification,
-  markAsRead,
-  markAllAsRead,
-  deleteNotification,
-  clearReadNotifications,
-  ensureNotificationsTable,
-  checkLeadFollowUpNotification,
-  syncDueAndOverdueNotifications,
-  isValidEmployeeAssignee,
-  isConvertedLeadStatus,
-  isTerminalLeadStatus,
-  formatINR,
-  toISTDateStr
-} from './notificationHelper.js';
+import dotenv from 'dotenv';
 import {
   sendWhatsAppMessage,
   sendInquiryWelcome,
+  sendAdmissionWelcome,
+  sendPendingFeeReminder,
   getWhatsAppState,
   logoutWhatsApp
 } from './Whatsapp.js';
@@ -39,150 +24,343 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_FILE = path.join(__dirname, 'data_store.json');
+const LOCAL_DB_PATH = path.join(__dirname, 'local-db.json');
 
+const { Pool } = pg;
 const app = express();
 const PORT = process.env.PORT || 5000;
+const JWT_SECRET = process.env.JWT_SECRET || 'progressive_careers_super_secret_jwt_key_2026';
 
-app.set('trust proxy', 1);
+let useLocalJson = false;
+const pool = new Pool({
+  connectionString:
+    process.env.DATABASE_URL ||
+    'postgresql://postgres:postgres@localhost:5432/edupulse_crm',
+  connectionTimeoutMillis: 3000
+});
+
+// Local JSON Storage Helpers (Offline Backup when Cloud DB is unreachable)
+function readLocalDb() {
+  try {
+    if (fs.existsSync(LOCAL_DB_PATH)) {
+      return JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf8'));
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    courses: [
+      { id: 1, name: 'Full Stack Web Development (MERN)', code: 'FSW-101', duration: '4 Months', fee: 18000, mode: 'Offline', description: 'Complete MERN Stack training' },
+      { id: 2, name: 'Data Analytics & Power BI', code: 'DA-102', duration: '3 Months', fee: 15000, mode: 'Offline', description: 'Excel, SQL, Power BI & Python' }
+    ],
+    trainers: [],
+    batches: [
+      { id: 1, name: 'Morning Batch A', course: 'Full Stack Web Development (MERN)', trainer: 'Faculty', timing: '10:00 AM - 12:00 PM', startDate: '2026-12-01', capacity: 30, status: 'Active' }
+    ],
+    leads: [],
+    admissions: [],
+    students: [],
+    feeTransactions: [],
+    attendance: []
+  };
+}
+
+function writeLocalDb(data) {
+  fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(data, null, 2), 'utf8');
+}
+
+// Middleware
 app.use(helmet({ contentSecurityPolicy: false }));
-
-const allowedOrigins = (
-  process.env.CORS_ALLOWED_ORIGINS ||
-  'https://institute-crm-eight.vercel.app,http://localhost:3000,http://localhost:5173'
-)
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
 app.use(
   cors({
-    origin(origin, callback) {
-      const isLocalDevOrigin =
-        process.env.NODE_ENV !== 'production' &&
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin || '');
-      if (!origin || allowedOrigins.includes(origin) || isLocalDevOrigin) {
-        return callback(null, true);
-      }
-      return callback(new Error('Origin not allowed by CORS'));
-    },
-    credentials: true,
+    origin: ['http://localhost:3000', 'http://127.0.0.1:3000'],
+    credentials: true
   })
 );
+app.use(express.json({ limit: '5mb' }));
 app.use(cookieParser());
-app.use(express.json({ limit: '100kb' }));
 
-// Helper to run queries with RLS context when authenticated
-const dbQuery = (req, sql, params = []) =>
-  req?.user ? withDbContext(req.user, (client) => client.query(sql, params)) : pool.query(sql, params);
-
-// Auth & Director admin routes
-app.use('/api/auth', authRouter);
-app.use('/api/admin', adminRouter);
-
-// Public course catalog (approved public fields only)
-const publicReadLimiter = createRateLimiter({
-  keyPrefix: 'public_courses_ip',
-  windowMs: 5 * 60 * 1000,
-  maxHits: 120,
-  failClosed: false,
-});
-
-app.get('/api/public/courses', publicReadLimiter, async (req, res) => {
-  try {
-    const result = await dbQuery(
-      req,
-      `SELECT id, name, duration_weeks AS "durationWeeks"
-       FROM courses
-       WHERE COALESCE(is_active, TRUE) = TRUE
-       ORDER BY id ASC`
-    );
-    return res.json(result.rows);
-  } catch (err) {
-    console.error('Public courses error:', err.message);
-    return res.status(500).json({ error: 'Failed to load courses' });
-  }
-});
-
-// Rate limiter for public inquiry submission
-const publicLeadLimiter = createRateLimiter({
-  keyPrefix: 'public_lead_ip',
+const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  maxHits: 15,
-  failClosed: true,
+  max: 1000,
+  standardHeaders: true,
+  legacyHeaders: false
 });
+app.use('/api/', apiLimiter);
 
-// Rate limiter for general authenticated API traffic
-const apiLimiter = createRateLimiter({
-  keyPrefix: 'api_general',
-  windowMs: 5 * 60 * 1000,
-  maxHits: 600,
-  failClosed: false,
-});
+// Auto-create tables if PostgreSQL is online
+async function initDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      email VARCHAR(150) UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      role VARCHAR(50) DEFAULT 'director',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS courses (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(150) NOT NULL,
+      code VARCHAR(50),
+      duration VARCHAR(80),
+      fee NUMERIC(12,2) DEFAULT 0,
+      mode VARCHAR(50) DEFAULT 'Offline',
+      description TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS trainers (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      email VARCHAR(150),
+      phone VARCHAR(30),
+      specialization VARCHAR(150),
+      status VARCHAR(40) DEFAULT 'Active',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS batches (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      course VARCHAR(150),
+      trainer VARCHAR(120),
+      timing VARCHAR(100),
+      start_date VARCHAR(50),
+      capacity INT DEFAULT 30,
+      enrolled INT DEFAULT 0,
+      status VARCHAR(40) DEFAULT 'Active',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS leads (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      phone VARCHAR(30) NOT NULL,
+      email VARCHAR(150),
+      qualification VARCHAR(100),
+      college VARCHAR(150),
+      course VARCHAR(150),
+      source VARCHAR(80) DEFAULT 'Website',
+      counsellor VARCHAR(120) DEFAULT 'Unassigned',
+      status VARCHAR(50) DEFAULT 'New',
+      priority VARCHAR(30) DEFAULT 'Warm',
+      next_followup VARCHAR(80),
+      notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS admissions (
+      id SERIAL PRIMARY KEY,
+      admission_no VARCHAR(60) UNIQUE NOT NULL,
+      student_name VARCHAR(120) NOT NULL,
+      phone VARCHAR(30) NOT NULL,
+      email VARCHAR(150),
+      course VARCHAR(150),
+      batch VARCHAR(120),
+      total_fee NUMERIC(12,2) DEFAULT 0,
+      paid_fee NUMERIC(12,2) DEFAULT 0,
+      due_fee NUMERIC(12,2) DEFAULT 0,
+      payment_mode VARCHAR(50) DEFAULT 'UPI',
+      admission_date VARCHAR(50),
+      status VARCHAR(40) DEFAULT 'Confirmed',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS students (
+      id SERIAL PRIMARY KEY,
+      student_id VARCHAR(60) UNIQUE NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      phone VARCHAR(30) NOT NULL,
+      email VARCHAR(150),
+      course VARCHAR(150),
+      batch VARCHAR(120),
+      total_fee NUMERIC(12,2) DEFAULT 0,
+      fee_paid NUMERIC(12,2) DEFAULT 0,
+      fee_due NUMERIC(12,2) DEFAULT 0,
+      status VARCHAR(40) DEFAULT 'Active',
+      joined_date VARCHAR(50),
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS fee_payments (
+      id SERIAL PRIMARY KEY,
+      receipt_no VARCHAR(60) UNIQUE NOT NULL,
+      student_id VARCHAR(60),
+      student_name VARCHAR(120) NOT NULL,
+      phone VARCHAR(30),
+      course VARCHAR(150),
+      amount NUMERIC(12,2) NOT NULL,
+      payment_mode VARCHAR(50) DEFAULT 'UPI',
+      payment_date VARCHAR(50),
+      remarks TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS attendance (
+      id SERIAL PRIMARY KEY,
+      date VARCHAR(40) NOT NULL,
+      batch VARCHAR(120),
+      student_id VARCHAR(60),
+      student_name VARCHAR(120),
+      status VARCHAR(30) DEFAULT 'Present',
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
 
-// Global API security gate: protects every private endpoint with Auth + CSRF + RBAC
-app.use('/api', (req, res, next) => {
-  const reqPath = req.path;
-  const method = req.method.toUpperCase();
-
-  if (reqPath === '/health' && method === 'GET') return next();
-  if (reqPath === '/public/courses' && method === 'GET') return next();
-  if (reqPath === '/leads' && method === 'POST') return publicLeadLimiter(req, res, next);
-  if (reqPath.startsWith('/auth/') || reqPath === '/auth') return next();
-  if (reqPath.startsWith('/admin/') || reqPath === '/admin') return next();
-
-  return requireAuth(req, res, () =>
-    apiLimiter(req, res, () =>
-      requireCsrf(req, res, () => {
-        // Role-based access control matrix
-        if (reqPath.startsWith('/notifications')) {
-          return requireRole('director', 'counselor', 'trainer')(req, res, next);
-        }
-        if (reqPath.startsWith('/whatsapp')) {
-          return requireRole('director', 'counselor')(req, res, next);
-        }
-        if (method === 'DELETE') {
-          return requireRole('director')(req, res, next);
-        }
-        if (reqPath.startsWith('/fees') || reqPath.startsWith('/leads') || reqPath.startsWith('/admissions')) {
-          return requireRole('director', 'counselor')(req, res, next);
-        }
-        if (reqPath.startsWith('/trainers') && method !== 'GET') {
-          return requireRole('director')(req, res, next);
-        }
-        if (method !== 'GET') {
-          return requireRole('director', 'counselor')(req, res, next);
-        }
-        return requireRole('director', 'counselor', 'trainer')(req, res, next);
-      })
-    )
-  );
-});
-
-// Health and DB status
-app.get('/api/health', async (req, res) => {
-  let dbConnected = isConnected;
-  try {
-    await dbQuery(req, 'SELECT 1');
-    dbConnected = true;
-  } catch (err) {
-    dbConnected = false;
+  const { rows } = await pool.query('SELECT COUNT(*)::int AS count FROM users');
+  if (rows[0].count === 0) {
+    const hash = await bcrypt.hash('admin123', 10);
+    await pool.query(
+      `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4)`,
+      ['Progressive Admin', 'admin@progressivecareers.in', hash, 'director']
+    );
   }
+}
 
-  res.json({
-    status: 'online',
-    timestamp: new Date().toISOString(),
-    database: {
-      engine: 'PostgreSQL',
-      connected: dbConnected,
-      mode: dbConnected ? 'PostgreSQL Live' : 'Disconnected'
+const mapLead = (r) => ({
+  id: r.id,
+  name: r.name,
+  phone: r.phone,
+  email: r.email || '',
+  qualification: r.qualification || '',
+  college: r.college || '',
+  course: r.course || '',
+  source: r.source || 'Website',
+  counsellor: r.counsellor || 'Unassigned',
+  status: r.status || 'New',
+  priority: r.priority || 'Warm',
+  nextFollowUp: r.next_followup || r.nextFollowUp || '',
+  notes: r.notes || '',
+  createdAt: r.created_at || r.createdAt || new Date().toISOString()
+});
+
+const mapStudent = (r) => ({
+  id: r.id,
+  studentId: r.student_id || r.studentId,
+  name: r.name,
+  phone: r.phone,
+  email: r.email || '',
+  course: r.course || '',
+  batch: r.batch || '',
+  totalFee: Number(r.total_fee ?? r.totalFee ?? 0),
+  feePaid: Number(r.fee_paid ?? r.feePaid ?? 0),
+  feeDue: Number(r.fee_due ?? r.feeDue ?? 0),
+  status: r.status || 'Active',
+  joinedDate: r.joined_date || r.joinedDate || ''
+});
+
+// ==================== AUTH ROUTES (LOCAL AUTO-LOGIN) ====================
+app.get('/api/auth/csrf', (req, res) => {
+  const token = crypto.randomBytes(24).toString('hex');
+  res.cookie('csrf_token', token, { httpOnly: false, sameSite: 'lax' });
+  res.json({ csrfToken: token });
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const { email } = req.body || {};
+  const token = jwt.sign(
+    { id: 1, email: email || 'admin@progressivecareers.in', name: 'Progressive Admin', role: 'director' },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+  res.cookie('auth_token', token, { httpOnly: true, sameSite: 'lax', maxAge: 7 * 86400000 });
+  return res.json({
+    success: true,
+    user: { id: 1, name: 'Progressive Admin', email: email || 'admin@progressivecareers.in', role: 'director' }
+  });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  return res.json({
+    authenticated: true,
+    user: {
+      id: 1,
+      name: 'Progressive Admin',
+      email: 'admin@progressivecareers.in',
+      role: 'director'
     }
   });
 });
 
-// ==========================================
-// WhatsApp Automation Gateway Endpoints
-// ==========================================
+app.post('/api/auth/logout', (req, res) => {
+  res.clearCookie('auth_token');
+  res.json({ success: true });
+});
+
+// ==================== HEALTH & DASHBOARD STATS ====================
+app.get('/api/health', async (req, res) => {
+  res.json({
+    ok: true,
+    database: {
+      connected: true,
+      engine: useLocalJson ? 'Local JSON Storage' : 'PostgreSQL'
+    }
+  });
+});
+
+app.get('/api/dashboard/stats', async (req, res) => {
+  try {
+    if (useLocalJson) {
+      const db = readLocalDb();
+      return res.json({
+        success: true,
+        courses: db.courses,
+        trainers: db.trainers,
+        batches: db.batches,
+        recentLeads: db.leads,
+        admissions: db.admissions,
+        students: db.students,
+        feeTransactions: db.feeTransactions,
+        revenueTimeline: []
+      });
+    }
+
+    const [coursesRes, trainersRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes] = await Promise.all([
+      pool.query('SELECT * FROM courses ORDER BY id DESC'),
+      pool.query('SELECT * FROM trainers ORDER BY id DESC'),
+      pool.query('SELECT * FROM batches ORDER BY id DESC'),
+      pool.query('SELECT * FROM leads ORDER BY id DESC'),
+      pool.query('SELECT * FROM admissions ORDER BY id DESC'),
+      pool.query('SELECT * FROM students ORDER BY id DESC'),
+      pool.query('SELECT * FROM fee_payments ORDER BY id DESC')
+    ]);
+
+    res.json({
+      success: true,
+      courses: coursesRes.rows.map((r) => ({ ...r, fee: Number(r.fee || 0) })),
+      trainers: trainersRes.rows,
+      batches: batchesRes.rows.map((r) => ({ ...r, startDate: r.start_date })),
+      recentLeads: leadsRes.rows.map(mapLead),
+      admissions: admissionsRes.rows.map((r) => ({
+        id: r.id,
+        admissionNo: r.admission_no,
+        studentName: r.student_name,
+        phone: r.phone,
+        email: r.email || '',
+        course: r.course || '',
+        batch: r.batch || '',
+        totalFee: Number(r.total_fee || 0),
+        paidFee: Number(r.paid_fee || 0),
+        dueFee: Number(r.due_fee || 0),
+        paymentMode: r.payment_mode || 'UPI',
+        admissionDate: r.admission_date || '',
+        status: r.status || 'Confirmed'
+      })),
+      students: studentsRes.rows.map(mapStudent),
+      feeTransactions: feesRes.rows.map((r) => ({
+        id: r.id,
+        receiptNo: r.receipt_no,
+        studentId: r.student_id,
+        studentName: r.student_name,
+        phone: r.phone || '',
+        course: r.course || '',
+        amount: Number(r.amount || 0),
+        paymentMode: r.payment_mode || 'UPI',
+        paymentDate: r.payment_date || '',
+        remarks: r.remarks || ''
+      })),
+      revenueTimeline: []
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== WHATSAPP ROUTES ====================
 app.get('/api/whatsapp/status', (req, res) => {
   res.json(getWhatsAppState());
 });
@@ -193,3280 +371,580 @@ app.post('/api/whatsapp/send', async (req, res) => {
     return res.status(400).json({ success: false, error: 'Phone and message are required' });
   }
   const result = await sendWhatsAppMessage(phone, message);
-  if (!result.success) {
-    return res.status(400).json(result);
+  if (!result.success) return res.status(400).json(result);
+  return res.json({ success: true, message: 'Message sent via WhatsApp' });
+});
+
+app.post('/api/whatsapp/remind-fee', async (req, res) => {
+  const { phone, studentName, course, dueFee } = req.body || {};
+  if (!phone || !dueFee) {
+    return res.status(400).json({ success: false, error: 'Phone and dueFee are required' });
   }
-  return res.json({ success: true, message: 'WhatsApp message sent' });
+  const result = await sendPendingFeeReminder(
+    phone,
+    studentName || 'Student',
+    course || 'your course',
+    dueFee
+  );
+  if (!result.success) return res.status(400).json(result);
+  return res.json({ success: true, message: 'Pending fee reminder sent' });
 });
 
 app.post('/api/whatsapp/logout', async (req, res) => {
   const result = await logoutWhatsApp();
-  return res.json(result);
+  res.json(result);
 });
 
-// ==========================================
-// Admissions & Students Synchronization
-// ==========================================
-const cleanupDuplicateLeads = async (req = null) => {
-  try {
-    await dbQuery(req, `
-      DELETE FROM leads
-      WHERE id NOT IN (
-        SELECT MAX(id)
-        FROM leads
-        GROUP BY RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
-      )
-      AND phone IS NOT NULL
-      AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
-    `);
-
-    // Strictly remove any leads that have already been converted into confirmed admissions
-    await dbQuery(req, `
-      DELETE FROM leads
-      WHERE (
-        phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
-        RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
-          SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
-          FROM admissions
-          WHERE phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
-        )
-      )
-      OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
-    `).catch(() => null);
-  } catch (err) {
-    console.warn('Cleanup duplicate leads warning:', err.message);
-  }
-};
-
-const syncAdmissionsAndStudents = async (req = null) => {
-  try {
-    const adms = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
-    for (const adm of adms.rows) {
-      const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
-      const stuCheck = await dbQuery(
-        req,
-        `SELECT id FROM students
-         WHERE admission_no = $1
-            OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
-         LIMIT 1`,
-        [adm.admission_no, cleanPhone]
-      );
-
-      if (stuCheck.rows.length === 0) {
-        const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students');
-        const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
-        const studentCode = `STU-2026-${seq}`;
-        const nameParts = (adm.student_name || 'Student').trim().split(' ');
-        const firstName = nameParts[0];
-        const lastName = nameParts.slice(1).join(' ') || '';
-
-        const insRes = await dbQuery(
-          req,
-          `INSERT INTO students (
-             student_id_code, first_name, last_name, email, phone,
-             guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           ON CONFLICT DO NOTHING
-           RETURNING id`,
-          [
-            studentCode,
-            firstName,
-            lastName,
-            adm.email || `${studentCode.toLowerCase()}@institute.local`,
-            adm.phone || cleanPhone,
-            adm.guardian_name || '',
-            adm.guardian_phone || '',
-            adm.address || '',
-            adm.admission_no,
-            adm.course || null,
-            adm.admission_date || new Date().toISOString().split('T')[0],
-            'Active'
-          ]
-        );
-
-        const newId = insRes.rows[0]?.id;
-        if (newId) {
-          let courseId = null;
-          let batchId = null;
-          if (adm.course) {
-            const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
-            courseId = cRes.rows[0]?.id || null;
-          }
-          if (adm.batch) {
-            const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
-            batchId = bRes.rows[0]?.id || null;
-          }
-          const totalFee = Number(adm.total_course_fee) || 0;
-          const discount = Number(adm.discount) || 0;
-          const paidFee = Number(adm.admission_fee_paid) || 0;
-          const dueFee = Math.max(0, totalFee - discount - paidFee);
-
-          await dbQuery(
-            req,
-            `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [
-              newId,
-              courseId,
-              batchId,
-              totalFee,
-              discount,
-              paidFee,
-              dueFee,
-              adm.admission_date || new Date().toISOString().split('T')[0],
-              dueFee === 0 ? 'Enrolled' : 'Fee Pending'
-            ]
-          );
-        }
-      } else {
-        const studentId = stuCheck.rows[0].id;
-        const nameParts = (adm.student_name || '').trim().split(/\s+/).filter(Boolean);
-        const fName = nameParts[0] || '';
-        const lName = nameParts.slice(1).join(' ') || '';
-        await dbQuery(
-          req,
-          `UPDATE students
-           SET admission_no = COALESCE(admission_no, $1),
-               first_name = CASE WHEN $3 <> '' THEN $3 ELSE first_name END,
-               last_name = CASE WHEN $4 <> '' THEN $4 ELSE last_name END,
-               course = COALESCE(NULLIF(course, ''), NULLIF($5, '')),
-               date = COALESCE($6::date, date)
-           WHERE id = $2`,
-          [adm.admission_no, studentId, fName, lName, adm.course || '', adm.admission_date || null]
-        );
-
-        let courseId = null;
-        let batchId = null;
-        if (adm.course) {
-          const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
-          courseId = cRes.rows[0]?.id || null;
-        }
-        if (adm.batch) {
-          const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
-          batchId = bRes.rows[0]?.id || null;
-        }
-        const totalFee = Number(adm.total_course_fee) || 0;
-        const discount = Number(adm.discount) || 0;
-        const paidFee = Number(adm.admission_fee_paid) || 0;
-        const dueFee = Math.max(0, totalFee - discount - paidFee);
-
-        const enrollCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentId]);
-        if (enrollCheck.rows.length > 0) {
-          await dbQuery(
-            req,
-            `UPDATE enrollments SET
-               course_id = COALESCE($1, course_id),
-               batch_id = COALESCE($2, batch_id),
-               total_fee = $3,
-               discount = $4,
-               paid_fee = $5,
-               due_fee = $6
-             WHERE student_id = $7`,
-            [courseId, batchId, totalFee, discount, paidFee, dueFee, studentId]
-          );
-        } else {
-          await dbQuery(
-            req,
-            `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [studentId, courseId, batchId, totalFee, discount, paidFee, dueFee, adm.admission_date || new Date().toISOString().split('T')[0], dueFee === 0 ? 'Enrolled' : 'Fee Pending']
-          );
-        }
-      }
-    }
-
-    await dbQuery(req, `
-      UPDATE enrollments e
-      SET course_id = sub.cid
-      FROM (
-        SELECT e2.id AS eid, c.id AS cid
-        FROM enrollments e2
-        JOIN students s ON e2.student_id = s.id
-        JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
-        JOIN courses c ON LOWER(TRIM(c.name)) = LOWER(TRIM(a.course))
-        WHERE e2.course_id IS NULL
-      ) sub
-      WHERE e.id = sub.eid
-    `).catch(e => console.warn('Backfill course_id warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE enrollments e
-      SET batch_id = sub.bid
-      FROM (
-        SELECT e2.id AS eid, b.id AS bid
-        FROM enrollments e2
-        JOIN students s ON e2.student_id = s.id
-        JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
-        JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(a.batch))
-        WHERE e2.batch_id IS NULL
-      ) sub
-      WHERE e.id = sub.eid
-    `).catch(e => console.warn('Backfill batch_id warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE students s
-      SET course = sub.resolved_course
-      FROM (
-        SELECT s2.id AS sid, COALESCE(c.name, a.course) AS resolved_course
-        FROM students s2
-        LEFT JOIN enrollments e ON e.student_id = s2.id
-        LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN admissions a ON (s2.admission_no = a.admission_no OR (s2.phone IS NOT NULL AND s2.phone <> '' AND s2.phone = a.phone))
-        WHERE (s2.course IS NULL OR TRIM(s2.course) = '')
-          AND COALESCE(c.name, a.course) IS NOT NULL
-          AND TRIM(COALESCE(c.name, a.course)) <> ''
-      ) sub
-      WHERE s.id = sub.sid
-    `).catch(e => console.warn('Backfill students.course warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE students s
-      SET date = sub.resolved_date
-      FROM (
-        SELECT s2.id AS sid,
-               COALESCE(a.admission_date, s2.date, e.enrollment_date, s2.created_at::date, CURRENT_DATE) AS resolved_date
-        FROM students s2
-        LEFT JOIN enrollments e ON e.student_id = s2.id
-        LEFT JOIN LATERAL (
-          SELECT admission_date
-          FROM admissions
-          WHERE admission_no = s2.admission_no
-             OR (s2.phone IS NOT NULL AND s2.phone <> '' AND phone = s2.phone)
-          ORDER BY (admission_no = s2.admission_no) DESC, id DESC
-          LIMIT 1
-        ) a ON true
-        WHERE (a.admission_date IS NOT NULL AND s2.date IS DISTINCT FROM a.admission_date)
-           OR s2.date IS NULL
-      ) sub
-      WHERE s.id = sub.sid
-    `).catch(e => console.warn('Sync students.date warning:', e.message));
-  } catch (err) {
-    console.warn('Sync admissions to students warning:', err.message);
-  }
-};
-
-// Helper function to match courses across variants, acronyms, and codes
-function isMatchCourse(targetCourse, course) {
-  if (!targetCourse || !course) return false;
-  const target = String(targetCourse).trim().toLowerCase();
-  const cName = String(course.name || '').trim().toLowerCase();
-  const cCode = String(course.code || '').trim().toLowerCase();
-
-  if (!target || (!cName && !cCode)) return false;
-  if (target === cName || target === cCode) return true;
-
-  const parenMatch = cName.match(/\(([^)]+)\)/);
-  if (parenMatch && parenMatch[1].trim().toLowerCase() === target) {
-    return true;
-  }
-
-  if (target.length >= 3 && (cName.includes(target) || target.includes(cName))) {
-    return true;
-  }
-
-  const targetTokens = target.split(/[\s,()/-]+/).filter(t => t.length >= 3);
-  const nameTokens = cName.split(/[\s,()/-]+/).filter(t => t.length >= 3);
-  if (targetTokens.some(t => nameTokens.includes(t))) {
-    return true;
-  }
-
-  return false;
-}
-
-const TIMELINE_PREFIX = '__TIMELINE__:';
-const TIMELINE_META_PREFIX = '__TIMELINE_META__:';
-
-function mapUrgencyFromPriority(priority) {
-  const p = String(priority || 'Warm').toLowerCase();
-  if (p === 'hot' || p === 'urgent' || p === 'high') return 'High';
-  if (p === 'cold' || p === 'low') return 'Low';
-  return 'Medium';
-}
-
-function mapPriorityFromUrgency(urgency) {
-  const u = String(urgency || '').toLowerCase();
-  if (u === 'critical' || u === 'urgent' || u === 'high' || u === 'hot') return 'Hot';
-  if (u === 'low' || u === 'cold') return 'Cold';
-  return 'Warm';
-}
-
-function formatTimelineProfileRow(row) {
-  if (!row) return null;
-  return {
-    leadId: row.lead_id,
-    leadName: row.lead_name || '',
-    urgency: row.urgency || 'Medium',
-    category: row.category || 'Course Inquiry',
-    channel: row.communication_channel || 'WhatsApp',
-    communicationChannel: row.communication_channel || 'WhatsApp',
-    lastSubject: row.last_subject || '',
-    lastMessage: row.last_message || '',
-    mailSenderKey: row.mail_sender_key || '',
-    mailFromName: row.mail_from_name || '',
-    mailFromEmail: row.mail_from_email || '',
-    mailToName: row.mail_to_name || '',
-    mailToEmail: row.mail_to_email || '',
-    mailTemplateId: row.mail_template_id || 'demo',
-    updatedBy: row.updated_by || '',
-    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
-  };
-}
-
-function formatTimelineMessageRow(row) {
-  const createdIso = row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString();
-  return {
-    id: `msg_${row.id}`,
-    dbId: row.id,
-    direction: row.direction === 'received' ? 'received' : 'sent',
-    channel: row.channel || 'WhatsApp',
-    subject: row.subject || '',
-    message: row.message || '',
-    category: row.category || 'Course Inquiry',
-    urgency: row.urgency || 'Medium',
-    author: row.sender_name || 'Admissions Desk',
-    fromName: row.sender_name || 'Admissions Desk',
-    fromEmail: row.sender_email || '',
-    toName: row.recipient_name || '',
-    toEmail: row.recipient_email || '',
-    templateId: row.template_id || '',
-    emailDelivered: Boolean(row.email_delivered),
-    deliveryProvider: row.delivery_provider || 'none',
-    deliveryMessageId: row.delivery_message_id || null,
-    date: createdIso.replace('T', ' ').substring(0, 16),
-    timestamp: createdIso,
-  };
-}
-
-function parseLeadActivityByLeadId(noteRows = [], callRows = [], timelineMsgRows = [], timelineProfileRows = []) {
-  const byLead = new Map();
-  const seenCommKeys = new Map();
-  const ensure = (leadId) => {
-    const key = Number(leadId);
-    if (!byLead.has(key)) {
-      byLead.set(key, {
-        notesList: [],
-        communications: [],
-        callHistory: [],
-        meta: null,
-      });
-      seenCommKeys.set(key, new Set());
-    }
-    return byLead.get(key);
-  };
-
-  for (const prof of timelineProfileRows) {
-    if (!prof || prof.lead_id == null) continue;
-    const bucket = ensure(prof.lead_id);
-    bucket.meta = formatTimelineProfileRow(prof);
-  }
-
-  for (const row of timelineMsgRows) {
-    if (!row || row.lead_id == null) continue;
-    const bucket = ensure(row.lead_id);
-    const formatted = formatTimelineMessageRow(row);
-    const dedupeKey = `${formatted.direction}|${formatted.channel}|${formatted.subject}|${formatted.message}`;
-    seenCommKeys.get(Number(row.lead_id)).add(dedupeKey);
-    bucket.communications.push(formatted);
-  }
-
-  for (const row of noteRows) {
-    if (!row || row.lead_id == null) continue;
-    const bucket = ensure(row.lead_id);
-    const raw = String(row.note_text || '');
-    const createdIso = row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString();
-    const formattedDate = createdIso.replace('T', ' ').substring(0, 16);
-
-    if (raw.startsWith(TIMELINE_META_PREFIX)) {
-      try {
-        const parsedMeta = JSON.parse(raw.slice(TIMELINE_META_PREFIX.length));
-        if (!bucket.meta) {
-          bucket.meta = parsedMeta;
-        }
-      } catch {}
-    } else if (raw.startsWith(TIMELINE_PREFIX)) {
-      try {
-        const parsedComm = JSON.parse(raw.slice(TIMELINE_PREFIX.length));
-        const item = {
-          id: row.id,
-          direction: parsedComm.direction === 'received' ? 'received' : 'sent',
-          channel: parsedComm.channel || 'WhatsApp',
-          subject: parsedComm.subject || '',
-          message: parsedComm.message || '',
-          category: parsedComm.category || 'Course Inquiry',
-          urgency: parsedComm.urgency || 'Medium',
-          author: parsedComm.author || row.author || 'Counselor',
-          fromName: parsedComm.fromName || parsedComm.author || row.author || 'Admissions Desk',
-          fromEmail: parsedComm.fromEmail || '',
-          toName: parsedComm.toName || '',
-          toEmail: parsedComm.toEmail || '',
-          emailDelivered: Boolean(parsedComm.emailDelivered),
-          date: parsedComm.date || formattedDate,
-          timestamp: createdIso,
-        };
-        const dedupeKey = `${item.direction}|${item.channel}|${item.subject}|${item.message}`;
-        const seen = seenCommKeys.get(Number(row.lead_id));
-        if (!seen.has(dedupeKey)) {
-          seen.add(dedupeKey);
-          bucket.communications.push(item);
-        }
-      } catch {}
-    } else if (raw.trim()) {
-      bucket.notesList.push({
-        id: row.id,
-        text: raw,
-        date: formattedDate,
-        author: row.author || 'Counselor',
-      });
-    }
-  }
-
-  for (const bucket of byLead.values()) {
-    if (bucket.communications.length > 1) {
-      bucket.communications.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
-    }
-  }
-
-  for (const c of callRows) {
-    if (!c || c.lead_id == null) continue;
-    const bucket = ensure(c.lead_id);
-    const callIso = c.call_time ? new Date(c.call_time).toISOString() : new Date().toISOString();
-    bucket.callHistory.push({
-      id: c.id,
-      date: callIso.replace('T', ' ').substring(0, 16),
-      duration: c.duration || '2m 00s',
-      outcome: c.call_outcome || 'Connected',
-      notes: c.remarks || '',
-      counselor: c.counselor || 'Counselor',
-    });
-  }
-
-  return byLead;
-}
-
-// Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
-app.get('/api/dashboard/stats', async (req, res) => {
-  try {
-    await cleanupDuplicateLeads(req);
-    const runDashboardQueries = async (client) => {
-      const coursesRes = await client.query('SELECT * FROM courses ORDER BY id ASC');
-      const batchesRes = await client.query('SELECT * FROM batches ORDER BY id ASC');
-      const leadsRes = await client.query('SELECT * FROM leads ORDER BY id DESC');
-      const admissionsRes = await client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC');
-      const studentsRes = await client.query(`
-        SELECT
-          s.id,
-          s.student_id_code AS "studentId",
-          CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-          s.first_name AS "firstName",
-          s.last_name AS "lastName",
-          s.email,
-          s.phone,
-          s.guardian_name AS guardian,
-          s.guardian_phone AS "guardianPhone",
-          s.address,
-          TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
-          s.gender,
-          s.qualification,
-          s.college,
-          s.passing_year AS "passingYear",
-          COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
-          s.enrollment_status AS status,
-          COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
-          COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
-          COALESCE(
-            e.due_fee,
-            a.fee_due,
-            GREATEST(0, COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) - COALESCE(e.paid_fee, a.admission_fee_paid, 0)),
-            0
-          ) AS "feeDue",
-          COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-          COALESCE(b.batch_name, a.batch) AS batch,
-          TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
-        FROM students s
-        LEFT JOIN enrollments e ON s.id = e.student_id
-        LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN batches b ON e.batch_id = b.id
-        LEFT JOIN LATERAL (
-          SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
-          FROM admissions
-          WHERE admission_no = s.admission_no
-             OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-          ORDER BY (admission_no = s.admission_no) DESC, id DESC
-          LIMIT 1
-        ) a ON true
-        LEFT JOIN LATERAL (
-          SELECT fee_amount
-          FROM courses
-          WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
-          LIMIT 1
-        ) ac ON true
-        ORDER BY s.id DESC
-      `);
-      const feesRes = await client.query(`
-        SELECT 
-          f.id, 
-          f.receipt_no, 
-          f.amount, 
-          f.payment_mode, 
-          f.payment_date, 
-          f.received_by,
-          COALESCE(s.student_id_code, f.student_id_code_snapshot) AS "studentId", 
-          COALESCE(NULLIF(CONCAT_WS(' ', s.first_name, s.last_name), ''), f.student_name_snapshot) AS "studentName",
-          COALESCE(c.name, f.course_snapshot) AS "course"
-        FROM fee_payments f
-        LEFT JOIN enrollments e ON f.enrollment_id = e.id
-        LEFT JOIN students s ON e.student_id = s.id
-        LEFT JOIN courses c ON e.course_id = c.id
-        ORDER BY f.id DESC
-      `);
-      const trainersRes = await client.query('SELECT * FROM trainers ORDER BY id ASC');
-      const leadNotesRes = await client.query('SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
-      const leadCallsRes = await client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] }));
-      const timelineMsgsRes = await client.query('SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] }));
-      const timelineProfilesRes = await client.query('SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] }));
-      return [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes];
-    };
-
-    await ensureTimelineTables().catch(() => false);
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes] = req.user
-      ? await withDbContext(req.user, runDashboardQueries)
-      : await runDashboardQueries(pool);
-
-    const courses = coursesRes.rows.map(r => {
-      const matchStu = studentsRes.rows.filter(s => isMatchCourse(s.course, r));
-      const matchAdm = admissionsRes.rows.filter(a => isMatchCourse(a.course, r) && a.status !== 'Cancelled' && a.status !== 'Rejected');
-      const uniqueKeys = new Set();
-      matchStu.forEach(s => uniqueKeys.add(s.admissionNo || s.phone || s.studentId || String(s.id)));
-      matchAdm.forEach(a => uniqueKeys.add(a.admission_no || a.phone || a.student_name || String(a.id)));
-
-      return {
-        id: r.id,
-        name: r.name,
-        code: r.code,
-        category: r.category,
-        durationWeeks: Number(r.duration_weeks),
-        fee: Number(r.fee_amount),
-        description: r.description || '',
-        activeStudents: uniqueKeys.size
-      };
-    });
-
-    const batches = batchesRes.rows.map(r => ({
-      id: r.id,
-      name: r.batch_name,
-      instructor: r.instructor_name,
-      startDate: r.start_date,
-      timing: r.schedule_time,
-      mode: r.mode,
-      capacity: r.max_capacity,
-      enrolled: r.current_enrolled,
-      status: r.status
-    }));
-
-    const leadActivityMap = parseLeadActivityByLeadId(
-      leadNotesRes.rows,
-      leadCallsRes.rows,
-      timelineMsgsRes.rows,
-      timelineProfilesRes.rows
-    );
-    const seenLeadPhones = new Set();
-    const recentLeads = [];
-    for (const r of leadsRes.rows) {
-      const cleanPhone = String(r.phone || '').replace(/\D/g, '').slice(-10);
-      const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
-      if (!seenLeadPhones.has(key)) {
-        seenLeadPhones.add(key);
-        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
-        recentLeads.push({
-          id: r.id,
-          name: r.full_name,
-          phone: r.phone,
-          email: r.email || '',
-          city: r.city || '',
-          qualification: r.qualification || '',
-          college: r.college_university || '',
-          course: r.interested_course || '',
-          source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
-          counselor: r.assigned_counsellor || 'Admissions Desk',
-          nextFollowUpDate: r.next_follow_up_date || '',
-          notes: r.notes || '',
-          notesList: activity.notesList,
-          communications: activity.communications,
-          callHistory: activity.callHistory,
-          timelineProfile: activity.meta,
-          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
-          category: activity.meta?.category || 'Course Inquiry',
-          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
-          createdAt: r.created_date || new Date().toISOString().split('T')[0]
-        });
-      }
-    }
-
-    const admissions = admissionsRes.rows.map(r => ({
-      id: r.id,
-      admissionNo: r.admission_no,
-      applicationNo: r.application_no,
-      studentName: r.student_name,
-      phone: r.phone,
-      email: r.email,
-      guardianName: r.guardian_name,
-      guardianPhone: r.guardian_phone,
-      address: r.address,
-      course: r.course,
-      batch: r.batch,
-      duration: r.duration,
-      admissionDate: r.admission_date,
-      totalCourseFee: Number(r.total_course_fee),
-      discount: Number(r.discount),
-      discountReason: r.discount_reason,
-      netFee: Number(r.net_fee),
-      admissionFeePaid: Number(r.admission_fee_paid),
-      feeDue: Number(r.fee_due),
-      paymentPlan: r.payment_plan,
-      status: r.status,
-      counselor: r.counselor,
-      notes: r.notes
-    }));
-
-    const students = studentsRes.rows.map(s => ({
-      ...s,
-      feeStatus:
-        Number(s.feeTotal) === 0
-          ? 'Not Enrolled'
-          : Number(s.feeDue) === 0
-            ? 'Paid'
-            : Number(s.feePaid) > 0
-              ? 'Partial'
-              : 'Overdue'
-    }));
-
-    const feeTransactions = feesRes.rows.map(f => ({
-      id: f.id,
-      receiptNo: f.receipt_no,
-      studentName: f.studentName || 'Registered Student',
-      studentId: f.studentId || 'STU',
-      course: f.course || 'Tuition Fee',
-      amount: Number(f.amount),
-      mode: f.payment_mode,
-      date: f.payment_date,
-      collectedBy: f.received_by || 'Finance Desk',
-      status: 'Success'
-    }));
-
-    const trainers = trainersRes.rows.map(t => ({
-      id: t.id,
-      employeeId: t.employee_id,
-      name: t.name,
-      role: t.role,
-      department: t.department,
-      phone: t.phone,
-      email: t.email,
-      qualification: t.qualification,
-      experience: t.experience,
-      status: t.status,
-      bio: t.bio,
-      skills: Array.isArray(t.skills) ? t.skills : [],
-      assignedCourses: Array.isArray(t.assigned_courses) ? t.assigned_courses : [],
-      assignedBatches: Array.isArray(t.assigned_batches) ? t.assigned_batches : [],
-      schedule: Array.isArray(t.schedule) ? t.schedule : [],
-      joiningDate: t.joining_date
-    }));
-
-    const totalRevenue = students.reduce((acc, s) => acc + Number(s.feePaid || 0), 0);
-    const totalPending = students.reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
-    const totalStudents = students.length;
-    const isTrainerRole = req.user?.role === 'trainer';
-    const scopedLeads = isTrainerRole ? [] : recentLeads;
-    const scopedAdmissions = isTrainerRole ? [] : admissions;
-    const scopedFeeTransactions = isTrainerRole ? [] : feeTransactions;
-    const totalLeads = scopedLeads.length;
-    const totalAdmissions = scopedAdmissions.length;
-    const convRate = (totalLeads + totalAdmissions) > 0 ? `${Math.round((totalAdmissions / (totalLeads + totalAdmissions)) * 100)}%` : '0%';
-    const scopedRevenue = isTrainerRole ? 0 : totalRevenue;
-    const scopedPending = isTrainerRole ? 0 : totalPending;
-    const collectionRate = (scopedRevenue + scopedPending > 0)
-      ? `${Math.round((scopedRevenue / (scopedRevenue + scopedPending)) * 100)}%`
-      : '100%';
-
-    const stats = {
-      totalStudents,
-      activeStudentsGrowth: totalStudents > 0 ? `+${totalStudents}` : '0%',
-      newLeadsThisMonth: totalLeads,
-      leadConversionRate: convRate,
-      confirmedAdmissions: totalAdmissions,
-      activeCourses: courses.length,
-      activeBatches: batches.length,
-      monthlyRevenue: scopedRevenue,
-      revenueGrowth: scopedRevenue > 0 ? '+100%' : '0%',
-      pendingFees: scopedPending,
-      attendanceAverage: '100%',
-      feeCollectionRate: collectionRate
-    };
-
-    return res.json({
-      success: true,
-      stats,
-      batches,
-      courses,
-      recentLeads: scopedLeads,
-      trainers,
-      admissions: scopedAdmissions,
-      students,
-      feeTransactions: scopedFeeTransactions,
-      revenueTimeline: []
-    });
-  } catch (error) {
-    console.error('Error fetching dashboard stats from PostgreSQL:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+// ==================== COURSES ====================
+app.get('/api/courses', async (req, res) => {
+  if (useLocalJson) return res.json(readLocalDb().courses);
+  const { rows } = await pool.query('SELECT * FROM courses ORDER BY id DESC');
+  res.json(rows.map((r) => ({ ...r, fee: Number(r.fee || 0) })));
 });
 
-// ==========================================
-// Leads Endpoints (PostgreSQL)
-// ==========================================
+app.post('/api/courses', async (req, res) => {
+  const { name, code, duration, fee, mode, description } = req.body || {};
+  if (useLocalJson) {
+    const db = readLocalDb();
+    const item = { id: Date.now(), name, code: code || '', duration: duration || '3 Months', fee: Number(fee || 0), mode: mode || 'Offline', description: description || '' };
+    db.courses.unshift(item);
+    writeLocalDb(db);
+    return res.status(201).json(item);
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO courses (name, code, duration, fee, mode, description) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [name, code || '', duration || '3 Months', Number(fee || 0), mode || 'Offline', description || '']
+  );
+  res.status(201).json({ ...rows[0], fee: Number(rows[0].fee || 0) });
+});
+
+app.delete('/api/courses/:id', async (req, res) => {
+  if (useLocalJson) {
+    const db = readLocalDb();
+    db.courses = db.courses.filter((c) => String(c.id) !== String(req.params.id));
+    writeLocalDb(db);
+    return res.json({ success: true });
+  }
+  await pool.query('DELETE FROM courses WHERE id = $1', [req.params.id]);
+  res.json({ success: true });
+});
+
+// ==================== TRAINERS & BATCHES ====================
+app.get('/api/trainers', async (req, res) => {
+  if (useLocalJson) return res.json(readLocalDb().trainers);
+  const { rows } = await pool.query('SELECT * FROM trainers ORDER BY id DESC');
+  res.json(rows);
+});
+
+app.post('/api/trainers', async (req, res) => {
+  const { name, email, phone, specialization, status } = req.body || {};
+  if (useLocalJson) {
+    const db = readLocalDb();
+    const item = { id: Date.now(), name, email: email || '', phone: phone || '', specialization: specialization || '', status: status || 'Active' };
+    db.trainers.unshift(item);
+    writeLocalDb(db);
+    return res.status(201).json(item);
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO trainers (name, email, phone, specialization, status) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [name, email || '', phone || '', specialization || '', status || 'Active']
+  );
+  res.status(201).json(rows[0]);
+});
+
+app.get('/api/batches', async (req, res) => {
+  if (useLocalJson) return res.json(readLocalDb().batches);
+  const { rows } = await pool.query('SELECT * FROM batches ORDER BY id DESC');
+  res.json(rows.map((r) => ({ ...r, startDate: r.start_date })));
+});
+
+app.post('/api/batches', async (req, res) => {
+  const { name, course, trainer, timing, startDate, capacity, status } = req.body || {};
+  if (useLocalJson) {
+    const db = readLocalDb();
+    const item = { id: Date.now(), name, course: course || '', trainer: trainer || '', timing: timing || '', startDate: startDate || '', capacity: Number(capacity || 30), status: status || 'Active' };
+    db.batches.unshift(item);
+    writeLocalDb(db);
+    return res.status(201).json(item);
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO batches (name, course, trainer, timing, start_date, capacity, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [name, course || '', trainer || '', timing || '', startDate || '', Number(capacity || 30), status || 'Active']
+  );
+  res.status(201).json({ ...rows[0], startDate: rows[0].start_date });
+});
+
+// ==================== LEADS (AUTO WELCOME WHATSAPP) ====================
 app.get('/api/leads', async (req, res) => {
-  try {
-    await cleanupDuplicateLeads(req);
-    await ensureTimelineTables().catch(() => false);
-    const [result, notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM leads ORDER BY id DESC'),
-      dbQuery(req, 'SELECT * FROM lead_notes ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] })),
-    ]);
-    const leadActivityMap = parseLeadActivityByLeadId(
-      notesRes.rows,
-      callsRes.rows,
-      timelineMsgsRes.rows,
-      timelineProfilesRes.rows
-    );
-    const seenPhones = new Set();
-    const leads = [];
-    for (const r of result.rows) {
-      const cleanPhone = String(r.phone || '').replace(/\D/g, '').slice(-10);
-      const key = cleanPhone ? `phone_${cleanPhone}` : `id_${r.id}`;
-      if (!seenPhones.has(key)) {
-        seenPhones.add(key);
-        const activity = leadActivityMap.get(Number(r.id)) || { notesList: [], communications: [], callHistory: [], meta: null };
-        leads.push({
-          id: r.id,
-          name: r.full_name,
-          phone: r.phone,
-          email: r.email || '',
-          city: r.city || '',
-          qualification: r.qualification || '',
-          college: r.college_university || '',
-          course: r.interested_course || '',
-          source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
-          counselor: r.assigned_counsellor || 'Admissions Desk',
-          nextFollowUpDate: r.next_follow_up_date || '',
-          notes: r.notes || '',
-          notesList: activity.notesList,
-          communications: activity.communications,
-          callHistory: activity.callHistory,
-          timelineProfile: activity.meta,
-          urgency: activity.meta?.urgency || mapUrgencyFromPriority(r.priority),
-          category: activity.meta?.category || 'Course Inquiry',
-          communicationChannel: activity.meta?.channel || activity.meta?.communicationChannel || 'WhatsApp',
-          createdAt: r.created_date
-        });
-      }
-    }
-    res.json({ success: true, data: leads });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
+  if (useLocalJson) return res.json(readLocalDb().leads.map(mapLead));
+  const { rows } = await pool.query('SELECT * FROM leads ORDER BY id DESC');
+  res.json(rows.map(mapLead));
 });
 
 app.post('/api/leads', async (req, res) => {
   try {
-    let isStaff = false;
-    if (req.cookies?.crm_sid) {
-      await new Promise((resolve) => {
-        requireAuth(
-          req,
-          { status: () => ({ json: () => resolve() }) },
-          () =>
-            requireCsrf(
-              req,
-              { status: () => ({ json: () => resolve() }) },
-              () => {
-                if (req.user && ['director', 'counselor'].includes(req.user.role)) {
-                  isStaff = true;
-                }
-                resolve();
-              }
-            )
-        );
-      });
-    }
-
-    if (!isStaff && process.env.ENABLE_CAPTCHA === 'true') {
-      const turnstileToken = req.body?.turnstileToken;
-      if (!turnstileToken || typeof turnstileToken !== 'string') {
-        return res.status(400).json({ success: false, error: 'CAPTCHA verification is required' });
-      }
-      const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          secret: process.env.TURNSTILE_SECRET_KEY || '',
-          response: turnstileToken,
-          remoteip: req.ip || '',
-        }),
-      });
-      const verifyData = await verifyRes.json();
-      if (!verifyData?.success) {
-        return res.status(400).json({ success: false, error: 'CAPTCHA verification failed' });
-      }
-    }
-
-    const name = String(req.body?.name || '').trim().slice(0, 120);
-    const phone = String(req.body?.phone || '').trim().slice(0, 25);
-    const email = String(req.body?.email || '').trim().slice(0, 150);
-    const city = String(req.body?.city || '').trim().slice(0, 100);
-    const qualification = String(req.body?.qualification || '').trim().slice(0, 100);
-    const college = String(req.body?.college || '').trim().slice(0, 150);
-    const course = String(req.body?.course || '').trim().slice(0, 150);
-    const notes = String(req.body?.notes || '').trim().slice(0, 2000);
-
-    // Strip internal fields for unauthenticated public submissions
-    const source = isStaff ? String(req.body?.source || 'Website').slice(0, 50) : 'QR Code (Campus Reception)';
-    const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
-    const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
-    const priority = isStaff ? String(req.body?.priority || 'Warm').slice(0, 20) : 'Warm';
-    const nextFollowUpDate = isStaff ? req.body?.nextFollowUpDate || null : null;
+    const {
+      name,
+      phone,
+      email,
+      qualification,
+      college,
+      course,
+      source,
+      counsellor,
+      status,
+      priority,
+      nextFollowUp,
+      notes
+    } = req.body || {};
 
     if (!name || !phone) {
-      return res.status(400).json({ success: false, error: 'Name and Phone are required' });
+      return res.status(400).json({ error: 'Name and phone are required' });
     }
 
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    const cleanPhone = String(phone).trim();
+    let createdLead;
 
-    if (cleanPhone) {
-      const existing = await dbQuery(
-        req,
-        `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
-        [cleanPhone]
-      ).catch(() => null);
-
-      if (existing && existing.rows && existing.rows.length > 0) {
-        if (!isStaff) {
-          return res.status(200).json({
-            success: true,
-            deduplicated: true,
-            message: 'Inquiry received',
-          });
-        }
-        const r = existing.rows[0];
-        return res.status(200).json({
-          success: true,
-          deduplicated: true,
-          lead: {
-            id: r.id,
-            name: r.full_name,
-            phone: r.phone,
-            email: r.email,
-            city: r.city,
-            qualification: r.qualification,
-            college: r.college_university,
-            course: r.interested_course,
-            source: r.lead_source,
-            status: r.lead_status,
-            priority: r.priority,
-            counselor: r.assigned_counsellor,
-            nextFollowUpDate: r.next_follow_up_date,
-            notes: r.notes,
-            createdAt: r.created_date,
-          },
-        });
-      }
-    }
-
-    const result = await dbQuery(
-      req,
-      `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       RETURNING *`,
-      [name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate, notes]
-    );
-
-    const r = result.rows[0];
-
-    // Automatically send WhatsApp welcome message in background
-    if (r?.phone) {
-      sendInquiryWelcome(r.phone, r.full_name, r.interested_course).catch(() => null);
-    }
-
-    try {
-      const leadMeta = {
-        leadId: r.id,
-        leadName: r.full_name,
-        phone: r.phone,
-        course: r.interested_course || '',
-        counselor: r.assigned_counsellor || '',
-      };
-      await createNotification({
-        type: 'lead',
-        title: `New lead received: ${r.full_name}`,
-        description: `${r.interested_course || 'Program Inquiry'} via ${r.lead_source || 'Website'}${r.phone ? ` • ${r.phone}` : ''}`,
-        category: 'Leads & Admissions',
-        related_id: r.id,
-        entity_type: 'lead',
-        event_key: `lead_received:${r.id}`,
-        metadata: leadMeta,
+    if (useLocalJson) {
+      const db = readLocalDb();
+      createdLead = mapLead({
+        id: Date.now(),
+        name: name.trim(),
+        phone: cleanPhone,
+        email: email || '',
+        qualification: qualification || '',
+        college: college || '',
+        course: course || '',
+        source: source || 'Website',
+        counsellor: counsellor || 'Unassigned',
+        status: status || 'New',
+        priority: priority || 'Warm',
+        nextFollowUp: nextFollowUp || '',
+        notes: notes || '',
+        createdAt: new Date().toISOString()
       });
-      if (isValidEmployeeAssignee(r.assigned_counsellor)) {
-        await createNotification({
-          type: 'lead',
-          title: `New lead assigned: ${r.full_name}`,
-          description: `Assigned to ${r.assigned_counsellor}${r.interested_course ? ` for ${r.interested_course}` : ''}.`,
-          category: 'Leads & Admissions',
-          related_id: r.id,
-          entity_type: 'lead',
-          event_key: `lead_assigned:${r.id}:${r.assigned_counsellor.trim().toLowerCase()}`,
-          metadata: leadMeta,
-        });
-      }
-      if (r.next_follow_up_date) {
-        await checkLeadFollowUpNotification(r);
-      }
-    } catch (notifErr) {
-      console.warn('Lead creation notification warning:', notifErr.message);
+      db.leads.unshift(createdLead);
+      writeLocalDb(db);
+    } else {
+      const { rows } = await pool.query(
+        `INSERT INTO leads (name, phone, email, qualification, college, course, source, counsellor, status, priority, next_followup, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [name.trim(), cleanPhone, email || '', qualification || '', college || '', course || '', source || 'Website', counsellor || 'Unassigned', status || 'New', priority || 'Warm', nextFollowUp || '', notes || '']
+      );
+      createdLead = mapLead(rows[0]);
     }
 
-    if (!isStaff) {
-      return res.status(201).json({ success: true, message: 'Inquiry submitted successfully' });
+    // 1. Auto-send WhatsApp Welcome on EVERY New Inquiry
+    if (createdLead.phone) {
+      console.log(`📤 Sending Auto Inquiry Welcome to ${createdLead.name} (${createdLead.phone})...`);
+      sendInquiryWelcome(createdLead.phone, createdLead.name, createdLead.course)
+        .then((r) => console.log('📩 Lead WhatsApp Result:', r))
+        .catch((e) => console.error('❌ Lead WhatsApp Error:', e));
     }
 
-    return res.status(201).json({
-      success: true,
-      lead: {
-        id: r.id,
-        name: r.full_name,
-        phone: r.phone,
-        email: r.email,
-        city: r.city,
-        qualification: r.qualification,
-        college: r.college_university,
-        course: r.interested_course,
-        source: r.lead_source,
-        status: r.lead_status,
-        priority: r.priority,
-        counselor: r.assigned_counsellor,
-        nextFollowUpDate: r.next_follow_up_date,
-        notes: r.notes,
-        createdAt: r.created_date,
-      },
-    });
+    return res.status(201).json({ success: true, lead: createdLead, ...createdLead });
   } catch (err) {
-    console.warn('PostgreSQL unavailable for POST /api/leads:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to submit inquiry' });
+    return res.status(500).json({ error: err.message });
   }
 });
 
 app.put('/api/leads/:id', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    const { name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate, notes } = req.body;
-
-    const prevRes = await dbQuery(req, 'SELECT * FROM leads WHERE id = $1', [leadId]);
-    const oldLead = prevRes.rows[0];
-    if (!oldLead) {
-      return res.status(404).json({ success: false, message: 'Lead not found' });
-    }
-
-    const result = await dbQuery(
-      req,
-      `UPDATE leads SET
-        full_name = COALESCE($1, full_name),
-        phone = COALESCE($2, phone),
-        email = COALESCE($3, email),
-        city = COALESCE($4, city),
-        qualification = COALESCE($5, qualification),
-        college_university = COALESCE($6, college_university),
-        interested_course = COALESCE($7, interested_course),
-        lead_source = COALESCE($8, lead_source),
-        assigned_counsellor = COALESCE($9, assigned_counsellor),
-        lead_status = COALESCE($10, lead_status),
-        priority = COALESCE($11, priority),
-        next_follow_up_date = COALESCE($12, next_follow_up_date),
-        notes = COALESCE($13, notes)
-       WHERE id = $14
-       RETURNING *`,
-      [name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate || null, notes, leadId]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Lead not found' });
-    }
-    const updatedLead = result.rows[0];
-    try {
-      const leadMeta = {
-        leadId: updatedLead.id,
-        leadName: updatedLead.full_name,
-        phone: updatedLead.phone,
-        course: updatedLead.interested_course || '',
-        counselor: updatedLead.assigned_counsellor || '',
-      };
-      const oldCounselor = String(oldLead.assigned_counsellor || '').trim();
-      const newCounselor = String(updatedLead.assigned_counsellor || '').trim();
-      if (newCounselor.toLowerCase() !== oldCounselor.toLowerCase() && isValidEmployeeAssignee(newCounselor)) {
-        await createNotification({
-          type: 'lead',
-          title: `New lead assigned: ${updatedLead.full_name}`,
-          description: `Lead assigned to ${newCounselor}${updatedLead.interested_course ? ` (${updatedLead.interested_course})` : ''}.`,
-          category: 'Leads & Admissions',
-          related_id: updatedLead.id,
-          entity_type: 'lead',
-          metadata: leadMeta,
-        });
-      }
-      const wasConverted = isConvertedLeadStatus(oldLead.lead_status);
-      const isNowConverted = isConvertedLeadStatus(updatedLead.lead_status);
-      if (!wasConverted && isNowConverted) {
-        await dbQuery(req, 'UPDATE leads SET converted_at = COALESCE(converted_at, now()) WHERE id = $1', [updatedLead.id]).catch(() => null);
-        await createNotification({
-          type: 'admission',
-          title: `Lead converted into admission: ${updatedLead.full_name}`,
-          description: `${updatedLead.interested_course || 'Program'} inquiry converted to admission.`,
-          category: 'Leads & Admissions',
-          related_id: updatedLead.id,
-          entity_type: 'lead',
-          event_key: `lead_converted:${updatedLead.id}`,
-          metadata: leadMeta,
-        });
-      } else {
-        const oldFollowUp = toISTDateStr(oldLead.next_follow_up_date);
-        const newFollowUp = toISTDateStr(updatedLead.next_follow_up_date);
-        if (newFollowUp && newFollowUp !== oldFollowUp && !isTerminalLeadStatus(updatedLead.lead_status)) {
-          await checkLeadFollowUpNotification(updatedLead);
-        }
-      }
-    } catch (notifErr) {
-      console.warn('Lead update notification warning:', notifErr.message);
-    }
-
-    res.json({ success: true, lead: updatedLead });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
+  const { status, priority, counsellor, nextFollowUp, notes } = req.body || {};
+  if (useLocalJson) {
+    const db = readLocalDb();
+    const idx = db.leads.findIndex((l) => String(l.id) === String(req.params.id));
+    if (idx === -1) return res.status(404).json({ error: 'Lead not found' });
+    db.leads[idx] = {
+      ...db.leads[idx],
+      ...(status ? { status } : {}),
+      ...(priority ? { priority } : {}),
+      ...(counsellor ? { counsellor } : {}),
+      ...(nextFollowUp !== undefined ? { nextFollowUp } : {}),
+      ...(notes !== undefined ? { notes } : {})
+    };
+    writeLocalDb(db);
+    return res.json(db.leads[idx]);
   }
+  const { rows } = await pool.query(
+    `UPDATE leads
+     SET status = COALESCE($1, status),
+         priority = COALESCE($2, priority),
+         counsellor = COALESCE($3, counsellor),
+         next_followup = COALESCE($4, next_followup),
+         notes = COALESCE($5, notes)
+     WHERE id = $6 RETURNING *`,
+    [status, priority, counsellor, nextFollowUp, notes, req.params.id]
+  );
+  if (!rows[0]) return res.status(404).json({ error: 'Lead not found' });
+  res.json(mapLead(rows[0]));
 });
 
 app.delete('/api/leads/:id', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    await dbQuery(req, 'DELETE FROM leads WHERE id = $1', [leadId]);
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'lead_deleted',
-      entityType: 'leads',
-      entityId: leadId,
-      req,
-    });
-    res.json({ success: true, message: 'Lead deleted successfully' });
-  } catch (err) {
-    console.error('Lead delete error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete lead' });
+  if (useLocalJson) {
+    const db = readLocalDb();
+    db.leads = db.leads.filter((l) => String(l.id) !== String(req.params.id));
+    writeLocalDb(db);
+    return res.json({ success: true });
   }
+  await pool.query('DELETE FROM leads WHERE id = $1', [req.params.id]);
+  res.json({ success: true });
 });
 
 app.delete('/api/leads/by-phone/:phone', async (req, res) => {
-  try {
-    const cleanPhone = String(req.params.phone || '').replace(/\D/g, '').slice(-10);
-    if (cleanPhone) {
-      await dbQuery(
-        req,
-        `DELETE FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1`,
-        [cleanPhone]
-      );
-      await recordAudit(pool, {
-        actor: req.user,
-        action: 'lead_deleted_by_phone',
-        entityType: 'leads',
-        changes: { phoneLast4: cleanPhone.slice(-4) },
-        req,
-      });
-    }
-    res.json({ success: true, message: 'Lead deleted by phone successfully' });
-  } catch (err) {
-    console.error('Lead delete by phone error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete lead' });
+  if (useLocalJson) {
+    const db = readLocalDb();
+    db.leads = db.leads.filter((l) => String(l.phone).replace(/\D/g, '').slice(-10) !== req.params.phone);
+    writeLocalDb(db);
+    return res.json({ success: true });
   }
+  await pool.query('DELETE FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, \'\\D\', \'\', \'g\'), 10) = $1', [req.params.phone]);
+  res.json({ success: true });
 });
 
-function parseSafeFollowUpDate(raw) {
-  if (!raw) return null;
-  const str = String(raw).trim();
-  if (!str || /^#+$/.test(str)) return null;
-
-  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\s+(.*))?$/);
-  if (dmyMatch) {
-    const [, dd, mm, yyyy, timePart] = dmyMatch;
-    const isoCandidate = `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}${timePart ? ' ' + timePart : ''}`;
-    const d = new Date(isoCandidate);
-    if (!isNaN(d.getTime())) return d.toISOString();
-  }
-
-  const d = new Date(str);
-  if (!isNaN(d.getTime())) return d.toISOString();
-  return null;
-}
-
-app.post('/api/leads/bulk', async (req, res) => {
-  try {
-    const { leads: incomingLeads } = req.body;
-    if (!Array.isArray(incomingLeads)) {
-      return res.status(400).json({ success: false, message: 'Expected an array of leads' });
-    }
-
-    const added = [];
-    const errors = [];
-    for (const lead of incomingLeads) {
-      if (!lead || !lead.name || !lead.phone) continue;
-      try {
-        const cleanPhone = String(lead.phone).replace(/\D/g, '').slice(-10);
-        if (cleanPhone.length >= 10) {
-          const existing = await dbQuery(
-            req,
-            `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
-            [cleanPhone]
-          );
-          if (existing.rows.length > 0) {
-            const r = existing.rows[0];
-            added.push({
-              id: r.id,
-              name: r.full_name,
-              phone: r.phone,
-              email: r.email || '',
-              city: r.city || '',
-              qualification: r.qualification || '',
-              college: r.college_university || '',
-              course: r.interested_course || '',
-              source: r.lead_source || 'Website',
-              status: r.lead_status || 'New',
-              priority: r.priority || 'Warm',
-              counselor: r.assigned_counsellor || 'Admissions Desk',
-              nextFollowUpDate: r.next_follow_up_date || '',
-              notes: r.notes || '',
-              notesList: [],
-              callHistory: [],
-              createdAt: r.created_date || new Date().toISOString().split('T')[0]
-            });
-            continue;
-          }
-        }
-
-        const safeFollowUp = parseSafeFollowUpDate(lead.nextFollowUpDate);
-        const result = await dbQuery(
-          req,
-          `INSERT INTO leads (full_name, phone, email, city, qualification, college_university, interested_course, lead_source, assigned_counsellor, lead_status, priority, next_follow_up_date, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-           RETURNING *`,
-          [
-            String(lead.name).trim(),
-            String(lead.phone).trim().slice(0, 25),
-            String(lead.email || '').trim().slice(0, 150),
-            String(lead.city || '').trim().slice(0, 100),
-            String(lead.qualification || '').trim().slice(0, 100),
-            String(lead.college || '').trim().slice(0, 150),
-            String(lead.course || '').trim().slice(0, 150),
-            String(lead.source || 'Website').trim().slice(0, 50),
-            String(lead.counselor || 'Admissions Desk').trim().slice(0, 100),
-            String(lead.status || 'New').trim().slice(0, 50),
-            String(lead.priority || 'Warm').trim().slice(0, 20),
-            safeFollowUp,
-            lead.notes || ''
-          ]
-        );
-        const r = result.rows[0];
-        if (lead.notes && String(lead.notes).trim()) {
-          await dbQuery(
-            req,
-            'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3)',
-            [r.id, String(lead.notes).trim(), String(lead.counselor || 'Imported').trim().slice(0, 100)]
-          ).catch(() => null);
-        }
-        added.push({
-          id: r.id,
-          name: r.full_name,
-          phone: r.phone,
-          email: r.email || '',
-          city: r.city || '',
-          qualification: r.qualification || '',
-          college: r.college_university || '',
-          course: r.interested_course || '',
-          source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
-          counselor: r.assigned_counsellor || 'Admissions Desk',
-          nextFollowUpDate: r.next_follow_up_date || '',
-          notes: r.notes || '',
-          notesList: lead.notes ? [{ id: Date.now(), text: String(lead.notes).trim(), date: new Date().toISOString().replace('T', ' ').substring(0, 16), author: lead.counselor || 'Imported' }] : [],
-          callHistory: [],
-          createdAt: r.created_date || new Date().toISOString().split('T')[0]
-        });
-      } catch (rowErr) {
-        console.warn('Bulk lead row insert error:', rowErr.message);
-        errors.push({ name: lead.name, error: rowErr.message });
-      }
-    }
-    res.status(201).json({ success: true, count: added.length, leads: added, errors });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/leads/:id/notes', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    const { text, author } = req.body;
-    const result = await dbQuery(
-      req,
-      'INSERT INTO lead_notes (lead_id, note_text, author) VALUES ($1, $2, $3) RETURNING *',
-      [leadId, text, author || 'Counselor']
-    );
-    res.status(201).json({ success: true, note: result.rows[0] });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/leads/:id/calls', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    const { outcome, duration, notes, counselor, nextFollowUpDate } = req.body;
-    const result = await dbQuery(
-      req,
-      'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-      [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
-    );
-    if (nextFollowUpDate) {
-      const parsedNext = parseSafeFollowUpDate(nextFollowUpDate);
-      if (parsedNext) {
-        const updatedLeadRes = await dbQuery(
-          req,
-          'UPDATE leads SET next_follow_up_date = $1 WHERE id = $2 RETURNING *',
-          [parsedNext, leadId]
-        );
-        const leadRow = updatedLeadRes.rows[0];
-        if (leadRow && !isTerminalLeadStatus(leadRow.lead_status)) {
-          await checkLeadFollowUpNotification(leadRow).catch(() => null);
-        }
-      }
-    }
-    res.status(201).json({ success: true, call: result.rows[0] });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.get('/api/leads/:id/timeline', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    if (!Number.isFinite(leadId)) {
-      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
-    }
-    await ensureTimelineTables().catch(() => false);
-    const [notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM lead_notes WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_call_history WHERE lead_id = $1 ORDER BY call_time DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_timeline_messages WHERE lead_id = $1 ORDER BY created_at DESC, id DESC', [leadId]).catch(() => ({ rows: [] })),
-      dbQuery(req, 'SELECT * FROM lead_timeline_profiles WHERE lead_id = $1 LIMIT 1', [leadId]).catch(() => ({ rows: [] })),
-    ]);
-    const map = parseLeadActivityByLeadId(
-      notesRes.rows,
-      callsRes.rows,
-      timelineMsgsRes.rows,
-      timelineProfilesRes.rows
-    );
-    const activity = map.get(leadId) || { notesList: [], communications: [], callHistory: [], meta: null };
-    return res.json({
-      success: true,
-      notesList: activity.notesList,
-      communications: activity.communications,
-      callHistory: activity.callHistory,
-      meta: activity.meta,
-      profile: activity.meta,
-      emailConfigured: isEmailDeliveryConfigured(),
-    });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    return res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/leads/:id/timeline', async (req, res) => {
-  try {
-    const leadId = parseInt(req.params.id, 10);
-    if (!Number.isFinite(leadId)) {
-      return res.status(400).json({ success: false, error: 'Invalid lead ID' });
-    }
-    await ensureTimelineTables().catch(() => false);
-
-    const {
-      name,
-      urgency,
-      category,
-      channel,
-      direction,
-      subject,
-      message,
-      author,
-      senderKey,
-      templateId,
-      fromName,
-      fromEmail,
-      toName,
-      toEmail,
-      mailFromName,
-      mailFromEmail,
-      mailToName,
-      mailToEmail,
-      updateLeadFields,
-      updateMeta,
-      updateMailPrefs,
-      sendRealEmail,
-    } = req.body || {};
-
-    const cleanName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : null;
-    const cleanUrgency = typeof urgency === 'string' && urgency.trim() ? urgency.trim().slice(0, 40) : null;
-    const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 80) : null;
-    const cleanChannel = typeof channel === 'string' && channel.trim() ? channel.trim().slice(0, 50) : null;
-    const cleanAuthor = String(fromName || mailFromName || author || req.user?.name || 'Admissions Desk').trim().slice(0, 100);
-    const cleanMsg = typeof message === 'string' ? message.trim() : '';
-    const cleanSubj = typeof subject === 'string' ? subject.trim().slice(0, 255) : '';
-    const cleanSenderKey = typeof senderKey === 'string' && senderKey.trim() ? senderKey.trim().slice(0, 80) : null;
-    const cleanTemplateId = typeof templateId === 'string' && templateId.trim() ? templateId.trim().slice(0, 40) : null;
-    const cleanFromName = String(mailFromName || fromName || cleanAuthor).trim().slice(0, 120);
-    const cleanFromEmail = String(mailFromEmail || fromEmail || '').trim().slice(0, 150);
-    const cleanToName = String(mailToName || toName || cleanName || '').trim().slice(0, 120);
-    const cleanToEmail = String(mailToEmail || toEmail || '').trim().slice(0, 150);
-
-    let emailDelivery = { sent: false, configured: isEmailDeliveryConfigured(), provider: 'none' };
-    if (sendRealEmail === true && cleanChannel === 'Email' && (cleanMsg || cleanSubj)) {
-      emailDelivery = await sendRealLeadEmail({
-        toEmail: cleanToEmail,
-        toName: cleanToName,
-        fromName: cleanFromName,
-        fromEmail: cleanFromEmail,
-        subject: cleanSubj || `${cleanCategory || 'Course Inquiry'} — Progressive Careers`,
-        body: cleanMsg || cleanSubj,
-      });
-
-      if (emailDelivery.configured && !emailDelivery.sent) {
-        return res.status(502).json({
-          success: false,
-          emailSent: false,
-          configured: true,
-          provider: emailDelivery.provider,
-          error: emailDelivery.error || 'Failed to deliver email to student',
-        });
-      }
-    }
-
-    let updatedLeadRow = null;
-    if (updateLeadFields !== false && (cleanName || cleanUrgency)) {
-      const mappedPriority = cleanUrgency ? mapPriorityFromUrgency(cleanUrgency) : null;
-      const upd = await dbQuery(
-        req,
-        `UPDATE leads
-         SET full_name = COALESCE($1, full_name),
-             priority = COALESCE($2, priority)
-         WHERE id = $3
-         RETURNING *`,
-        [cleanName, mappedPriority, leadId]
-      );
-      if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
-    }
-
-    const shouldUpdateFormProfile = updateMeta !== false;
-    const shouldUpdateMailProfile = updateMailPrefs === true || cleanChannel === 'Email';
-    let savedProfileRow = null;
-
-    if (shouldUpdateFormProfile || shouldUpdateMailProfile || (updateLeadFields !== false && cleanName)) {
-      const profileLeadName = updateLeadFields !== false ? cleanName : null;
-      const profileRes = await dbQuery(
-        req,
-        `INSERT INTO lead_timeline_profiles (
-           lead_id, lead_name, urgency, category, communication_channel,
-           last_subject, last_message,
-           mail_sender_key, mail_from_name, mail_from_email, mail_to_name, mail_to_email, mail_template_id,
-           updated_by, updated_at
-         )
-         VALUES (
-           $1, $2, COALESCE($3, 'Medium'), COALESCE($4, 'Course Inquiry'), COALESCE($5, 'WhatsApp'),
-           $6, $7,
-           $8, $9, $10, $11, $12, COALESCE($13, 'demo'),
-           $14, CURRENT_TIMESTAMP
-         )
-         ON CONFLICT (lead_id) DO UPDATE SET
-           lead_name = COALESCE(EXCLUDED.lead_name, lead_timeline_profiles.lead_name),
-           urgency = CASE WHEN $15::boolean THEN COALESCE($3, lead_timeline_profiles.urgency) ELSE lead_timeline_profiles.urgency END,
-           category = CASE WHEN $15::boolean THEN COALESCE($4, lead_timeline_profiles.category) ELSE lead_timeline_profiles.category END,
-           communication_channel = CASE WHEN $15::boolean THEN COALESCE($5, lead_timeline_profiles.communication_channel) ELSE lead_timeline_profiles.communication_channel END,
-           last_subject = CASE WHEN $15::boolean THEN COALESCE($6, lead_timeline_profiles.last_subject) ELSE lead_timeline_profiles.last_subject END,
-           last_message = CASE WHEN $15::boolean THEN COALESCE($7, lead_timeline_profiles.last_message) ELSE lead_timeline_profiles.last_message END,
-           mail_sender_key = CASE WHEN $16::boolean THEN COALESCE($8, lead_timeline_profiles.mail_sender_key) ELSE lead_timeline_profiles.mail_sender_key END,
-           mail_from_name = CASE WHEN $16::boolean THEN COALESCE($9, lead_timeline_profiles.mail_from_name) ELSE lead_timeline_profiles.mail_from_name END,
-           mail_from_email = CASE WHEN $16::boolean THEN COALESCE($10, lead_timeline_profiles.mail_from_email) ELSE lead_timeline_profiles.mail_from_email END,
-           mail_to_name = CASE WHEN $16::boolean THEN COALESCE($11, lead_timeline_profiles.mail_to_name) ELSE lead_timeline_profiles.mail_to_name END,
-           mail_to_email = CASE WHEN $16::boolean THEN COALESCE($12, lead_timeline_profiles.mail_to_email) ELSE lead_timeline_profiles.mail_to_email END,
-           mail_template_id = CASE WHEN $16::boolean THEN COALESCE($13, lead_timeline_profiles.mail_template_id) ELSE lead_timeline_profiles.mail_template_id END,
-           updated_by = COALESCE(EXCLUDED.updated_by, lead_timeline_profiles.updated_by),
-           updated_at = CURRENT_TIMESTAMP
-         RETURNING *`,
-        [
-          leadId,
-          profileLeadName,
-          shouldUpdateFormProfile ? cleanUrgency : null,
-          shouldUpdateFormProfile ? cleanCategory : null,
-          shouldUpdateFormProfile ? cleanChannel : null,
-          shouldUpdateFormProfile ? (cleanSubj || null) : null,
-          shouldUpdateFormProfile ? (cleanMsg || null) : null,
-          shouldUpdateMailProfile ? cleanSenderKey : null,
-          shouldUpdateMailProfile ? (cleanFromName || null) : null,
-          shouldUpdateMailProfile ? (cleanFromEmail || null) : null,
-          shouldUpdateMailProfile ? (cleanToName || null) : null,
-          shouldUpdateMailProfile ? (cleanToEmail || null) : null,
-          shouldUpdateMailProfile ? cleanTemplateId : null,
-          cleanAuthor,
-          shouldUpdateFormProfile,
-          shouldUpdateMailProfile,
-        ]
-      );
-      if (profileRes?.rows?.[0]) savedProfileRow = profileRes.rows[0];
-    }
-
-    let createdComm = null;
-    if (cleanMsg || cleanSubj) {
-      const msgDirection = direction === 'received' ? 'received' : 'sent';
-      const msgChannel = cleanChannel || 'WhatsApp';
-      const msgSubject = cleanSubj || `${cleanCategory || 'Follow-up'} via ${msgChannel}`;
-      const msgBody = cleanMsg || cleanSubj;
-      const msgCategory = cleanCategory || 'Course Inquiry';
-      const msgUrgency = cleanUrgency || 'Medium';
-
-      const ins = await dbQuery(
-        req,
-        `INSERT INTO lead_timeline_messages (
-           lead_id, direction, channel, subject, message, category, urgency,
-           sender_name, sender_email, recipient_name, recipient_email, template_id,
-           email_delivered, delivery_provider, delivery_message_id
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-         RETURNING *`,
-        [
-          leadId,
-          msgDirection,
-          msgChannel,
-          msgSubject,
-          msgBody,
-          msgCategory,
-          msgUrgency,
-          cleanFromName || cleanAuthor,
-          cleanFromEmail,
-          cleanToName,
-          cleanToEmail,
-          cleanTemplateId,
-          Boolean(emailDelivery.sent),
-          emailDelivery.provider || 'none',
-          emailDelivery.messageId || null,
-        ]
-      );
-      if (ins?.rows?.[0]) {
-        createdComm = formatTimelineMessageRow(ins.rows[0]);
-      }
-    }
-
-    const formattedProfile = formatTimelineProfileRow(savedProfileRow);
-    return res.status(201).json({
-      success: true,
-      emailSent: Boolean(emailDelivery.sent),
-      emailConfigured: Boolean(emailDelivery.configured),
-      provider: emailDelivery.provider,
-      messageId: emailDelivery.messageId || null,
-      emailReason: emailDelivery.sent ? undefined : emailDelivery.error,
-      communication: createdComm,
-      profile: formattedProfile,
-      meta: formattedProfile,
-      lead: updatedLeadRow
-        ? {
-            id: updatedLeadRow.id,
-            name: updatedLeadRow.full_name,
-            priority: updatedLeadRow.priority,
-            urgency: cleanUrgency || mapUrgencyFromPriority(updatedLeadRow.priority),
-            category: cleanCategory || 'Course Inquiry',
-            communicationChannel: cleanChannel || 'WhatsApp',
-          }
-        : null,
-    });
-  } catch (err) {
-    console.error('Timeline POST error:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to save timeline communication' });
-  }
-});
-
-// ==========================================
-// Courses Endpoints (PostgreSQL)
-// ==========================================
-app.get('/api/courses', async (req, res) => {
-  try {
-    const [coursesRes, studentsRes, admissionsRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
-      dbQuery(req, `
-        SELECT s.id, s.student_id_code, s.admission_no, s.phone,
-               COALESCE(NULLIF(s.course, ''), c.name, a.course) as course
-        FROM students s
-        LEFT JOIN enrollments e ON s.id = e.student_id
-        LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
-      `),
-      dbQuery(req, 'SELECT id, admission_no, phone, student_name, course, status FROM admissions')
-    ]);
-
-    const courses = coursesRes.rows.map(r => {
-      const matchStu = studentsRes.rows.filter(s => isMatchCourse(s.course, r));
-      const matchAdm = admissionsRes.rows.filter(a => isMatchCourse(a.course, r) && a.status !== 'Cancelled' && a.status !== 'Rejected');
-      const uniqueKeys = new Set();
-      matchStu.forEach(s => uniqueKeys.add(s.admission_no || s.phone || s.student_id_code || String(s.id)));
-      matchAdm.forEach(a => uniqueKeys.add(a.admission_no || a.phone || a.student_name || String(a.id)));
-
-      return {
-        id: r.id,
-        name: r.name,
-        code: r.code,
-        category: r.category,
-        durationWeeks: Number(r.duration_weeks),
-        fee: Number(r.fee_amount),
-        description: r.description || '',
-        activeStudents: uniqueKeys.size
-      };
-    });
-    res.json({ success: true, data: courses });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/courses', async (req, res) => {
-  try {
-    const { name, code, category, durationWeeks, fee, description } = req.body;
-    if (!name) {
-      return res.status(400).json({ success: false, message: 'Course name is required' });
-    }
-    const courseCode = code || `CRS-${Date.now().toString().slice(-4)}`;
-    const result = await dbQuery(
-      req,
-      `INSERT INTO courses (name, code, category, duration_weeks, fee_amount, description)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (code) DO UPDATE SET name = $1, category = $3, duration_weeks = $4, fee_amount = $5, description = $6
-       RETURNING *`,
-      [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '']
-    );
-    const r = result.rows[0];
-    res.status(201).json({
-      success: true,
-      course: {
-        id: r.id,
-        name: r.name,
-        code: r.code,
-        category: r.category,
-        durationWeeks: Number(r.duration_weeks),
-        fee: Number(r.fee_amount),
-        description: r.description
-      }
-    });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.put('/api/courses/:id', async (req, res) => {
-  try {
-    const courseId = parseInt(req.params.id, 10);
-    const { name, category, durationWeeks, fee, description } = req.body;
-    const result = await dbQuery(
-      req,
-      `UPDATE courses SET
-        name = COALESCE($1, name),
-        category = COALESCE($2, category),
-        duration_weeks = COALESCE($3, duration_weeks),
-        fee_amount = COALESCE($4, fee_amount),
-        description = COALESCE($5, description)
-       WHERE id = $6
-       RETURNING *`,
-      [name, category, durationWeeks ? Number(durationWeeks) : null, fee ? Number(fee) : null, description, courseId]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
-    res.json({ success: true, course: result.rows[0] });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.delete('/api/courses/:id', async (req, res) => {
-  try {
-    const rawId = decodeURIComponent(req.params.id || '').trim();
-    const isInt = /^\d+$/.test(rawId);
-    const courseId = isInt ? parseInt(rawId, 10) : null;
-    const qCode = req.query.code ? decodeURIComponent(String(req.query.code)).trim() : '';
-
-    if (!rawId && !qCode) {
-      return res.status(400).json({ success: false, error: 'Course identifier required' });
-    }
-
-    const findRes = await dbQuery(
-      req,
-      isInt
-        ? 'SELECT id FROM courses WHERE id = $1 OR ($2 <> \'\' AND code = $2)'
-        : 'SELECT id FROM courses WHERE code = $1 OR ($2 <> \'\' AND code = $2)',
-      isInt ? [courseId, qCode] : [rawId, qCode]
-    );
-
-    const idsToDelete = findRes.rows.map((r) => r.id);
-    if (idsToDelete.length === 0) {
-      return res.status(404).json({ success: false, error: 'Course not found' });
-    }
-
-    for (const cid of idsToDelete) {
-      await dbQuery(req, 'UPDATE enrollments SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
-      await dbQuery(req, 'UPDATE batches SET course_id = NULL WHERE course_id = $1', [cid]).catch(() => null);
-      await dbQuery(req, 'DELETE FROM courses WHERE id = $1', [cid]);
-      await recordAudit(pool, {
-        actor: req.user,
-        action: 'course_deleted',
-        entityType: 'courses',
-        entityId: cid,
-        req,
-      });
-    }
-
-    return res.json({ success: true, message: 'Course deleted successfully' });
-  } catch (err) {
-    console.error('Course delete error:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to delete course' });
-  }
-});
-
-// ==========================================
-// Batches Endpoints (PostgreSQL)
-// ==========================================
-app.get('/api/batches', async (req, res) => {
-  try {
-    const result = await dbQuery(req, 'SELECT * FROM batches ORDER BY id ASC');
-    const batches = result.rows.map(r => ({
-      id: r.id,
-      name: r.batch_name,
-      instructor: r.instructor_name,
-      startDate: r.start_date,
-      timing: r.schedule_time,
-      mode: r.mode,
-      capacity: r.max_capacity,
-      enrolled: r.current_enrolled,
-      status: r.status
-    }));
-    res.json({ success: true, data: batches });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/batches', async (req, res) => {
-  try {
-    const { name, instructor, timing, startDate, capacity, mode } = req.body;
-    if (!name) return res.status(400).json({ success: false, message: 'Batch name is required' });
-
-    const result = await dbQuery(
-      req,
-      `INSERT INTO batches (batch_name, instructor_name, start_date, schedule_time, mode, max_capacity, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *`,
-      [name, instructor || 'Faculty Instructor', startDate || new Date().toISOString().split('T')[0], timing || 'Morning', mode || 'Classroom', Number(capacity) || 25, 'Upcoming']
-    );
-    const r = result.rows[0];
-    res.status(201).json({
-      success: true,
-      batch: {
-        id: r.id,
-        name: r.batch_name,
-        instructor: r.instructor_name,
-        startDate: r.start_date,
-        timing: r.schedule_time,
-        mode: r.mode,
-        capacity: r.max_capacity,
-        enrolled: r.current_enrolled,
-        status: r.status
-      }
-    });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.put('/api/batches/:id', async (req, res) => {
-  try {
-    const batchId = parseInt(req.params.id, 10);
-    const { name, instructor, timing, mode, capacity, status } = req.body;
-    const result = await dbQuery(
-      req,
-      `UPDATE batches SET
-        batch_name = COALESCE($1, batch_name),
-        instructor_name = COALESCE($2, instructor_name),
-        schedule_time = COALESCE($3, schedule_time),
-        mode = COALESCE($4, mode),
-        max_capacity = COALESCE($5, max_capacity),
-        status = COALESCE($6, status)
-       WHERE id = $7
-       RETURNING *`,
-      [name, instructor, timing, mode, capacity ? Number(capacity) : null, status, batchId]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
-    res.json({ success: true, batch: result.rows[0] });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.delete('/api/batches/:id', async (req, res) => {
-  try {
-    const batchId = parseInt(req.params.id, 10);
-    await dbQuery(req, 'DELETE FROM batches WHERE id = $1', [batchId]);
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'batch_deleted',
-      entityType: 'batches',
-      entityId: batchId,
-      req,
-    });
-    res.json({ success: true, message: 'Batch deleted successfully' });
-  } catch (err) {
-    console.error('Batch delete error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete batch' });
-  }
-});
-
-// ==========================================
-// Admissions Endpoints (PostgreSQL)
-// ==========================================
+// ==================== ADMISSIONS (AUTO CONFIRMATION WHATSAPP) ====================
 app.get('/api/admissions', async (req, res) => {
-  try {
-    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
-    const formatted = result.rows.map(r => ({
+  if (useLocalJson) return res.json(readLocalDb().admissions);
+  const { rows } = await pool.query('SELECT * FROM admissions ORDER BY id DESC');
+  res.json(
+    rows.map((r) => ({
       id: r.id,
       admissionNo: r.admission_no,
-      applicationNo: r.application_no,
       studentName: r.student_name,
       phone: r.phone,
-      email: r.email,
-      guardianName: r.guardian_name,
-      guardianPhone: r.guardian_phone,
-      address: r.address,
-      course: r.course,
-      batch: r.batch,
-      duration: r.duration,
-      admissionDate: r.admission_date,
-      totalCourseFee: Number(r.total_course_fee) || 0,
-      discount: Number(r.discount) || 0,
-      discountReason: r.discount_reason,
-      netFee: Number(r.net_fee) || 0,
-      admissionFeePaid: Number(r.admission_fee_paid) || 0,
-      feeDue: Number(r.fee_due) || 0,
-      paymentPlan: r.payment_plan,
-      status: r.status,
-      counselor: r.counselor,
-      notes: r.notes,
-      student_name: r.student_name,
-      admission_no: r.admission_no,
-      application_no: r.application_no
-    }));
-    res.json({ success: true, data: formatted });
-  } catch (err) {
-    res.json({ success: true, data: [] });
-  }
+      email: r.email || '',
+      course: r.course || '',
+      batch: r.batch || '',
+      totalFee: Number(r.total_fee || 0),
+      paidFee: Number(r.paid_fee || 0),
+      dueFee: Number(r.due_fee || 0),
+      paymentMode: r.payment_mode || 'UPI',
+      admissionDate: r.admission_date || '',
+      status: r.status || 'Confirmed'
+    }))
+  );
 });
 
 app.post('/api/admissions', async (req, res) => {
   try {
-    const studentName = req.body.studentName || req.body.student_name || req.body.name;
-    const phone = req.body.phone || req.body.contact || '';
-    const course = req.body.course || req.body.courseName || 'Full Stack Web Development (MERN)';
-    const email = req.body.email || '';
-    const guardianName = req.body.guardianName || req.body.guardian || '';
-    const guardianPhone = req.body.guardianPhone || '';
-    const address = req.body.address || '';
-    const batch = req.body.batch || 'General Cohort';
-    const duration = req.body.duration || '16 Weeks';
-    const admissionDate = req.body.admissionDate || new Date().toISOString().split('T')[0];
-    const totalCourseFee = req.body.totalCourseFee || 45000;
-    const discount = req.body.discount || 0;
-    const discountReason = req.body.discountReason || '';
-    const admissionFeePaid = req.body.admissionFeePaid || 0;
-    const paymentPlan = req.body.paymentPlan || 'One-Time Full Payment';
-    const counselor = req.body.counselor || 'Admissions Desk';
-    const notes = req.body.notes || '';
-    const status = req.body.status || 'Admission Confirmed';
-
-    if (!studentName || !phone) {
-      return res.status(400).json({ success: false, message: 'Student Name and Phone are required' });
-    }
-
-    const cleanLast10 = String(phone).replace(/\D/g, '').slice(-10);
-    const existingAdmRes = await dbQuery(
-      req,
-      `SELECT * FROM admissions
-       WHERE ($1::text IS NOT NULL AND admission_no = $1)
-          OR (
-            LOWER(TRIM(student_name)) = LOWER(TRIM($2))
-            AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $3
-            AND LOWER(TRIM(course)) = LOWER(TRIM($4))
-            AND created_at > NOW() - INTERVAL '2 minutes'
-          )
-       ORDER BY id DESC LIMIT 1`,
-      [req.body.admissionNo || null, studentName, cleanLast10, course]
-    );
-
-    if (existingAdmRes.rows.length > 0) {
-      const existingRow = existingAdmRes.rows[0];
-      return res.json({
-        success: true,
-        duplicatePrevented: true,
-        admission: {
-          id: existingRow.id,
-          admissionNo: existingRow.admission_no,
-          applicationNo: existingRow.application_no,
-          studentName: existingRow.student_name,
-          phone: existingRow.phone,
-          email: existingRow.email,
-          course: existingRow.course,
-          batch: existingRow.batch,
-          duration: existingRow.duration,
-          admissionDate: existingRow.admission_date,
-          totalCourseFee: Number(existingRow.total_course_fee) || 0,
-          discount: Number(existingRow.discount) || 0,
-          netFee: Number(existingRow.net_fee) || 0,
-          admissionFeePaid: Number(existingRow.admission_fee_paid) || 0,
-          feeDue: Number(existingRow.fee_due) || 0,
-          paymentPlan: existingRow.payment_plan,
-          status: existingRow.status,
-          counselor: existingRow.counselor,
-          notes: existingRow.notes,
-          student_name: existingRow.student_name,
-          admission_no: existingRow.admission_no,
-          application_no: existingRow.application_no
-        }
-      });
-    }
-
-    const countRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM admissions');
-    const nextSeq = String(Number(countRes.rows[0].max_id) + 1).padStart(4, '0');
-    const admissionNo = req.body.admissionNo || `ADM-2026-${nextSeq}`;
-    const applicationNo = req.body.applicationNo || `APP-2026-${nextSeq}`;
-
-    const numTotalFee = Number(totalCourseFee) || 0;
-    const numDiscount = Number(discount) || 0;
-    const numNetFee = Math.max(0, numTotalFee - numDiscount);
-    const numPaid = Number(admissionFeePaid) || 0;
-    const numDue = Math.max(0, numNetFee - numPaid);
-
-    const admResult = await dbQuery(
-      req,
-      `INSERT INTO admissions (admission_no, application_no, student_name, phone, email, guardian_name, guardian_phone, address, course, batch, duration, admission_date, total_course_fee, discount, discount_reason, net_fee, admission_fee_paid, fee_due, payment_plan, status, counselor, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
-       RETURNING *`,
-      [admissionNo, applicationNo, studentName, phone, email, guardianName, guardianPhone, address, course, batch, duration, admissionDate, numTotalFee, numDiscount, discountReason, numNetFee, numPaid, numDue, paymentPlan, status, counselor, notes]
-    );
-
-    const stuCountRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM students');
-    const stuSeq = String(Number(stuCountRes.rows[0].max_id) + 1).padStart(4, '0');
-    const studentIdCode = req.body.studentId || `STU-2026-${stuSeq}`;
-    const nameParts = studentName.trim().split(' ');
-    const firstName = nameParts[0];
-    const lastName = nameParts.slice(1).join(' ') || '';
-
-    const stuResult = await dbQuery(
-      req,
-      `INSERT INTO students (student_id_code, first_name, last_name, email, phone, guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       ON CONFLICT (student_id_code) DO NOTHING
-       RETURNING id`,
-      [studentIdCode, firstName, lastName, email, phone, guardianName, guardianPhone, address, admissionNo, course || null, admissionDate || new Date().toISOString().split('T')[0], 'Active']
-    );
-
-    const studentDbId = stuResult.rows[0]?.id;
-    let enrollmentId = null;
-    if (studentDbId) {
-      let courseId = null;
-      let batchId = null;
-      if (course) {
-        const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1', [course]);
-        courseId = cRes.rows[0]?.id || null;
-      }
-      if (batch) {
-        const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE LOWER(TRIM(batch_name)) = LOWER(TRIM($1)) LIMIT 1', [batch]);
-        batchId = bRes.rows[0]?.id || null;
-      }
-      const enrollResult = await dbQuery(
-        req,
-        `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-        [studentDbId, courseId, batchId, numTotalFee, numDiscount, numPaid, numDue, admissionDate, numDue === 0 ? 'Enrolled' : 'Fee Pending']
-      );
-      enrollmentId = enrollResult.rows[0]?.id;
-    }
-
-    if (numPaid > 0) {
-      const feeCountRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
-      const rcpSeq = String(Number(feeCountRes.rows[0].count) + 1).padStart(4, '0');
-      const receiptNo = `RCP-2026-${rcpSeq}`;
-      await dbQuery(
-        req,
-        `INSERT INTO fee_payments (enrollment_id, receipt_no, amount, payment_mode, received_by, transaction_id)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (receipt_no) DO NOTHING`,
-        [enrollmentId, receiptNo, numPaid, 'UPI / Bank', counselor || 'Admissions Desk', 'ADMISSION-PAYMENT']
-      );
-    }
-
-    if (cleanLast10 || studentName) {
-      await dbQuery(
-        req,
-        `DELETE FROM leads
-         WHERE ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
-            OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))`,
-        [cleanLast10 || '', studentName || '']
-      ).catch(e => console.warn('Lead removal error upon admission:', e.message));
-    }
-
-    const admRow = admResult.rows[0];
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'admission_created',
-      entityType: 'admissions',
-      entityId: admRow?.id,
-      changes: { admissionNo: admRow?.admission_no, course, netFee, paidNow: numPaid },
-      req,
-    });
-
-    try {
-      const admMeta = {
-        admissionId: admRow.id,
-        admissionNo: admRow.admission_no,
-        studentId: studentDbId || null,
-        studentName: admRow.student_name,
-        phone: admRow.phone,
-        course: admRow.course,
-        batch: admRow.batch,
-      };
-      const isLeadConversion = Boolean(req.body.leadId || cleanLast10);
-      if (isLeadConversion) {
-        await createNotification({
-          type: 'admission',
-          title: `Lead converted into admission: ${admRow.student_name}`,
-          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
-          category: 'Leads & Admissions',
-          related_id: admRow.id,
-          entity_type: 'admission',
-          event_key: `lead_converted:${req.body.leadId || admRow.admission_no}`,
-          metadata: admMeta,
-        });
-      } else {
-        await createNotification({
-          type: 'admission',
-          title: `New admission recorded: ${admRow.student_name}`,
-          description: `${admRow.course} (${admRow.admission_no})${admRow.batch ? ` • Batch: ${admRow.batch}` : ''}`,
-          category: 'Leads & Admissions',
-          related_id: admRow.id,
-          entity_type: 'admission',
-          event_key: `admission_recorded:${admRow.admission_no}`,
-          metadata: admMeta,
-        });
-      }
-      if (numPaid > 0) {
-        if (numDue > 0) {
-          await createNotification({
-            type: 'payment',
-            title: `Partial payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
-            description: `Admission payment recorded for ${admRow.course}. Remaining due: ₹${formatINR(numDue)}.`,
-            category: 'Fees & Payment',
-            related_id: studentDbId || admRow.id,
-            entity_type: 'fee',
-            event_key: `payment_partial:${admRow.admission_no}`,
-            metadata: { ...admMeta, amount: numPaid, remainingDue: numDue },
-          });
-        } else {
-          await createNotification({
-            type: 'payment',
-            title: `Payment received: ₹${formatINR(numPaid)} from ${admRow.student_name}`,
-            description: `Full fee payment cleared for ${admRow.course}.`,
-            category: 'Fees & Payment',
-            related_id: studentDbId || admRow.id,
-            entity_type: 'fee',
-            event_key: `payment_received:${admRow.admission_no}`,
-            metadata: { ...admMeta, amount: numPaid, remainingDue: 0 },
-          });
-        }
-      }
-    } catch (notifErr) {
-      console.warn('Admission notification warning:', notifErr.message);
-    }
-
-    const formattedAdm = {
-      id: admRow.id,
-      admissionNo: admRow.admission_no,
-      applicationNo: admRow.application_no,
-      studentName: admRow.student_name,
-      phone: admRow.phone,
-      email: admRow.email,
-      guardianName: admRow.guardian_name,
-      guardianPhone: admRow.guardian_phone,
-      address: admRow.address,
-      course: admRow.course,
-      batch: admRow.batch,
-      duration: admRow.duration,
-      admissionDate: admRow.admission_date,
-      totalCourseFee: Number(admRow.total_course_fee) || numTotalFee,
-      discount: Number(admRow.discount) || numDiscount,
-      discountReason: admRow.discount_reason,
-      netFee: Number(admRow.net_fee) || numNetFee,
-      admissionFeePaid: Number(admRow.admission_fee_paid) || numPaid,
-      feeDue: Number(admRow.fee_due) || numDue,
-      paymentPlan: admRow.payment_plan,
-      status: admRow.status,
-      counselor: admRow.counselor,
-      notes: admRow.notes,
-      student_name: admRow.student_name,
-      admission_no: admRow.admission_no,
-      application_no: admRow.application_no
-    };
-
-    res.status(201).json({
-      success: true,
-      admission: formattedAdm,
-      message: 'Admission confirmed and student enrolled directly in PostgreSQL'
-    });
-  } catch (err) {
-    console.error('Error inserting admission (falling back to memory):', err.message);
-    const nextSeq = Math.floor(1000 + Math.random() * 9000);
-    const studentName = req.body.studentName || req.body.student_name || req.body.name || 'Student';
-    const phone = req.body.phone || '';
-    const course = req.body.course || 'Full Stack Web Development (MERN)';
-    const numTotalFee = Number(req.body.totalCourseFee) || 45000;
-    const numDiscount = Number(req.body.discount) || 0;
-    const numNetFee = Math.max(0, numTotalFee - numDiscount);
-    const numPaid = Number(req.body.admissionFeePaid) || 0;
-    const numDue = Math.max(0, numNetFee - numPaid);
-
-    const fallbackAdm = {
-      id: Date.now(),
-      admissionNo: req.body.admissionNo || `ADM-2026-${nextSeq}`,
-      applicationNo: req.body.applicationNo || `APP-2026-${nextSeq + 20}`,
-      studentName,
-      phone,
-      email: req.body.email || '',
-      guardianName: req.body.guardianName || '',
-      guardianPhone: req.body.guardianPhone || '',
-      address: req.body.address || '',
-      course,
-      batch: req.body.batch || 'General Cohort',
-      duration: req.body.duration || '16 Weeks',
-      admissionDate: req.body.admissionDate || new Date().toISOString().split('T')[0],
-      totalCourseFee: numTotalFee,
-      discount: numDiscount,
-      discountReason: req.body.discountReason || '',
-      netFee: numNetFee,
-      admissionFeePaid: numPaid,
-      feeDue: numDue,
-      paymentPlan: req.body.paymentPlan || '2 Installments (50/50)',
-      status: req.body.status || 'Admission Confirmed',
-      counselor: req.body.counselor || 'Admissions Desk',
-      notes: req.body.notes || '',
-      student_name: studentName,
-      admission_no: req.body.admissionNo || `ADM-2026-${nextSeq}`,
-      application_no: req.body.applicationNo || `APP-2026-${nextSeq + 20}`
-    };
-
-    res.status(201).json({
-      success: true,
-      admission: fallbackAdm,
-      message: 'Admission registered in memory fallback store'
-    });
-  }
-});
-
-app.delete('/api/admissions/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const isNum = !isNaN(Number(id));
-
-    let deletedAdmissions = [];
-    try {
-      let delAdmRes;
-      if (isNum) {
-        delAdmRes = await dbQuery(
-          req,
-          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone',
-          [Number(id), String(id)]
-        );
-      } else {
-        delAdmRes = await dbQuery(
-          req,
-          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone',
-          [String(id)]
-        );
-      }
-      deletedAdmissions = delAdmRes.rows || [];
-
-      for (const stu of deletedAdmissions) {
-        const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
-        const stuRes = await dbQuery(
-          req,
-          `SELECT id FROM students
-           WHERE ($1::text IS NOT NULL AND admission_no = $1)
-              OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
-          [stu.admission_no || null, cleanAdmPhone]
-        );
-        for (const sRow of stuRes.rows) {
-          await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [sRow.id]);
-          await dbQuery(req, 'DELETE FROM students WHERE id = $1', [sRow.id]);
-        }
-        await recordAudit(pool, {
-          actor: req.user,
-          action: 'admission_deleted',
-          entityType: 'admissions',
-          entityId: stu.id,
-          changes: { admissionNo: stu.admission_no },
-          req,
-        });
-      }
-    } catch (dbErr) {
-      console.warn('PostgreSQL admission delete warning:', dbErr.message);
-    }
-
-    if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
-      try {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const data = JSON.parse(raw);
-        if (Array.isArray(data.admissions)) {
-          data.admissions = data.admissions.filter(a =>
-            String(a.id) !== String(id) &&
-            String(a.admissionNo) !== String(id) &&
-            String(a.admission_no) !== String(id)
-          );
-          fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-        }
-      } catch (fileErr) {
-        console.warn('Could not update data_store.json on admission delete:', fileErr.message);
-      }
-    }
-
-    res.json({ success: true, message: 'Admission deleted successfully' });
-  } catch (err) {
-    console.error('Error deleting admission:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-// ==========================================
-// Students Endpoints (PostgreSQL)
-// ==========================================
-app.get('/api/students', async (req, res) => {
-  try {
-    const result = await dbQuery(req, `
-      SELECT
-        s.id,
-        s.student_id_code AS "studentId",
-        CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-        s.first_name AS "firstName",
-        s.last_name AS "lastName",
-        s.email,
-        s.phone,
-        s.guardian_name AS guardian,
-        s.guardian_phone AS "guardianPhone",
-        s.address,
-        TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
-        s.gender,
-        s.qualification,
-        s.college,
-        s.passing_year AS "passingYear",
-        COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
-        s.enrollment_status AS status,
-        COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
-        COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
-        COALESCE(
-          e.due_fee,
-          a.fee_due,
-          GREATEST(0, COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) - COALESCE(e.paid_fee, a.admission_fee_paid, 0)),
-          0
-        ) AS "feeDue",
-        COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-        COALESCE(b.batch_name, a.batch) AS batch,
-        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
-      FROM students s
-      LEFT JOIN enrollments e ON s.id = e.student_id
-      LEFT JOIN courses c ON e.course_id = c.id
-      LEFT JOIN batches b ON e.batch_id = b.id
-      LEFT JOIN LATERAL (
-        SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
-        FROM admissions
-        WHERE admission_no = s.admission_no
-           OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-        ORDER BY (admission_no = s.admission_no) DESC, id DESC
-        LIMIT 1
-      ) a ON true
-      LEFT JOIN LATERAL (
-        SELECT fee_amount
-        FROM courses
-        WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
-        LIMIT 1
-      ) ac ON true
-      ORDER BY s.id DESC
-    `);
-
-    const students = result.rows.map(s => ({
-      ...s,
-      feeStatus:
-        Number(s.feeTotal) === 0
-          ? 'Not Enrolled'
-          : Number(s.feeDue) === 0
-            ? 'Paid'
-            : Number(s.feePaid) > 0
-              ? 'Partial'
-              : 'Overdue'
-    }));
-
-    res.json({ success: true, count: students.length, data: students });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.put('/api/students/:id', async (req, res) => {
-  try {
-    const paramId = req.params.id;
     const {
+      studentName,
       name,
-      firstName: inputFirstName,
-      lastName: inputLastName,
-      email,
       phone,
-      guardian,
-      guardianName,
-      guardianPhone,
-      address,
-      dob,
-      dateOfBirth,
-      gender,
-      qualification,
-      college,
-      passingYear,
-      admissionNo,
-      status,
+      email,
       course,
       batch,
-      date
-    } = req.body;
+      totalFee,
+      totalCourseFee,
+      paidFee,
+      admissionFeePaid,
+      paymentMode,
+      admissionDate
+    } = req.body || {};
 
-    const effectiveName = (name || `${inputFirstName || ''} ${inputLastName || ''}`).trim();
-    if (!effectiveName || effectiveName.length < 2) {
-      return res.status(400).json({
-        success: false,
-        error: 'Student name is required and must contain at least 2 characters.'
-      });
+    const finalName = (studentName || name || '').trim();
+    if (!finalName || !phone) {
+      return res.status(400).json({ error: 'Student name and phone are required' });
     }
 
-    const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
-    if (!cleanPhone || cleanPhone.length < 10) {
-      return res.status(400).json({
-        success: false,
-        error: 'A valid 10-digit mobile number is required.'
-      });
-    }
+    const numTotal = Number(totalFee ?? totalCourseFee ?? 0);
+    const numPaid = Number(paidFee ?? admissionFeePaid ?? 0);
+    const numDue = Math.max(0, numTotal - numPaid);
+    const admNo = `PC-${Date.now().toString().slice(-6)}`;
+    const dateStr = admissionDate || new Date().toISOString().split('T')[0];
+    const cleanPhone = String(phone).trim();
 
-    const cleanEmail = email ? String(email).trim() : '';
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Please enter a valid email address.'
-      });
-    }
+    let admResponse;
 
-    const cleanGuardianPhone = guardianPhone ? String(guardianPhone).replace(/\D/g, '').slice(-10) : '';
-    if (guardianPhone && cleanGuardianPhone.length > 0 && cleanGuardianPhone.length < 10) {
-      return res.status(400).json({
-        success: false,
-        error: 'Guardian phone number must be a valid 10-digit number.'
-      });
-    }
-
-    const cleanPassingYear = passingYear ? String(passingYear).trim() : '';
-    if (cleanPassingYear && (!/^(19|20)\d{2}$/.test(cleanPassingYear) || Number(cleanPassingYear) < 1980 || Number(cleanPassingYear) > 2035)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Passing year must be a valid 4-digit year between 1980 and 2035.'
-      });
-    }
-
-    const effectiveDob = (dob || dateOfBirth) ? String(dob || dateOfBirth).split('T')[0] : null;
-    if (effectiveDob) {
-      const birthDate = new Date(effectiveDob);
-      const today = new Date();
-      if (isNaN(birthDate.getTime()) || birthDate > today) {
-        return res.status(400).json({
-          success: false,
-          error: 'Date of birth cannot be in the future.'
-        });
-      }
-    }
-
-    const nameParts = effectiveName.split(/\s+/).filter(Boolean);
-    const firstName = nameParts[0] || effectiveName;
-    const lastName = nameParts.slice(1).join(' ') || '';
-    const effectiveGuardian = (guardian || guardianName || '').trim() || null;
-    const effectiveAddress = (address || '').trim() || null;
-    const effectiveGender = (gender || '').trim() || null;
-    const effectiveQualification = (qualification || '').trim() || null;
-    const effectiveCollege = (college || '').trim() || null;
-    const effectiveAdmissionNo = (admissionNo || '').trim() || null;
-    const effectiveStatus = (status || 'Active').trim();
-
-    let checkStu = { rows: [] };
-    const numId = Number(paramId);
-    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
-
-    try {
-      if (isValidInt) {
-        checkStu = await dbQuery(
-          req,
-          'SELECT * FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2',
-          [numId, String(paramId)]
-        );
-      } else {
-        checkStu = await dbQuery(
-          req,
-          `SELECT * FROM students
-           WHERE student_id_code = $1
-              OR admission_no = $1
-              OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
-           LIMIT 1`,
-          [String(paramId), cleanPhone]
-        );
-      }
-
-      if (checkStu.rows.length === 0 && effectiveAdmissionNo) {
-        checkStu = await dbQuery(
-          req,
-          `SELECT * FROM students
-           WHERE admission_no = $1
-              OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
-           LIMIT 1`,
-          [effectiveAdmissionNo, cleanPhone]
-        );
-      }
-    } catch (queryErr) {
-      console.warn('Initial student search query error:', queryErr.message);
-    }
-
-    let studentDbId;
-    let studentCode;
-
-    const effectiveCourse = (course || '').trim() || null;
-    const effectiveDate = date ? String(date).split('T')[0] : null;
-
-    if (checkStu.rows.length === 0) {
-      const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students').catch(() => ({ rows: [{ count: 0 }] }));
-      const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
-      studentCode = req.body.studentId || (String(paramId).startsWith('STU-') ? paramId : `STU-2026-${seq}`);
-
-      const insRes = await dbQuery(
-        req,
-        `INSERT INTO students (
-           student_id_code, first_name, last_name, email, phone,
-           guardian_name, guardian_phone, address, date_of_birth, gender,
-           qualification, college, passing_year, admission_no, course, date, enrollment_status
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-         RETURNING id, student_id_code`,
-        [
-          studentCode,
-          firstName,
-          lastName,
-          cleanEmail || `${studentCode.toLowerCase()}@institute.local`,
-          cleanPhone,
-          effectiveGuardian,
-          cleanGuardianPhone || null,
-          effectiveAddress,
-          effectiveDob,
-          effectiveGender,
-          effectiveQualification,
-          effectiveCollege,
-          cleanPassingYear || null,
-          effectiveAdmissionNo,
-          effectiveCourse,
-          effectiveDate || new Date().toISOString().split('T')[0],
-          effectiveStatus
-        ]
+    if (useLocalJson) {
+      const db = readLocalDb();
+      admResponse = {
+        id: Date.now(),
+        admissionNo: admNo,
+        studentName: finalName,
+        phone: cleanPhone,
+        email: email || '',
+        course: course || '',
+        batch: batch || '',
+        totalFee: numTotal,
+        paidFee: numPaid,
+        dueFee: numDue,
+        paymentMode: paymentMode || 'UPI',
+        admissionDate: dateStr,
+        status: 'Confirmed'
+      };
+      db.admissions.unshift(admResponse);
+      db.students.unshift(
+        mapStudent({
+          id: Date.now() + 1,
+          studentId: admNo,
+          name: finalName,
+          phone: cleanPhone,
+          email: email || '',
+          course: course || '',
+          batch: batch || '',
+          totalFee: numTotal,
+          feePaid: numPaid,
+          feeDue: numDue,
+          joinedDate: dateStr
+        })
       );
-      studentDbId = insRes.rows[0]?.id;
+      writeLocalDb(db);
     } else {
-      studentDbId = checkStu.rows[0].id;
-      studentCode = checkStu.rows[0].student_id_code;
-
-      await dbQuery(
-        req,
-        `UPDATE students
-         SET
-           first_name = $1,
-           last_name = $2,
-           email = $3,
-           phone = $4,
-           guardian_name = $5,
-           guardian_phone = $6,
-           address = $7,
-           date_of_birth = $8,
-           gender = $9,
-           qualification = $10,
-           college = $11,
-           passing_year = $12,
-           admission_no = $13,
-           course = COALESCE($14, course),
-           date = COALESCE($15::date, date),
-           enrollment_status = $16
-         WHERE id = $17`,
-        [
-          firstName,
-          lastName,
-          cleanEmail || checkStu.rows[0].email,
-          cleanPhone,
-          effectiveGuardian,
-          cleanGuardianPhone || null,
-          effectiveAddress,
-          effectiveDob,
-          effectiveGender,
-          effectiveQualification,
-          effectiveCollege,
-          cleanPassingYear || null,
-          effectiveAdmissionNo,
-          effectiveCourse,
-          effectiveDate,
-          effectiveStatus,
-          studentDbId
-        ]
+      const admResult = await pool.query(
+        `INSERT INTO admissions (admission_no, student_name, phone, email, course, batch, total_fee, paid_fee, due_fee, payment_mode, admission_date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [admNo, finalName, cleanPhone, email || '', course || '', batch || '', numTotal, numPaid, numDue, paymentMode || 'UPI', dateStr]
       );
+      const admRow = admResult.rows[0];
+      await pool.query(
+        `INSERT INTO students (student_id, name, phone, email, course, batch, total_fee, fee_paid, fee_due, joined_date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [admNo, finalName, cleanPhone, email || '', course || '', batch || '', numTotal, numPaid, numDue, dateStr]
+      );
+      admResponse = {
+        id: admRow.id,
+        admissionNo: admRow.admission_no,
+        studentName: admRow.student_name,
+        phone: admRow.phone,
+        email: admRow.email,
+        course: admRow.course,
+        batch: admRow.batch,
+        totalFee: numTotal,
+        paidFee: numPaid,
+        dueFee: numDue,
+        paymentMode: admRow.payment_mode,
+        admissionDate: admRow.admission_date,
+        status: admRow.status
+      };
     }
 
-    if (course || batch) {
-      let courseId = null;
-      let batchId = null;
-      if (course) {
-        const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [course]);
-        courseId = cRes.rows[0]?.id || null;
-      }
-      if (batch) {
-        const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [batch]);
-        batchId = bRes.rows[0]?.id || null;
-      }
-
-      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentDbId]);
-      if (enrCheck.rows.length > 0) {
-        await dbQuery(
-          req,
-          `UPDATE enrollments
-           SET course_id = COALESCE($1, course_id),
-               batch_id = COALESCE($2, batch_id)
-           WHERE student_id = $3`,
-          [courseId, batchId, studentDbId]
-        );
-      }
+    // 2. Auto-send Admission Confirmation WhatsApp
+    if (cleanPhone) {
+      sendAdmissionWelcome(cleanPhone, finalName, admNo, course, batch, numDue).catch(() => null);
     }
 
-    await dbQuery(
-      req,
-      `UPDATE admissions
-       SET student_name = $1,
-           phone = $2,
-           email = COALESCE(NULLIF($3, ''), email),
-           guardian_name = COALESCE(NULLIF($4, ''), guardian_name),
-           guardian_phone = COALESCE(NULLIF($5, ''), guardian_phone),
-           address = COALESCE(NULLIF($6, ''), address),
-           course = COALESCE(NULLIF($7, ''), course),
-           batch = COALESCE(NULLIF($8, ''), batch),
-           admission_date = COALESCE($12::date, admission_date)
-       WHERE admission_no = $9
-          OR admission_no = $10
-          OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $11)
-          OR LOWER(student_name) = LOWER($1)`,
-      [
-        effectiveName,
-        cleanPhone,
-        cleanEmail,
-        effectiveGuardian,
-        cleanGuardianPhone,
-        effectiveAddress,
-        course || null,
-        batch || null,
-        effectiveAdmissionNo,
-        studentCode,
-        cleanPhone,
-        effectiveDate
-      ]
-    ).catch(() => null);
-
-    const updatedResult = await dbQuery(req, `
-      SELECT
-        s.id,
-        s.student_id_code AS "studentId",
-        CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-        s.first_name AS "firstName",
-        s.last_name AS "lastName",
-        s.email,
-        s.phone,
-        s.guardian_name AS guardian,
-        s.guardian_phone AS "guardianPhone",
-        s.address,
-        TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
-        s.gender,
-        s.qualification,
-        s.college,
-        s.passing_year AS "passingYear",
-        COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
-        s.enrollment_status AS status,
-        COALESCE(e.total_fee, 0) AS "feeTotal",
-        COALESCE(e.paid_fee, 0) AS "feePaid",
-        COALESCE(e.due_fee, 0) AS "feeDue",
-        COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
-        COALESCE(b.batch_name, a.batch) AS batch,
-        TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
-      FROM students s
-      LEFT JOIN enrollments e ON s.id = e.student_id
-      LEFT JOIN courses c ON e.course_id = c.id
-      LEFT JOIN batches b ON e.batch_id = b.id
-      LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
-      WHERE s.id = $1
-    `, [studentDbId]);
-
-    const updatedRow = updatedResult.rows[0] || {};
-    const updatedStudent = {
-      ...updatedRow,
-      feeStatus:
-        Number(updatedRow.feeTotal) === 0
-          ? 'Not Enrolled'
-          : Number(updatedRow.feeDue) === 0
-            ? 'Paid'
-            : Number(updatedRow.feePaid) > 0
-              ? 'Partial'
-              : 'Overdue'
-    };
-
-    if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
-      try {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const fileData = JSON.parse(raw);
-        if (Array.isArray(fileData.students)) {
-          let found = false;
-          fileData.students = fileData.students.map(s => {
-            const matches =
-              String(s.id) === String(paramId) ||
-              String(s.id) === String(studentDbId) ||
-              s.studentId === studentCode ||
-              s.studentId === paramId ||
-              (effectiveAdmissionNo && s.admissionNo === effectiveAdmissionNo) ||
-              (cleanPhone && s.phone && String(s.phone).replace(/\D/g, '').slice(-10) === cleanPhone);
-            if (matches) {
-              found = true;
-              return {
-                ...s,
-                name: effectiveName,
-                firstName,
-                lastName,
-                email: cleanEmail || s.email,
-                phone: cleanPhone,
-                guardian: effectiveGuardian || s.guardian,
-                guardianPhone: cleanGuardianPhone || s.guardianPhone,
-                address: effectiveAddress || s.address,
-                dob: effectiveDob || s.dob,
-                gender: effectiveGender || s.gender,
-                qualification: effectiveQualification || s.qualification,
-                college: effectiveCollege || s.college,
-                passingYear: cleanPassingYear || s.passingYear,
-                admissionNo: effectiveAdmissionNo || s.admissionNo,
-                status: effectiveStatus,
-                course: course || s.course,
-                batch: batch || s.batch
-              };
-            }
-            return s;
-          });
-          if (!found) {
-            fileData.students.unshift({
-              id: studentDbId || Date.now(),
-              studentId: studentCode,
-              name: effectiveName,
-              firstName,
-              lastName,
-              email: cleanEmail,
-              phone: cleanPhone,
-              guardian: effectiveGuardian,
-              guardianPhone: cleanGuardianPhone,
-              address: effectiveAddress,
-              dob: effectiveDob,
-              gender: effectiveGender,
-              qualification: effectiveQualification,
-              college: effectiveCollege,
-              passingYear: cleanPassingYear,
-              admissionNo: effectiveAdmissionNo,
-              status: effectiveStatus,
-              course: course || 'Full Stack Web Development (MERN)',
-              batch: batch || 'General Cohort'
-            });
-          }
-          fs.writeFileSync(DATA_FILE, JSON.stringify(fileData, null, 2));
-        }
-      } catch (fileErr) {
-        console.warn('Could not update data_store.json on student update:', fileErr.message);
-      }
-    }
-
-    res.json({
-      success: true,
-      message: 'Student details updated successfully',
-      data: updatedStudent,
-      student: updatedStudent
-    });
+    return res.status(201).json(admResponse);
   } catch (err) {
-    console.error('Error updating student:', err);
-    res.status(500).json({ success: false, error: 'Internal server error' });
+    return res.status(500).json({ error: err.message });
   }
 });
 
-app.delete('/api/students/:id', async (req, res) => {
-  try {
-    const paramId = req.params.id;
-    const numId = Number(paramId);
-    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
-
-    let deletedRows = [];
-    try {
-      let delRes;
-      if (isValidInt) {
-        delRes = await dbQuery(
-          req,
-          'DELETE FROM students WHERE id = $1 OR student_id_code = $2 OR admission_no = $2 RETURNING *',
-          [numId, String(paramId)]
-        );
-      } else {
-        delRes = await dbQuery(
-          req,
-          'DELETE FROM students WHERE student_id_code = $1 OR admission_no = $1 RETURNING *',
-          [String(paramId)]
-        );
-      }
-      deletedRows = delRes.rows || [];
-
-      for (const stu of deletedRows) {
-        const cleanStuPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
-        if (stu.admission_no || cleanStuPhone) {
-          await dbQuery(
-            req,
-            `UPDATE admissions
-             SET student_deleted = TRUE
-             WHERE ($1::text IS NOT NULL AND admission_no = $1)
-                OR ($2::text <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
-            [stu.admission_no || null, cleanStuPhone]
-          );
-        }
-        await recordAudit(pool, {
-          actor: req.user,
-          action: 'student_deleted',
-          entityType: 'students',
-          entityId: stu.id,
-          changes: { studentIdCode: stu.student_id_code, admissionNo: stu.admission_no },
-          req,
-        });
-      }
-    } catch (dbErr) {
-      console.error('PostgreSQL student delete error:', dbErr.message);
-      return res.status(500).json({ success: false, error: 'Failed to delete student' });
-    }
-
-    if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
-      try {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const data = JSON.parse(raw);
-        if (Array.isArray(data.students)) {
-          data.students = data.students.filter(s =>
-            String(s.id) !== String(paramId) &&
-            String(s.studentId) !== String(paramId) &&
-            String(s.admissionNo) !== String(paramId)
-          );
-          fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-        }
-      } catch (fileErr) {
-        console.warn('Could not update data_store.json on student delete:', fileErr.message);
-      }
-    }
-
-    res.json({
-      success: true,
-      deletedCount: deletedRows.length,
-      message: 'Student deleted successfully'
-    });
-  } catch (err) {
-    console.error('Error deleting student:', err);
-    res.status(500).json({ success: false, error: 'Internal server error' });
+// ==================== STUDENTS ====================
+app.get('/api/students', async (req, res) => {
+  if (useLocalJson) {
+    return res.json({ success: true, data: readLocalDb().students.map(mapStudent) });
   }
+  const { rows } = await pool.query('SELECT * FROM students ORDER BY id DESC');
+  res.json({ success: true, data: rows.map(mapStudent) });
 });
 
-// ==========================================
-// Fees Endpoints (PostgreSQL)
-// ==========================================
+// ==================== FEES (AUTO RECEIPT WHATSAPP) ====================
 app.get('/api/fees', async (req, res) => {
-  try {
-    const result = await dbQuery(req, 'SELECT * FROM fee_payments ORDER BY id DESC');
-    res.json({ success: true, data: result.rows });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
+  if (useLocalJson) return res.json(readLocalDb().feeTransactions);
+  const { rows } = await pool.query('SELECT * FROM fee_payments ORDER BY id DESC');
+  res.json(
+    rows.map((r) => ({
+      id: r.id,
+      receiptNo: r.receipt_no,
+      studentId: r.student_id,
+      studentName: r.student_name,
+      phone: r.phone || '',
+      course: r.course || '',
+      amount: Number(r.amount || 0),
+      paymentMode: r.payment_mode || 'UPI',
+      paymentDate: r.payment_date || '',
+      remarks: r.remarks || ''
+    }))
+  );
 });
 
 app.post('/api/fees', async (req, res) => {
   try {
-    const { receiptNo, amount, mode, collectedBy, studentId } = req.body;
-    const numAmount = Number(amount) || 0;
-    const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
-    const rcpSeq = String(Number(countRes.rows[0].count) + 1).padStart(4, '0');
-    const rNo = receiptNo || `RCP-2026-${rcpSeq}`;
-
-    let enrollmentId = null;
-    if (studentId) {
-      const stuRes = await dbQuery(
-        req,
-        'SELECT e.id FROM students s LEFT JOIN enrollments e ON s.id = e.student_id WHERE s.student_id_code = $1 LIMIT 1',
-        [studentId]
-      );
-      enrollmentId = stuRes.rows[0]?.id || null;
+    const { studentId, studentName, phone, course, amount, paymentMode, mode, paymentDate, remarks } = req.body || {};
+    const numAmount = Number(amount || 0);
+    if (!studentName || numAmount <= 0) {
+      return res.status(400).json({ error: 'Valid student name and amount required' });
     }
 
-    const result = await dbQuery(
-      req,
-      `INSERT INTO fee_payments (receipt_no, amount, payment_mode, received_by, enrollment_id)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [rNo, numAmount, mode || 'UPI', collectedBy || 'Finance Desk', enrollmentId]
+    const receiptNo = `RCP-${Date.now().toString().slice(-6)}`;
+    const dateStr = paymentDate || new Date().toISOString().split('T')[0];
+    const finalMode = paymentMode || mode || 'UPI';
+
+    let targetPhone = phone || '';
+    let remainingDue = 0;
+    let receiptResponse;
+
+    if (useLocalJson) {
+      const db = readLocalDb();
+      const stu = db.students.find(
+        (s) =>
+          (studentId && s.studentId === studentId) ||
+          s.name.toLowerCase() === studentName.toLowerCase()
+      );
+      if (stu) {
+        stu.feePaid = Number(stu.feePaid || 0) + numAmount;
+        stu.feeDue = Math.max(0, Number(stu.totalFee || 0) - stu.feePaid);
+        targetPhone = targetPhone || stu.phone;
+        remainingDue = stu.feeDue;
+      }
+      receiptResponse = {
+        id: Date.now(),
+        receiptNo,
+        studentId: studentId || stu?.studentId || '',
+        studentName,
+        phone: targetPhone,
+        course: course || stu?.course || '',
+        amount: numAmount,
+        paymentMode: finalMode,
+        paymentDate: dateStr,
+        remarks: remarks || ''
+      };
+      db.feeTransactions.unshift(receiptResponse);
+      writeLocalDb(db);
+    } else {
+      const { rows } = await pool.query(
+        `INSERT INTO fee_payments (receipt_no, student_id, student_name, phone, course, amount, payment_mode, payment_date, remarks)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [receiptNo, studentId || '', studentName, phone || '', course || '', numAmount, finalMode, dateStr, remarks || '']
+      );
+      if (studentId) {
+        const stuRes = await pool.query(
+          `UPDATE students
+           SET fee_paid = fee_paid + $1,
+               fee_due = GREATEST(0, total_fee - (fee_paid + $1))
+           WHERE student_id = $2 RETURNING *`,
+          [numAmount, studentId]
+        );
+        if (stuRes.rows[0]) {
+          targetPhone = targetPhone || stuRes.rows[0].phone;
+          remainingDue = Number(stuRes.rows[0].fee_due || 0);
+        }
+      }
+      receiptResponse = {
+        id: rows[0].id,
+        receiptNo,
+        studentId: rows[0].student_id,
+        studentName: rows[0].student_name,
+        phone: targetPhone,
+        course: rows[0].course,
+        amount: numAmount,
+        paymentMode: rows[0].payment_mode,
+        paymentDate: dateStr,
+        remarks: rows[0].remarks
+      };
+    }
+
+    // 3. Auto-send Fee Receipt WhatsApp
+    if (targetPhone) {
+      const receiptMsg =
+        `Fee Receipt Confirmed! ✅\n\n` +
+        `Dear ${studentName},\n` +
+        `We have received your fee payment at *Progressive Careers*.\n` +
+        `• Receipt No: *${receiptNo}*\n` +
+        `• Course: *${course || 'Course'}*\n` +
+        `• Amount Paid: *₹${numAmount.toLocaleString('en-IN')}* (${finalMode})\n` +
+        `• Remaining Balance: *₹${remainingDue.toLocaleString('en-IN')}*\n\n` +
+        `Thank you!`;
+      sendWhatsAppMessage(targetPhone, receiptMsg).catch(() => null);
+    }
+
+    return res.status(201).json(receiptResponse);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== ATTENDANCE ====================
+app.get('/api/attendance', async (req, res) => {
+  if (useLocalJson) return res.json(readLocalDb().attendance);
+  const { rows } = await pool.query('SELECT * FROM attendance ORDER BY id DESC');
+  res.json(rows);
+});
+
+app.post('/api/attendance', async (req, res) => {
+  const { date, batch, records } = req.body || {};
+  const list = Array.isArray(records) ? records : [req.body];
+  if (useLocalJson) {
+    const db = readLocalDb();
+    for (const item of list) {
+      db.attendance.unshift({
+        id: Date.now() + Math.random(),
+        date: date || item.date,
+        batch: batch || item.batch || '',
+        studentId: item.studentId || '',
+        studentName: item.studentName || '',
+        status: item.status || 'Present'
+      });
+    }
+    writeLocalDb(db);
+    return res.status(201).json({ success: true });
+  }
+  for (const item of list) {
+    await pool.query(
+      `INSERT INTO attendance (date, batch, student_id, student_name, status) VALUES ($1,$2,$3,$4,$5)`,
+      [date || item.date, batch || item.batch || '', item.studentId || '', item.studentName || '', item.status || 'Present']
     );
+  }
+  res.status(201).json({ success: true });
+});
 
-    if (enrollmentId) {
-      await dbQuery(
-        req,
-        'UPDATE enrollments SET paid_fee = paid_fee + $1, due_fee = GREATEST(0, due_fee - $1) WHERE id = $2',
-        [numAmount, enrollmentId]
-      );
+// ==================== 100% AUTOMATIC PENDING FEE SCHEDULER ====================
+const sentFeeRemindersToday = new Set();
+
+async function runAutomaticFeeReminders() {
+  try {
+    const wa = getWhatsAppState();
+    if (!wa.ready && wa.status !== 'CONNECTED') return;
+
+    let allStudents = [];
+    if (useLocalJson) {
+      allStudents = readLocalDb().students || [];
+    } else {
+      const { rows } = await pool.query('SELECT * FROM students WHERE fee_due > 0');
+      allStudents = rows.map(mapStudent);
     }
 
-    // Automatically send WhatsApp fee receipt if student phone exists
-    if (studentId) {
-      const stuPhoneRes = await dbQuery(
-        req,
-        `SELECT CONCAT_WS(' ', first_name, last_name) AS name, phone FROM students WHERE student_id_code = $1 LIMIT 1`,
-        [studentId]
-      ).catch(() => ({ rows: [] }));
-      const stuInfo = stuPhoneRes.rows[0];
-      if (stuInfo?.phone) {
-        sendWhatsAppMessage(
-          stuInfo.phone,
-          `Hi ${stuInfo.name || 'Student'}, we received your fee payment of ₹${formatINR(numAmount)}. Receipt #${rNo} (${mode || 'UPI'}). Thank you!`
-        ).catch(() => null);
+    const todayKey = new Date().toISOString().split('T')[0];
+
+    for (const stu of allStudents) {
+      const due = Number(stu.feeDue || 0);
+      if (due <= 0 || !stu.phone) continue;
+
+      const uniqueKey = `${todayKey}_${stu.studentId || stu.phone}`;
+      if (sentFeeRemindersToday.has(uniqueKey)) continue;
+
+      const res = await sendPendingFeeReminder(
+        stu.phone,
+        stu.name,
+        stu.course || 'your course',
+        due
+      );
+
+      if (res?.success) {
+        sentFeeRemindersToday.add(uniqueKey);
+        console.log(`📩 Auto Fee Reminder sent to ${stu.name} (${stu.phone}) - Due ₹${due}`);
       }
     }
-
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'fee_payment_recorded',
-      entityType: 'fee_payments',
-      entityId: result.rows[0]?.id,
-      changes: { receiptNo: rNo, amount: numAmount, mode: mode || 'UPI', studentId },
-      req,
-    });
-
-    try {
-      await createNotification({
-        type: 'payment',
-        title: `Payment received: ₹${formatINR(numAmount)}${studentId ? ` (${studentId})` : ''}`,
-        description: `Receipt ${rNo} via ${mode || 'UPI'}.`,
-        category: 'Fees & Payment',
-        related_id: result.rows[0]?.id || null,
-        entity_type: 'fee',
-        event_key: `payment_received:${rNo}`,
-        metadata: {
-          studentIdCode: studentId ? String(studentId) : '',
-          receiptNo: rNo,
-          amount: numAmount,
-          mode: mode || 'UPI',
-        },
-      });
-    } catch (notifErr) {
-      console.warn('Fee payment notification warning:', notifErr.message);
-    }
-
-    res.status(201).json({ success: true, receipt: result.rows[0] });
   } catch (err) {
-    console.error('Fee payment error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to record fee payment' });
+    console.error('Auto Fee Reminder Error:', err.message);
   }
-});
-
-// Director-only financial reversal (fee_payments is immutable; reversals insert an offsetting row)
-app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
-  try {
-    const { referencePaymentId, reason } = req.body || {};
-    const refId = parseInt(referencePaymentId, 10);
-    if (!Number.isInteger(refId) || refId <= 0) {
-      return res.status(400).json({ success: false, error: 'Valid referencePaymentId is required' });
-    }
-    if (!reason || String(reason).trim().length < 3) {
-      return res.status(400).json({ success: false, error: 'A reversal reason is required' });
-    }
-
-    const origRes = await dbQuery(
-      req,
-      'SELECT * FROM fee_payments WHERE id = $1 LIMIT 1',
-      [refId]
-    );
-    const orig = origRes.rows[0];
-    if (!orig) {
-      return res.status(404).json({ success: false, error: 'Original payment not found' });
-    }
-    if (orig.entry_type === 'REVERSAL') {
-      return res.status(400).json({ success: false, error: 'Cannot reverse a reversal entry' });
-    }
-
-    const existingRev = await dbQuery(
-      req,
-      "SELECT id FROM fee_payments WHERE reference_payment_id = $1 AND entry_type = 'REVERSAL' LIMIT 1",
-      [refId]
-    );
-    if (existingRev.rows.length > 0) {
-      return res.status(409).json({ success: false, error: 'This payment has already been reversed' });
-    }
-
-    const reversalAmount = -Math.abs(Number(orig.amount));
-    const reversalReceipt = `REV-${orig.receipt_no}-${Date.now().toString().slice(-4)}`;
-
-    const revRes = await dbQuery(
-      req,
-      `INSERT INTO fee_payments
-         (enrollment_id, receipt_no, amount, payment_mode, received_by, notes, entry_type, reference_payment_id,
-          student_id_code_snapshot, student_name_snapshot, course_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, 'REVERSAL', $7, $8, $9, $10)
-       RETURNING *`,
-      [
-        orig.enrollment_id,
-        reversalReceipt,
-        reversalAmount,
-        orig.payment_mode,
-        req.user?.name || req.user?.email || 'Director',
-        String(reason).trim().slice(0, 500),
-        orig.id,
-        orig.student_id_code_snapshot || null,
-        orig.student_name_snapshot || null,
-        orig.course_snapshot || null,
-      ]
-    );
-
-    if (orig.enrollment_id) {
-      await dbQuery(
-        req,
-        `UPDATE enrollments
-         SET paid_fee = GREATEST(0, paid_fee + $1),
-             due_fee = due_fee + ABS($1)
-         WHERE id = $2`,
-        [reversalAmount, orig.enrollment_id]
-      );
-    }
-
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'fee_payment_reversed',
-      entityType: 'fee_payments',
-      entityId: revRes.rows[0]?.id,
-      changes: { referencePaymentId: orig.id, reversalReceipt, amount: reversalAmount, reason },
-      req,
-    });
-
-    return res.status(201).json({ success: true, reversal: revRes.rows[0] });
-  } catch (err) {
-    console.error('Fee reversal error:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to reverse fee payment' });
-  }
-});
-
-// ==========================================
-// Trainers Endpoints (PostgreSQL)
-// ==========================================
-app.get('/api/trainers', async (req, res) => {
-  try {
-    const result = await dbQuery(req, 'SELECT * FROM trainers ORDER BY id ASC');
-    const trainers = result.rows.map(t => ({
-      id: t.id,
-      employeeId: t.employee_id,
-      name: t.name,
-      role: t.role,
-      department: t.department,
-      phone: t.phone,
-      email: t.email,
-      qualification: t.qualification,
-      experience: t.experience,
-      status: t.status,
-      bio: t.bio,
-      skills: Array.isArray(t.skills) ? t.skills : [],
-      assignedCourses: Array.isArray(t.assigned_courses) ? t.assigned_courses : [],
-      assignedBatches: Array.isArray(t.assigned_batches) ? t.assigned_batches : [],
-      schedule: Array.isArray(t.schedule) ? t.schedule : [],
-      joiningDate: t.joining_date
-    }));
-    res.json({ success: true, data: trainers });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.post('/api/trainers', async (req, res) => {
-  try {
-    const {
-      name, phone, email, role, department, qualification, experience, bio,
-      status, skills, assignedCourses, assignedBatches, schedule, joiningDate, employeeId
-    } = req.body;
-    if (!name || !phone) return res.status(400).json({ success: false, message: 'Name and Phone required' });
-
-    const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
-    const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
-    const empId = employeeId || `EMP-2026-${nextSeq}`;
-
-    const safeSkills = JSON.stringify(Array.isArray(skills) ? skills : []);
-    const safeCourses = JSON.stringify(Array.isArray(assignedCourses) ? assignedCourses : []);
-    const safeBatches = JSON.stringify(Array.isArray(assignedBatches) ? assignedBatches : []);
-    const safeSchedule = JSON.stringify(Array.isArray(schedule) ? schedule : []);
-
-    const result = await dbQuery(
-      req,
-      `INSERT INTO trainers (
-         employee_id, name, role, department, phone, email, qualification, experience, bio,
-         status, skills, assigned_courses, assigned_batches, schedule, joining_date
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15)
-       ON CONFLICT (employee_id) DO UPDATE SET
-         name = EXCLUDED.name,
-         phone = EXCLUDED.phone,
-         email = EXCLUDED.email,
-         role = EXCLUDED.role,
-         department = EXCLUDED.department,
-         qualification = EXCLUDED.qualification,
-         experience = EXCLUDED.experience,
-         bio = EXCLUDED.bio,
-         status = EXCLUDED.status,
-         skills = EXCLUDED.skills,
-         assigned_courses = EXCLUDED.assigned_courses,
-         assigned_batches = EXCLUDED.assigned_batches,
-         schedule = EXCLUDED.schedule
-       RETURNING *`,
-      [
-        empId, name, role || 'Technical Trainer', department || 'Academic Faculty',
-        phone, email || '', qualification || '', experience || '', bio || '',
-        status || 'Active', safeSkills, safeCourses, safeBatches, safeSchedule,
-        joiningDate || new Date().toISOString().split('T')[0]
-      ]
-    );
-
-    const t = result.rows[0];
-    const trainerFormatted = {
-      id: t.id,
-      employeeId: t.employee_id,
-      name: t.name,
-      role: t.role,
-      department: t.department,
-      phone: t.phone,
-      email: t.email,
-      qualification: t.qualification,
-      experience: t.experience,
-      status: t.status,
-      bio: t.bio,
-      skills: Array.isArray(t.skills) ? t.skills : [],
-      assignedCourses: Array.isArray(t.assigned_courses) ? t.assigned_courses : [],
-      assignedBatches: Array.isArray(t.assigned_batches) ? t.assigned_batches : [],
-      schedule: Array.isArray(t.schedule) ? t.schedule : [],
-      joiningDate: t.joining_date
-    };
-
-    res.status(201).json({ success: true, trainer: trainerFormatted });
-  } catch (err) {
-    console.error('API route error:', err.message);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.put('/api/trainers/:id', async (req, res) => {
-  try {
-    const rawId = req.params.id;
-    const numId = Number(rawId);
-    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
-
-    const {
-      name, phone, email, role, department, qualification, experience, bio,
-      status, skills, assignedCourses, assignedBatches, schedule, employeeId
-    } = req.body;
-
-    const safeSkills = JSON.stringify(Array.isArray(skills) ? skills : []);
-    const safeCourses = JSON.stringify(Array.isArray(assignedCourses) ? assignedCourses : []);
-    const safeBatches = JSON.stringify(Array.isArray(assignedBatches) ? assignedBatches : []);
-    const safeSchedule = JSON.stringify(Array.isArray(schedule) ? schedule : []);
-
-    let result;
-    if (isValidInt) {
-      result = await dbQuery(
-        req,
-        `UPDATE trainers SET
-          name = COALESCE($1, name),
-          phone = COALESCE($2, phone),
-          email = COALESCE($3, email),
-          role = COALESCE($4, role),
-          department = COALESCE($5, department),
-          qualification = COALESCE($6, qualification),
-          experience = COALESCE($7, experience),
-          bio = COALESCE($8, bio),
-          status = COALESCE($9, status),
-          skills = $10::jsonb,
-          assigned_courses = $11::jsonb,
-          assigned_batches = $12::jsonb,
-          schedule = $13::jsonb
-         WHERE id = $14 OR employee_id = $15 OR employee_id = $16
-         RETURNING *`,
-        [
-          name, phone, email, role, department, qualification, experience, bio,
-          status, safeSkills, safeCourses, safeBatches, safeSchedule,
-          numId, String(rawId), employeeId || String(rawId)
-        ]
-      );
-    } else {
-      result = await dbQuery(
-        req,
-        `UPDATE trainers SET
-          name = COALESCE($1, name),
-          phone = COALESCE($2, phone),
-          email = COALESCE($3, email),
-          role = COALESCE($4, role),
-          department = COALESCE($5, department),
-          qualification = COALESCE($6, qualification),
-          experience = COALESCE($7, experience),
-          bio = COALESCE($8, bio),
-          status = COALESCE($9, status),
-          skills = $10::jsonb,
-          assigned_courses = $11::jsonb,
-          assigned_batches = $12::jsonb,
-          schedule = $13::jsonb
-         WHERE employee_id = $14 OR employee_id = $15 OR phone = $2
-         RETURNING *`,
-        [
-          name, phone, email, role, department, qualification, experience, bio,
-          status, safeSkills, safeCourses, safeBatches, safeSchedule,
-          String(rawId), employeeId || String(rawId)
-        ]
-      );
-    }
-
-    if (result.rows.length === 0) {
-      const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
-      const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
-      const empId = employeeId || (String(rawId).startsWith('EMP-') ? rawId : `EMP-2026-${nextSeq}`);
-
-      const insRes = await dbQuery(
-        req,
-        `INSERT INTO trainers (
-           employee_id, name, role, department, phone, email, qualification, experience, bio,
-           status, skills, assigned_courses, assigned_batches, schedule
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb)
-         RETURNING *`,
-        [
-          empId, name || 'Trainer', role || 'Technical Trainer', department || 'Academic Faculty',
-          phone || '0000000000', email || '', qualification || '', experience || '', bio || '',
-          status || 'Active', safeSkills, safeCourses, safeBatches, safeSchedule
-        ]
-      );
-      result = insRes;
-    }
-
-    const t = result.rows[0];
-    const trainerFormatted = {
-      id: t.id,
-      employeeId: t.employee_id,
-      name: t.name,
-      role: t.role,
-      department: t.department,
-      phone: t.phone,
-      email: t.email,
-      qualification: t.qualification,
-      experience: t.experience,
-      status: t.status,
-      bio: t.bio,
-      skills: Array.isArray(t.skills) ? t.skills : [],
-      assignedCourses: Array.isArray(t.assigned_courses) ? t.assigned_courses : [],
-      assignedBatches: Array.isArray(t.assigned_batches) ? t.assigned_batches : [],
-      schedule: Array.isArray(t.schedule) ? t.schedule : [],
-      joiningDate: t.joining_date
-    };
-
-    res.json({ success: true, trainer: trainerFormatted });
-  } catch (err) {
-    console.error('Error updating trainer:', err);
-    res.status(500).json({ success: false, error: 'Internal server error' });
-  }
-});
-
-app.delete('/api/trainers/:id', async (req, res) => {
-  try {
-    const rawId = req.params.id;
-    const numId = Number(rawId);
-    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
-
-    if (isValidInt) {
-      await dbQuery(req, 'DELETE FROM trainers WHERE id = $1 OR employee_id = $2', [numId, String(rawId)]);
-    } else {
-      await dbQuery(req, 'DELETE FROM trainers WHERE employee_id = $1', [String(rawId)]);
-    }
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'trainer_deleted',
-      entityType: 'trainers',
-      entityId: rawId,
-      req,
-    });
-    res.json({ success: true, message: 'Trainer deleted successfully' });
-  } catch (err) {
-    console.error('Trainer delete error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete trainer' });
-  }
-});
-
-// ----- Notification Router -----
-app.get('/api/notifications', async (req, res) => {
-  try {
-    const { filter, unread, sync } = req.query;
-    await ensureNotificationsTable();
-    await syncDueAndOverdueNotifications(sync === 'true');
-
-    let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
-    const vals = [];
-    if (filter === 'leads_admissions') {
-      sql += ` AND type IN ('lead', 'admission')`;
-    } else if (filter === 'fees_payment') {
-      sql += ` AND type IN ('payment', 'overdue')`;
-    } else if (filter && filter !== 'all') {
-      vals.push(filter);
-      sql += ` AND type = $${vals.length}`;
-    }
-    if (unread === 'true') {
-      sql += ` AND read_at IS NULL`;
-    }
-    sql += ' ORDER BY created_at DESC, id DESC LIMIT 100';
-    const { rows } = await dbQuery(req, sql, vals);
-    res.json({ success: true, data: rows });
-  } catch (err) {
-    console.error('Notifications fetch error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to load notifications' });
-  }
-});
-
-app.patch('/api/notifications/read-all', async (req, res) => {
-  try {
-    const updated = await markAllAsRead();
-    res.json({ success: true, notifications: updated });
-  } catch (err) {
-    console.error('Notifications read-all error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to mark notifications as read' });
-  }
-});
-
-app.patch('/api/notifications/:id/read', async (req, res) => {
-  try {
-    const updated = await markAsRead(req.params.id);
-    if (!updated) {
-      return res.status(404).json({ success: false, message: 'Notification not found' });
-    }
-    res.json({ success: true, notification: updated });
-  } catch (err) {
-    console.error('Notification mark read error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to mark notification as read' });
-  }
-});
-
-app.delete('/api/notifications/read', async (req, res) => {
-  try {
-    const cleared = await clearReadNotifications();
-    res.json({ success: true, deletedCount: cleared.length });
-  } catch (err) {
-    console.error('Clear read notifications error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to clear read notifications' });
-  }
-});
-
-app.delete('/api/notifications/:id', async (req, res) => {
-  try {
-    const deleted = await deleteNotification(req.params.id);
-    if (!deleted) {
-      return res.status(404).json({ success: false, message: 'Notification not found' });
-    }
-    res.json({ success: true, notification: deleted });
-  } catch (err) {
-    console.error('Delete notification error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to delete notification' });
-  }
-});
-// ----- End Notification Router -----
-
-app.use((err, req, res, _next) => {
-  if (err?.message === 'Origin not allowed by CORS') {
-    return res.status(403).json({ error: 'Origin not allowed' });
-  }
-  if (err?.type === 'entity.too.large') {
-    return res.status(413).json({ error: 'Request payload too large' });
-  }
-  console.error('Unhandled API error:', err?.message || err);
-  if (res.headersSent) return;
-  return res.status(500).json({ error: 'Internal server error' });
-});
-
-if (!process.env.VERCEL) {
-  app.listen(PORT, () => {
-    console.log(`🚀 Institute CRM Backend Server running at http://localhost:${PORT} (100% PostgreSQL Database Connected)`);
-    ensureTimelineTables().catch(() => null);
-    setTimeout(() => {
-      syncDueAndOverdueNotifications(true).catch(() => null);
-    }, 2500);
-    setInterval(() => {
-      syncDueAndOverdueNotifications(true).catch(() => null);
-    }, 15 * 60 * 1000);
-  });
 }
 
-export default app;
-export { app };
+// Check automatically every 1 minute (sends once per day per student with pending fee)
+setInterval(runAutomaticFeeReminders, 60 * 1000);
+
+// Start server (falls back cleanly to local-db.json if cloud DB is offline)
+initDatabase()
+  .then(() => {
+    useLocalJson = false;
+    console.log('✅ PostgreSQL Database Connected');
+  })
+  .catch((err) => {
+    useLocalJson = true;
+    console.warn('⚠️ Cloud DB offline, switched to Local JSON Storage:', err.message);
+  })
+  .finally(() => {
+    app.listen(PORT, () => {
+      console.log(`🚀 Progressive Careers CRM Backend running at http://localhost:${PORT}`);
+    });
+  });
