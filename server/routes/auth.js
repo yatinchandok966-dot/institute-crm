@@ -558,9 +558,9 @@ authRouter.post('/forgot-password', forgotPasswordLimiter, validateBody(forgotPa
     );
 
     const baseUrl = String(
-      process.env.CLIENT_APP_URL || process.env.APP_URL || req.headers.origin || 'http://localhost:3000'
+      process.env.FRONTEND_URL || process.env.CLIENT_APP_URL || process.env.APP_URL || req.headers.origin || 'http://localhost:5173'
     ).replace(/\/+$/, '');
-    const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}`;
+    const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
     try {
       await sendPasswordResetEmail({
