@@ -1956,6 +1956,10 @@ export default function App() {
     );
   }
 
+  if (!authState.checked && (typeof window === 'undefined' || window.location.pathname !== '/login')) {
+    return null;
+  }
+
   if (!authState.user) {
     return (
       <LoginPage
