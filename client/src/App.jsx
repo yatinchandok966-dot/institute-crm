@@ -463,36 +463,35 @@ export default function App() {
 
   // Handlers for Leads
   const handleLeadCreated = async (newLead) => {
-    try {
-      const res = await apiFetch('/api/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newLead)
-      });
-      const data = await res.json();
-      const leadToAdd = (data && data.success && data.lead) ? data.lead : newLead;
-
-      setInstituteData((prev) => {
-        const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
-        const filtered = (prev.recentLeads || []).filter(l => {
-          if (l.id === leadToAdd.id) return false;
-          if (cleanNewPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === cleanNewPhone) return false;
-          return true;
-        });
-        const updatedLeads = [leadToAdd, ...filtered];
-        return {
-          ...prev,
-          recentLeads: updatedLeads,
-          stats: {
-            ...prev.stats,
-            newLeadsThisMonth: updatedLeads.length,
-          },
-        };
-      });
-      triggerNotificationsRefresh();
-    } catch (err) {
-      console.error('Error creating lead:', err);
+    const res = await apiFetch('/api/leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newLead)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
+    const leadToAdd = data.lead || newLead;
+
+    setInstituteData((prev) => {
+      const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
+      const filtered = (prev.recentLeads || []).filter(l => {
+        if (l.id === leadToAdd.id) return false;
+        if (cleanNewPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === cleanNewPhone) return false;
+        return true;
+      });
+      const updatedLeads = [leadToAdd, ...filtered];
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length,
+        },
+      };
+    });
+    triggerNotificationsRefresh();
   };
 
   const handleLeadUpdated = (updatedLead) => {

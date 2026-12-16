@@ -1057,13 +1057,33 @@ app.post('/api/leads', async (req, res) => {
     }
 
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    const cleanEmail = email.toLowerCase();
 
-    if (cleanPhone) {
-      const existing = await dbQuery(
-        req,
-        `SELECT * FROM leads WHERE deleted_at IS NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
-        [cleanPhone]
-      ).catch(() => null);
+    if (cleanPhone || cleanEmail) {
+      let dupSql = '';
+      let dupParams = [];
+      if (cleanPhone && cleanEmail) {
+        dupSql = `SELECT * FROM leads
+                  WHERE deleted_at IS NULL
+                    AND (RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1
+                         OR LOWER(TRIM(COALESCE(email, ''))) = $2)
+                  ORDER BY id DESC LIMIT 1`;
+        dupParams = [cleanPhone, cleanEmail];
+      } else if (cleanPhone) {
+        dupSql = `SELECT * FROM leads
+                  WHERE deleted_at IS NULL
+                    AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1
+                  ORDER BY id DESC LIMIT 1`;
+        dupParams = [cleanPhone];
+      } else {
+        dupSql = `SELECT * FROM leads
+                  WHERE deleted_at IS NULL
+                    AND LOWER(TRIM(COALESCE(email, ''))) = $1
+                  ORDER BY id DESC LIMIT 1`;
+        dupParams = [cleanEmail];
+      }
+
+      const existing = await dbQuery(req, dupSql, dupParams);
 
       if (existing && existing.rows && existing.rows.length > 0) {
         if (!isStaff) {
@@ -1074,9 +1094,21 @@ app.post('/api/leads', async (req, res) => {
           });
         }
         const r = existing.rows[0];
-        return res.status(200).json({
-          success: true,
-          deduplicated: true,
+        const existingPhone10 = String(r.phone || '').replace(/\D/g, '').slice(-10);
+        const existingEmail = String(r.email || '').trim().toLowerCase();
+        const phoneMatched = Boolean(cleanPhone && existingPhone10 === cleanPhone);
+        const emailMatched = Boolean(cleanEmail && existingEmail === cleanEmail);
+        const matchedFields = [
+          phoneMatched ? 'mobile number' : null,
+          emailMatched ? 'email' : null,
+        ].filter(Boolean).join(' and ');
+
+        return res.status(409).json({
+          success: false,
+          duplicate: true,
+          phoneMatched,
+          emailMatched,
+          error: `Duplicate lead detected: ${matchedFields} already exists (${r.full_name}).`,
           lead: {
             id: r.id,
             name: r.full_name,
@@ -1507,11 +1539,38 @@ app.post('/api/leads/bulk', async (req, res) => {
       if (!lead || !lead.name || !lead.phone) continue;
       try {
         const cleanPhone = String(lead.phone).replace(/\D/g, '').slice(-10);
-        if (cleanPhone.length >= 10) {
-          const existing = await dbQuery(req, 
-            `SELECT * FROM leads WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1 ORDER BY id DESC LIMIT 1`,
-            [cleanPhone]
-          );
+        const cleanEmail = String(lead.email || '').trim().toLowerCase();
+        if (cleanPhone.length >= 10 || cleanEmail) {
+          let existing;
+          if (cleanPhone.length >= 10 && cleanEmail) {
+            existing = await dbQuery(
+              req,
+              `SELECT * FROM leads
+               WHERE deleted_at IS NULL
+                 AND (RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1
+                      OR LOWER(TRIM(COALESCE(email, ''))) = $2)
+               ORDER BY id DESC LIMIT 1`,
+              [cleanPhone, cleanEmail]
+            );
+          } else if (cleanPhone.length >= 10) {
+            existing = await dbQuery(
+              req,
+              `SELECT * FROM leads
+               WHERE deleted_at IS NULL
+                 AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1
+               ORDER BY id DESC LIMIT 1`,
+              [cleanPhone]
+            );
+          } else {
+            existing = await dbQuery(
+              req,
+              `SELECT * FROM leads
+               WHERE deleted_at IS NULL
+                 AND LOWER(TRIM(COALESCE(email, ''))) = $1
+               ORDER BY id DESC LIMIT 1`,
+              [cleanEmail]
+            );
+          }
           if (existing.rows.length > 0) {
             const r = existing.rows[0];
             added.push({

@@ -189,15 +189,20 @@ export default function NewLeadModal({
       if (isEditMode && lead.id === leadToEdit?.id) continue;
 
       const leadNormPhone = normalizePhone(lead.phone);
+      const leadLast10 = leadNormPhone.length >= 10 ? leadNormPhone.slice(-10) : leadNormPhone;
+      const currentLast10 = currentNormPhone.length >= 10 ? currentNormPhone.slice(-10) : currentNormPhone;
       const leadEmail = (lead.email || '').trim().toLowerCase();
 
-      const phoneMatches = currentNormPhone && currentNormPhone.length >= 8 && (
-        leadNormPhone === currentNormPhone ||
-        leadNormPhone.endsWith(currentNormPhone) ||
-        currentNormPhone.endsWith(leadNormPhone)
+      const phoneMatches = Boolean(
+        currentNormPhone &&
+        currentNormPhone.length >= 8 &&
+        leadNormPhone &&
+        (currentNormPhone.length >= 10
+          ? leadLast10 === currentLast10
+          : leadNormPhone.endsWith(currentNormPhone) || currentNormPhone.endsWith(leadNormPhone))
       );
 
-      const emailMatches = currentEmail && leadEmail && leadEmail === currentEmail;
+      const emailMatches = Boolean(currentEmail && leadEmail && leadEmail === currentEmail);
 
       if (phoneMatches || emailMatches) {
         return {
@@ -214,6 +219,15 @@ export default function NewLeadModal({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (duplicateInfo) {
+      const matched = [
+        duplicateInfo.phoneMatches ? 'mobile number' : null,
+        duplicateInfo.emailMatches ? 'email address' : null
+      ].filter(Boolean).join(' and ');
+      setError(`Duplicate lead: this ${matched} already belongs to ${duplicateInfo.lead.name}.`);
+      return;
+    }
+
     if (!formData.name.trim()) {
       setError('Full Name is required.');
       return;
@@ -256,7 +270,7 @@ export default function NewLeadModal({
     try {
       if (isEditMode) {
         const updated = { ...leadToEdit, ...payload };
-        if (onLeadUpdated) onLeadUpdated(updated);
+        if (onLeadUpdated) await onLeadUpdated(updated);
         onClose();
       } else {
         const newLead = {
@@ -272,11 +286,11 @@ export default function NewLeadModal({
           ] : [],
           callHistory: []
         };
-        if (onLeadCreated) onLeadCreated(newLead);
+        if (onLeadCreated) await onLeadCreated(newLead);
         onClose();
       }
     } catch (err) {
-      setError('Failed to save lead. Please try again.');
+      setError(err?.message || 'Failed to save lead. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -679,8 +693,8 @@ export default function NewLeadModal({
             </button>
             <button
               type="submit"
-              disabled={loading}
-              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-sm transition-all disabled:opacity-50"
+              disabled={loading || Boolean(duplicateInfo)}
+              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isEditMode ? (
                 <>
