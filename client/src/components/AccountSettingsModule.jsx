@@ -58,7 +58,9 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
   // Forgot password (email verification + "Yes, it's me" link via Brevo)
   const urlResetToken =
     typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search).get('resetToken') || ''
+      ? (new URLSearchParams(window.location.search).get('resetToken') ||
+         new URLSearchParams(window.location.search).get('token') ||
+         '')
       : '';
   const [isForgotMode, setIsForgotMode] = useState(Boolean(urlResetToken));
   const [resetEmail, setResetEmail] = useState(currentUser?.email || '');

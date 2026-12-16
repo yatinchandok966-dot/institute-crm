@@ -13,7 +13,7 @@ import { createRateLimiter, getProgressiveLockoutMs } from '../middleware/rateLi
 import { intIdParamSchema, validateBody, validateParams } from '../middleware/validate.js';
 import { recordAudit, recordSecurityEvent } from '../utils/audit.js';
 import { ensureEmailTables } from '../utils/emailTables.js';
-import { sendPasswordResetEmail } from '../services/emailService.js';
+import { sendPasswordResetEmail, sendPasswordChangedEmail } from '../services/emailService.js';
 import {
   buildOtpAuthUri,
   computeCsrfToken,
@@ -616,22 +616,32 @@ authRouter.post('/reset-password', forgotPasswordLimiter, validateBody(resetPass
     }
 
     const passwordHash = await hashPassword(newPassword);
-    await withDbContext({ id: consumed.user_id, role: '', trainer_id: null }, async (client) => {
-      await client.query(
+    const updatedUser = await withDbContext({ id: consumed.user_id, role: '', trainer_id: null }, async (client) => {
+      const r = await client.query(
         `UPDATE crm_users
          SET password_hash = $1,
              failed_login_attempts = 0,
              locked_until = NULL,
              updated_at = NOW()
-         WHERE id = $2`,
+         WHERE id = $2
+         RETURNING id, email, name`,
         [passwordHash, consumed.user_id]
       );
+      return r.rows[0] || null;
     });
 
     await pool.query(
       'UPDATE crm_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL',
       [consumed.user_id]
     );
+
+    if (updatedUser?.email) {
+      sendPasswordChangedEmail({
+        toEmail: updatedUser.email,
+        userName: updatedUser.name,
+        userId: updatedUser.id,
+      }).catch((err) => console.warn('Password changed email warning:', err.message));
+    }
 
     await recordAudit(pool, {
       actor: { id: consumed.user_id, email: null, role: null },

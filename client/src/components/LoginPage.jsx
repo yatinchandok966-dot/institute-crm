@@ -26,7 +26,11 @@ import { setCsrfToken } from '../utils/api';
 
 export default function LoginPage({ onLoginSuccess }) {
   const initialResetToken =
-    typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('resetToken') || '') : '';
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('resetToken') ||
+         new URLSearchParams(window.location.search).get('token') ||
+         '')
+      : '';
   const [step, setStep] = useState(initialResetToken ? 'reset_password' : 'credentials'); // 'credentials' | 'mfa_verify' | 'mfa_enroll' | 'recovery_codes' | 'reset_password'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
