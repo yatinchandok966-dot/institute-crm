@@ -558,7 +558,7 @@ authRouter.post('/forgot-password', forgotPasswordLimiter, validateBody(forgotPa
     );
 
     const baseUrl = String(
-      process.env.CLIENT_APP_URL || process.env.APP_URL || 'http://localhost:3000'
+      process.env.CLIENT_APP_URL || process.env.APP_URL || req.headers.origin || 'http://localhost:3000'
     ).replace(/\/+$/, '');
     const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(rawToken)}`;
 
