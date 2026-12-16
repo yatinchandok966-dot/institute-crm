@@ -282,9 +282,18 @@ export default function LoginPage({ onLoginSuccess }) {
             : 'bg-white p-6 sm:p-10 xl:p-12 flex flex-col justify-between min-h-screen'
         }
       >
-        {/* Top-right helper link */}
-        <div className="flex justify-end">
-          <div className="text-xs text-slate-400 flex items-center gap-1.5">
+        {/* Top bar: Mobile CRM Logo & Org Name + Helper link */}
+        <div className="flex items-center justify-between gap-3">
+          <div className={`${isPasswordRecoveryView ? 'flex' : 'flex lg:hidden'} items-center gap-2.5`}>
+            <div className="w-8 h-8 rounded-lg bg-[#6344e6] flex items-center justify-center text-white shadow-sm shrink-0">
+              <School className="w-4 h-4" />
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-bold text-slate-900">EduPulse CRM</div>
+              <div className="text-[11px] text-slate-500">EduPulse Academy</div>
+            </div>
+          </div>
+          <div className="text-xs text-slate-400 flex items-center gap-1.5 ml-auto">
             <span>Need a hand?</span>
             <a
               href="#inquire"
