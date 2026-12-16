@@ -377,10 +377,6 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
                 </p>
               </div>
             </div>
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold rounded-md bg-slate-50 text-slate-600 border border-slate-200 shrink-0">
-              <Lock className="w-3 h-3" />
-              Read-only
-            </span>
           </div>
 
           <div className="p-6 space-y-5">
@@ -579,10 +575,10 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
                   <input
                     type="email"
                     required
+                    readOnly
                     value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
                     placeholder="your.email@domain.com"
-                    className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full h-10 px-3 bg-slate-100 border border-slate-300 rounded-lg text-slate-600 cursor-not-allowed focus:outline-none"
                   />
                 </div>
                 <button
