@@ -127,6 +127,9 @@ export default function App() {
     setOnUnauthorized(() => {
       clearCsrfToken();
       setAuthState({ checked: true, user: null });
+      if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+        window.history.replaceState({}, '', '/login');
+      }
     });
 
     if (typeof window !== 'undefined' && window.location.hash === '#inquire') {
@@ -159,31 +162,44 @@ export default function App() {
     };
   }, []);
 
-  // Automatically persist active tab to localStorage and sync with URL path / query
+  // Automatically persist active tab to localStorage and sync with URL path / query (only when authenticated)
   useEffect(() => {
     try {
-      if (typeof window !== 'undefined' && VALID_TABS.includes(activeTab)) {
+      if (typeof window === 'undefined' || window.location.hash === '#inquire') {
+        return;
+      }
+
+      if (!authState.user) {
+        if (authState.checked && (window.location.pathname !== '/login' || window.location.search !== '')) {
+          window.history.replaceState({}, '', '/login');
+        }
+        return;
+      }
+
+      if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
-        if (window.location.hash !== '#inquire') {
-          const url = new URL(window.location.href);
-          if (PATH_TABS.has(activeTab)) {
-            const expectedPath = `/${activeTab}`;
-            if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
-              url.pathname = expectedPath;
-              url.searchParams.delete('tab');
-              window.history.replaceState({}, '', url);
-            }
-          } else if (url.pathname !== '/' || url.searchParams.get('tab') !== activeTab) {
-            url.pathname = '/';
-            url.searchParams.set('tab', activeTab);
+        const normalizedPath = window.location.pathname.replace(/\/+$/, '');
+        if (normalizedPath === '/leads/recycle-bin') {
+          return;
+        }
+        const url = new URL(window.location.href);
+        if (PATH_TABS.has(activeTab)) {
+          const expectedPath = `/${activeTab}`;
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
             window.history.replaceState({}, '', url);
           }
+        } else if (url.pathname !== '/' || url.searchParams.get('tab') !== activeTab) {
+          url.pathname = '/';
+          url.searchParams.set('tab', activeTab);
+          window.history.replaceState({}, '', url);
         }
       }
     } catch (err) {
       console.warn('Could not persist active tab:', err);
     }
-  }, [activeTab]);
+  }, [activeTab, authState.checked, authState.user]);
 
   // Handle browser back/forward buttons
   useEffect(() => {
@@ -1959,6 +1975,9 @@ export default function App() {
     clearCsrfToken();
     setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.replaceState({}, '', '/login');
+    }
   };
 
   const handleTabChange = (tab) => {
