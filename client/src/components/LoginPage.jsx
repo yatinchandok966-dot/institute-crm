@@ -164,7 +164,7 @@ export default function LoginPage({ onLoginSuccess }) {
     >
       {/* Left 50% — Orbital CRM Showcase (hidden in reset/forgot password view) */}
       {!isPasswordRecoveryView && (
-      <div className="relative overflow-hidden bg-[#211955] text-white p-8 sm:p-10 xl:p-12 flex flex-col justify-between min-h-[420px] lg:min-h-screen">
+      <div className="relative overflow-hidden bg-[#211955] text-white p-8 sm:p-10 xl:p-12 hidden lg:flex flex-col justify-between min-h-[420px] lg:min-h-screen">
         {/* Layered ambient radial glows */}
         <div
           className="pointer-events-none absolute inset-0"
