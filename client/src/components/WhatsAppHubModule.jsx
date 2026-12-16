@@ -46,16 +46,16 @@ export default function WhatsAppHubModule({ data, showToast }) {
   const [qrCode, setQrCode] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Track initial baseline lead IDs so old database leads stay strictly locked out
-  const [baselineLeadIds] = useState(() => {
-    const existing = Array.isArray(data?.recentLeads) ? data.recentLeads : [];
-    return new Set(existing.map((l) => l.id));
-  });
-
   // Track initial admissions so newly confirmed admissions auto-send once to the entered phone
   const [baselineAdmissionIds] = useState(() => {
     const existing = Array.isArray(data?.admissions) ? data.admissions : [];
     return new Set(existing.map((a) => a.id));
+  });
+
+  // Track initial New leads so auto-welcome only triggers on brand new entries, while bulk queue shows all "New" status leads
+  const [initialLeadIds] = useState(() => {
+    const existing = Array.isArray(data?.recentLeads) ? data.recentLeads : [];
+    return new Set(existing.map((l) => l.id));
   });
 
   const sentLeadIdsRef = useRef(new Set());
@@ -70,11 +70,13 @@ export default function WhatsAppHubModule({ data, showToast }) {
   const [sending, setSending] = useState(false);
   const [bulkProgress, setBulkProgress] = useState('');
 
-  // Only newly added leads (added after page/session start or flagged isNew)
+  // Show all leads whose Lead Status is "New" (or flagged isNew)
   const allLeads = Array.isArray(data?.recentLeads) ? data.recentLeads : [];
   const newlyAddedLeads = useMemo(() => {
-    return allLeads.filter((l) => l.isNew === true || !baselineLeadIds.has(l.id));
-  }, [allLeads, baselineLeadIds]);
+    return allLeads.filter(
+      (l) => l.isNew === true || (l.status || '').toLowerCase() === 'new'
+    );
+  }, [allLeads]);
 
   const hotNewLeads = useMemo(
     () => newlyAddedLeads.filter((l) => (l.priority || l.status || '').toLowerCase() === 'hot'),
@@ -144,11 +146,11 @@ export default function WhatsAppHubModule({ data, showToast }) {
       .replace(/\{due\}/g, dueVal.toLocaleString('en-IN'));
   };
 
-  // Auto-send welcome message directly to the exact phone number entered when adding a New Lead
+  // Auto-send welcome message only when a brand new lead is added during active session
   useEffect(() => {
     if (gatewayStatus !== 'CONNECTED') return;
     const brandNewLeads = newlyAddedLeads.filter(
-      (l) => l.phone && !sentLeadIdsRef.current.has(l.id)
+      (l) => l.phone && !initialLeadIds.has(l.id) && !sentLeadIdsRef.current.has(l.id)
     );
     if (brandNewLeads.length === 0) return;
 
@@ -178,7 +180,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
         // ignore
       }
     });
-  }, [newlyAddedLeads, gatewayStatus, showToast]);
+  }, [newlyAddedLeads, initialLeadIds, gatewayStatus, showToast]);
 
   // Auto-send admission confirmation directly to the exact phone number entered during Admission
   useEffect(() => {
@@ -380,6 +382,8 @@ export default function WhatsAppHubModule({ data, showToast }) {
     }
   };
 
+  const blockedOldLeadsCount = Math.max(0, allLeads.length - newlyAddedLeads.length);
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
       {/* Header & Safety Notice */}
@@ -413,7 +417,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
           <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
             <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
-              Old database leads ({baselineLeadIds.size}) are locked out for safety — only newly added leads appear in the Leads queue below.
+              Old/contacted leads ({blockedOldLeadsCount}) are locked out for safety — only leads with "New" status appear in the queue below.
             </span>
           </p>
         </div>
