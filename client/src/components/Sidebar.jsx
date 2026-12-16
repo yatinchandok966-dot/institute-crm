@@ -13,7 +13,6 @@ import {
   LogOut,
   UserCog,
   ClipboardCheck,
-  Share2,
   Building2,
   Mail,
   MessageSquareText
@@ -21,7 +20,6 @@ import {
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
   const role = currentUser?.role || 'counselor';
-  const isSuperadmin = role === 'director' || role === 'superadmin';
   const sections = [
     {
       title: 'RECRUITMENT & ADMISSIONS',
@@ -58,12 +56,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       title: 'COMMUNICATION & WORKFLOWS',
       items: [
         { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
-      ]
-    },
-    {
-      title: 'SUPERADMIN PANEL',
-      items: [
-        { id: 'social-integrations', label: 'Social Integrations', icon: Share2, roles: ['director', 'superadmin'] }
       ]
     }
   ];
