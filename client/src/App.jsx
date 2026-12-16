@@ -15,7 +15,6 @@ import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
-import SocialIntegrationsModule from './components/SocialIntegrationsModule';
 import AccountSettingsModule from './components/AccountSettingsModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
@@ -41,7 +40,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'social-integrations', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
@@ -1913,27 +1912,6 @@ export default function App() {
             focusedRecord={focusedFeeRecord}
           />
         );
-      case 'social-integrations': {
-        const isSuperadmin = ['director', 'superadmin'].includes(authState.user?.role);
-        if (!isSuperadmin) {
-          return (
-            <div className="p-8 max-w-xl mx-auto mt-12 bg-white rounded-xl border border-rose-200 text-center space-y-2">
-              <h2 className="text-base font-bold text-slate-900">Superadmin Access Required</h2>
-              <p className="text-xs text-slate-500">
-                Only Director / Superadmin users can manage WhatsApp, Facebook, and Instagram integrations.
-              </p>
-            </div>
-          );
-        }
-        return (
-          <SocialIntegrationsModule
-            courses={instituteData.courses}
-            trainers={instituteData.trainers}
-            currentUser={authState.user}
-            onLeadSimulated={fetchDashboardData}
-          />
-        );
-      }
       case 'account-settings':
         return (
           <AccountSettingsModule
