@@ -189,7 +189,8 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || !data.success) {
         setSubmitError(
-          data?.message ||
+          data?.error ||
+            data?.message ||
             `Could not submit inquiry (status ${res.status}). Please check your connection and try again.`
         );
         return;

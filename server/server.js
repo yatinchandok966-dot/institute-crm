@@ -1087,10 +1087,10 @@ app.post('/api/leads', async (req, res) => {
 
       if (existing && existing.rows && existing.rows.length > 0) {
         if (!isStaff) {
-          return res.status(200).json({
-            success: true,
-            deduplicated: true,
-            message: 'Inquiry received',
+          return res.status(409).json({
+            success: false,
+            duplicate: true,
+            error: 'An inquiry with this mobile number or email has already been submitted. Our admissions team will reach out to you shortly.',
           });
         }
         const r = existing.rows[0];
