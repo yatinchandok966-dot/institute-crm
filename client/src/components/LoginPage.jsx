@@ -152,9 +152,18 @@ export default function LoginPage({ onLoginSuccess }) {
     }
   };
 
+  const isPasswordRecoveryView = step === 'reset' || step === 'forgot';
+
   return (
-    <div className="min-h-screen w-full bg-white grid grid-cols-1 lg:grid-cols-2">
-      {/* Left 50% — Orbital CRM Showcase */}
+    <div
+      className={
+        isPasswordRecoveryView
+          ? 'min-h-screen w-full bg-slate-50 flex items-center justify-center px-4 py-6 sm:p-6'
+          : 'min-h-screen w-full bg-white grid grid-cols-1 lg:grid-cols-2'
+      }
+    >
+      {/* Left 50% — Orbital CRM Showcase (hidden in reset/forgot password view) */}
+      {!isPasswordRecoveryView && (
       <div className="relative overflow-hidden bg-[#211955] text-white p-8 sm:p-10 xl:p-12 flex flex-col justify-between min-h-[420px] lg:min-h-screen">
         {/* Layered ambient radial glows */}
         <div
@@ -263,9 +272,16 @@ export default function LoginPage({ onLoginSuccess }) {
           <span className="hidden sm:inline text-[11px] text-indigo-200/50">Argon2id &bull; RLS Protected</span>
         </div>
       </div>
+      )}
 
       {/* Right 50% — Crisp Minimalist Sign-In Canvas */}
-      <div className="bg-white p-6 sm:p-10 xl:p-12 flex flex-col justify-between min-h-screen">
+      <div
+        className={
+          isPasswordRecoveryView
+            ? 'w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col justify-between'
+            : 'bg-white p-6 sm:p-10 xl:p-12 flex flex-col justify-between min-h-screen'
+        }
+      >
         {/* Top-right helper link */}
         <div className="flex justify-end">
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
@@ -280,7 +296,7 @@ export default function LoginPage({ onLoginSuccess }) {
         </div>
 
         {/* Centered Form */}
-        <div className="w-full max-w-[380px] mx-auto my-8">
+        <div className={isPasswordRecoveryView ? 'w-full mx-auto my-2' : 'w-full max-w-[380px] mx-auto my-8'}>
           {step === 'credentials' && (
             <>
               <div className="mb-7">
