@@ -2,11 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isBrevoConfigured,
+  isPlaceholderEmail,
+  isDeliverableEmail,
   shouldSuppressRealEmail,
   sendBrevoEmail,
   sendStudentWelcomeEmail,
   sendLeadAcknowledgementEmail,
+  sendFeeInstallmentAlertEmail,
+  sendStudentFeePaymentEmail,
+  sendStudentFeeReversalEmail,
+  sendStudentUpdateEmail,
+  sendLeadCourseReminderEmail,
 } from '../services/emailService.js';
+import {
+  getLeadPriorityCourseDelayDays,
+  evaluateLeadPriorityCourseEligibility,
+} from '../notificationHelper.js';
+import {
+  DEFAULT_CRM_EMAIL_TEMPLATES,
+  interpolatePlaceholders,
+} from '../routes/emailCampaigns.js';
 
 test('Test mode suppresses outbound real emails automatically', () => {
   assert.equal(shouldSuppressRealEmail(), true);
@@ -120,8 +135,174 @@ test('Welcome and acknowledgement helpers suppress real network calls under test
     });
     assert.equal(leadRes.sent, false);
     assert.equal(leadRes.skipped, true);
+
+    assert.equal(isPlaceholderEmail('stu-2026-0001@institute.local'), true);
+    assert.equal(isDeliverableEmail('stu-2026-0001@institute.local'), false);
+    assert.equal(isDeliverableEmail('student@example.com'), true);
+
+    const dueAlertRes = await sendFeeInstallmentAlertEmail({
+      eventKey: 'fee_due_today:1:2026-12-16',
+      alertKind: 'due_today',
+      toEmail: 'student@example.com',
+      studentName: 'Aarav',
+      course: 'MERN Stack',
+      installmentNumber: '2 of 3',
+      installmentAmount: 15000,
+      remainingDue: 30000,
+      dueDate: '2026-12-16',
+    });
+    assert.equal(dueAlertRes.sent, false);
+    assert.equal(dueAlertRes.skipped, true);
+
+    const paymentRes = await sendStudentFeePaymentEmail({
+      toEmail: 'student@example.com',
+      studentName: 'Aarav',
+      receiptNo: 'RCP-2026-0099',
+      amountPaid: 15000,
+      remainingDue: 15000,
+      course: 'MERN Stack',
+    });
+    assert.equal(paymentRes.sent, false);
+    assert.equal(paymentRes.skipped, true);
+
+    const reversalRes = await sendStudentFeeReversalEmail({
+      toEmail: 'student@example.com',
+      studentName: 'Aarav',
+      receiptNo: 'RCP-2026-0099',
+      reversedAmount: 15000,
+      remainingDue: 30000,
+      reason: 'Cheque bounced',
+    });
+    assert.equal(reversalRes.sent, false);
+    assert.equal(reversalRes.skipped, true);
+
+    const updateRes = await sendStudentUpdateEmail({
+      toEmail: 'student@example.com',
+      studentName: 'Aarav',
+      subject: 'Batch Assigned',
+      introText: 'Assigned to Morning Cohort',
+    });
+    assert.equal(updateRes.sent, false);
+    assert.equal(updateRes.skipped, true);
+
+    const courseReminderRes = await sendLeadCourseReminderEmail({
+      eventKey: 'lead_priority_course_mail:1:hot:2026-12-14',
+      toEmail: 'lead@example.com',
+      leadName: 'Riya Kapoor',
+      priority: 'Hot',
+      course: 'MERN Stack',
+      durationWeeks: 16,
+      feeAmount: 35000,
+    });
+    assert.equal(courseReminderRes.sent, false);
+    assert.equal(courseReminderRes.skipped, true);
   } finally {
     process.env.BREVO_API_KEY = prevKey;
     process.env.BREVO_SENDER_EMAIL = prevSender;
   }
+});
+
+test('Lead priority course follow-up timing: Hot=2d, Warm=4d, Cold=14d', () => {
+  assert.equal(getLeadPriorityCourseDelayDays('Hot'), 2);
+  assert.equal(getLeadPriorityCourseDelayDays('warm'), 4);
+  assert.equal(getLeadPriorityCourseDelayDays('COLD'), 14);
+  assert.equal(getLeadPriorityCourseDelayDays('Unknown'), null);
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const baseCreatedAt = Date.UTC(2026, 11, 1, 9, 0, 0);
+
+  // Hot lead -> after 2 days
+  const hotLead = {
+    id: 101,
+    full_name: 'Aarav Mehta',
+    email: 'aarav.mehta@gmail.com',
+    priority: 'Hot',
+    lead_status: 'New',
+    interested_course: 'MERN Stack',
+    created_at: new Date(baseCreatedAt).toISOString(),
+  };
+  assert.equal(evaluateLeadPriorityCourseEligibility(hotLead, baseCreatedAt + 1.9 * DAY_MS).eligible, false);
+  const hotOk = evaluateLeadPriorityCourseEligibility(hotLead, baseCreatedAt + 2 * DAY_MS);
+  assert.equal(hotOk.eligible, true);
+  assert.equal(hotOk.delayDays, 2);
+  assert.equal(hotOk.normPriority, 'hot');
+  assert.ok(hotOk.eventKey.startsWith('lead_priority_course_mail:101:hot:'));
+
+  // Warm lead -> after 4 days
+  const warmLead = {
+    ...hotLead,
+    id: 102,
+    priority: 'Warm',
+  };
+  assert.equal(evaluateLeadPriorityCourseEligibility(warmLead, baseCreatedAt + 3.9 * DAY_MS).eligible, false);
+  const warmOk = evaluateLeadPriorityCourseEligibility(warmLead, baseCreatedAt + 4 * DAY_MS);
+  assert.equal(warmOk.eligible, true);
+  assert.equal(warmOk.delayDays, 4);
+  assert.equal(warmOk.normPriority, 'warm');
+
+  // Cold lead -> after 2 weeks (14 days)
+  const coldLead = {
+    ...hotLead,
+    id: 103,
+    priority: 'Cold',
+  };
+  assert.equal(evaluateLeadPriorityCourseEligibility(coldLead, baseCreatedAt + 13 * DAY_MS).eligible, false);
+  const coldOk = evaluateLeadPriorityCourseEligibility(coldLead, baseCreatedAt + 14 * DAY_MS);
+  assert.equal(coldOk.eligible, true);
+  assert.equal(coldOk.delayDays, 14);
+  assert.equal(coldOk.normPriority, 'cold');
+
+  // Changing priority resets timer using priority_updated_at
+  const priorityChangedAt = baseCreatedAt + 10 * DAY_MS;
+  const switchedLead = {
+    ...coldLead,
+    priority: 'Hot',
+    priority_updated_at: new Date(priorityChangedAt).toISOString(),
+  };
+  assert.equal(evaluateLeadPriorityCourseEligibility(switchedLead, priorityChangedAt + 1 * DAY_MS).eligible, false);
+  const switchedOk = evaluateLeadPriorityCourseEligibility(switchedLead, priorityChangedAt + 2 * DAY_MS);
+  assert.equal(switchedOk.eligible, true);
+  assert.equal(switchedOk.delayDays, 2);
+
+  // Terminal or converted leads or placeholder emails do not qualify
+  assert.equal(
+    evaluateLeadPriorityCourseEligibility({ ...hotLead, lead_status: 'Admitted' }, baseCreatedAt + 5 * DAY_MS).eligible,
+    false
+  );
+  assert.equal(
+    evaluateLeadPriorityCourseEligibility({ ...hotLead, converted_at: new Date().toISOString() }, baseCreatedAt + 5 * DAY_MS).eligible,
+    false
+  );
+  assert.equal(
+    evaluateLeadPriorityCourseEligibility({ ...hotLead, email: 'no-email-123@student.local' }, baseCreatedAt + 5 * DAY_MS).eligible,
+    false
+  );
+});
+
+test('Bulk email CRM templates and placeholder interpolation work cleanly', () => {
+  const names = DEFAULT_CRM_EMAIL_TEMPLATES.map((t) => t.name);
+  assert.deepEqual(names, [
+    'Demo Invitation',
+    'Syllabus & Fee',
+    'Quick Follow-up',
+    'Admission Steps',
+  ]);
+
+  const demoTpl = DEFAULT_CRM_EMAIL_TEMPLATES[0];
+  const renderedSubject = interpolatePlaceholders(demoTpl.subject, {
+    name: 'Arshika',
+    course: 'MERN Stack',
+    counselor: 'Admission Desk',
+    priority: 'Hot',
+  });
+  const renderedBody = interpolatePlaceholders(demoTpl.body, {
+    name: 'Arshika',
+    course: 'MERN Stack',
+    counselor: 'Admission Desk',
+    priority: 'Hot',
+  });
+  assert.equal(renderedSubject, 'Free Live Demo Class Invitation — MERN Stack');
+  assert.ok(renderedBody.includes('Hi Arshika,'));
+  assert.ok(renderedBody.includes('MERN Stack'));
+  assert.ok(renderedBody.includes('Admission Desk'));
 });

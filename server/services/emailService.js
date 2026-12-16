@@ -17,10 +17,34 @@ export function isValidEmail(email) {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
+export function isPlaceholderEmail(email) {
+  return typeof email === 'string' && /@([^@]+\.)?(local|invalid)$/i.test(email.trim());
+}
+
+export function isDeliverableEmail(email) {
+  return isValidEmail(email) && !isPlaceholderEmail(email);
+}
+
+function formatMoneyINR(amount) {
+  const num = Number(amount) || 0;
+  try {
+    return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(num);
+  } catch {
+    return String(num);
+  }
+}
+
+function cleanEnvVal(val) {
+  return String(val || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
 export function isBrevoConfigured() {
   return Boolean(
-    process.env.BREVO_API_KEY &&
-      isValidEmail(process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || '')
+    cleanEnvVal(process.env.BREVO_API_KEY) &&
+      isValidEmail(cleanEnvVal(process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || ''))
   );
 }
 
@@ -70,6 +94,7 @@ export async function recordEmailHistory({
   errorDetails = null,
   relatedEntityType = null,
   relatedEntityId = null,
+  eventKey = null,
 }) {
   if (!recipientEmail) return null;
   try {
@@ -77,9 +102,9 @@ export async function recordEmailHistory({
     const res = await pool.query(
       `INSERT INTO email_history (
          email_type, recipient_email, recipient_name, subject, status,
-         provider, message_id, error_details, related_entity_type, related_entity_id
+         provider, message_id, error_details, related_entity_type, related_entity_id, event_key
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING id, created_at`,
       [
         String(emailType).slice(0, 50),
@@ -92,12 +117,27 @@ export async function recordEmailHistory({
         errorDetails ? String(errorDetails).slice(0, 1000) : null,
         relatedEntityType ? String(relatedEntityType).slice(0, 50) : null,
         relatedEntityId != null ? String(relatedEntityId).slice(0, 80) : null,
+        eventKey ? String(eventKey).slice(0, 180) : null,
       ]
     );
     return res.rows[0] || null;
   } catch (err) {
     console.warn('Email history logging warning:', err.message);
     return null;
+  }
+}
+
+export async function hasSentEmailForEvent(eventKey) {
+  if (!eventKey) return false;
+  try {
+    await ensureEmailTables();
+    const res = await pool.query(
+      "SELECT 1 FROM email_history WHERE event_key = $1 AND status = 'sent' LIMIT 1",
+      [String(eventKey).slice(0, 180)]
+    );
+    return res.rows.length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -118,6 +158,7 @@ export async function sendBrevoEmail({
   emailType = 'transactional',
   relatedEntityType = null,
   relatedEntityId = null,
+  eventKey = null,
   allowInTest = false,
   httpClient = axios,
 }) {
@@ -125,9 +166,9 @@ export async function sendBrevoEmail({
   const cleanSubject = String(subject || 'EduPulse Notification').trim().slice(0, 255);
   const cleanToName = String(toName || cleanTo).trim();
 
-  if (!isValidEmail(cleanTo)) {
-    const errorMsg = 'A valid recipient email address is required.';
-    if (cleanTo) {
+  if (!isDeliverableEmail(cleanTo)) {
+    const errorMsg = 'A valid deliverable recipient email address is required.';
+    if (cleanTo && !isPlaceholderEmail(cleanTo)) {
       await recordEmailHistory({
         emailType,
         recipientEmail: cleanTo,
@@ -138,6 +179,7 @@ export async function sendBrevoEmail({
         errorDetails: errorMsg,
         relatedEntityType,
         relatedEntityId,
+        eventKey,
       });
     }
     return {
@@ -149,16 +191,16 @@ export async function sendBrevoEmail({
     };
   }
 
-  const apiKey = process.env.BREVO_API_KEY;
-  const resolvedSenderEmail = String(
+  const apiKey = cleanEnvVal(process.env.BREVO_API_KEY);
+  const resolvedSenderEmail = cleanEnvVal(
     senderEmail || process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || ''
-  ).trim();
-  const resolvedSenderName = String(
-    senderName || process.env.BREVO_SENDER_NAME || 'EduPulse Academy'
-  ).trim();
+  );
+  const resolvedSenderName =
+    cleanEnvVal(senderName || process.env.BREVO_SENDER_NAME || '') || 'EduPulse Academy';
 
   if (!apiKey || !isValidEmail(resolvedSenderEmail)) {
-    const errorMsg = 'BREVO_API_KEY and valid BREVO_SENDER_EMAIL must be configured on the backend.';
+    const errorMsg =
+      'BREVO_API_KEY and valid BREVO_SENDER_EMAIL must be configured on the backend server environment.';
     await recordEmailHistory({
       emailType,
       recipientEmail: cleanTo,
@@ -169,6 +211,7 @@ export async function sendBrevoEmail({
       errorDetails: errorMsg,
       relatedEntityType,
       relatedEntityId,
+      eventKey,
     });
     return {
       sent: false,
@@ -244,6 +287,7 @@ export async function sendBrevoEmail({
       messageId,
       relatedEntityType,
       relatedEntityId,
+      eventKey,
     });
 
     return {
@@ -269,6 +313,7 @@ export async function sendBrevoEmail({
       errorDetails: apiErrMsg,
       relatedEntityType,
       relatedEntityId,
+      eventKey,
     });
 
     return {
@@ -288,9 +333,12 @@ export async function sendStudentWelcomeEmail({
   admissionNo,
   course,
   batch,
+  paidAmount = 0,
+  dueAmount = 0,
+  paymentPlan = '',
   studentId = null,
 }) {
-  if (!isValidEmail(toEmail)) {
+  if (!isDeliverableEmail(toEmail)) {
     return { sent: false, skipped: true, reason: 'No valid student email provided' };
   }
 
@@ -304,6 +352,8 @@ export async function sendStudentWelcomeEmail({
     admissionNo ? `Admission No: ${admissionNo}` : null,
     course ? `Program: ${course}` : null,
     batch ? `Batch: ${batch}` : null,
+    Number(paidAmount) > 0 ? `Fee Paid: ₹${formatMoneyINR(paidAmount)}` : null,
+    Number(dueAmount) > 0 ? `Remaining Balance: ₹${formatMoneyINR(dueAmount)}${paymentPlan ? ` (${paymentPlan})` : ''}` : null,
     '',
     `Our academic and admissions team will share your schedule and onboarding instructions shortly.`,
     '',
@@ -318,6 +368,10 @@ export async function sendStudentWelcomeEmail({
     admissionNo ? `<li><strong>Admission No:</strong> ${escapeHtml(admissionNo)}</li>` : '',
     course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
     batch ? `<li><strong>Batch:</strong> ${escapeHtml(batch)}</li>` : '',
+    Number(paidAmount) > 0 ? `<li><strong>Fee Paid:</strong> ₹${escapeHtml(formatMoneyINR(paidAmount))}</li>` : '',
+    Number(dueAmount) > 0
+      ? `<li><strong>Remaining Balance:</strong> ₹${escapeHtml(formatMoneyINR(dueAmount))}${paymentPlan ? ` (${escapeHtml(paymentPlan)})` : ''}</li>`
+      : '',
   ]
     .filter(Boolean)
     .join('');
@@ -343,6 +397,293 @@ export async function sendStudentWelcomeEmail({
     emailType: 'student_welcome',
     relatedEntityType: 'student',
     relatedEntityId: studentId || studentIdCode || admissionNo,
+  });
+}
+
+export async function sendFeeInstallmentAlertEmail({
+  eventKey,
+  alertKind = 'due_today', // 'due_today' | 'overdue' | 'pending'
+  toEmail,
+  studentName,
+  studentIdCode,
+  course,
+  installmentNumber = '1 of 1',
+  installmentAmount = 0,
+  remainingDue = 0,
+  dueDate = '',
+  studentId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+  if (eventKey && (await hasSentEmailForEvent(eventKey))) {
+    return { sent: false, skipped: true, reason: 'Alert already emailed for this eventKey' };
+  }
+
+  const safeName = studentName || 'Student';
+  const programLabel = course || 'your enrolled course';
+  const isOverdue = alertKind === 'overdue';
+  const isDueToday = alertKind === 'due_today';
+
+  const subject = isOverdue
+    ? `Overdue Fee Installment Reminder — ${course || 'EduPulse Academy'}`
+    : isDueToday
+      ? `Fee Installment Due Today — ${course || 'EduPulse Academy'}`
+      : `Fee Installment Reminder — ${course || 'EduPulse Academy'}`;
+
+  const heading = isOverdue
+    ? 'Overdue Fee Installment Alert'
+    : isDueToday
+      ? 'Fee Installment Due Today'
+      : 'Upcoming Fee Installment Reminder';
+
+  const leadParagraph = isOverdue
+    ? `This is a reminder that your fee installment (${installmentNumber}) for ${programLabel} has remained unpaid since ${dueDate}.`
+    : isDueToday
+      ? `This is a friendly reminder that your fee installment (${installmentNumber}) for ${programLabel} is due today (${dueDate}).`
+      : `You have an upcoming fee balance for ${programLabel}${dueDate ? ` (next due date: ${dueDate})` : ''}.`;
+
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    leadParagraph,
+    studentIdCode ? `Student ID: ${studentIdCode}` : null,
+    `Installment: ${installmentNumber}`,
+    `Installment Amount: ₹${formatMoneyINR(installmentAmount || remainingDue)}`,
+    `Total Remaining Due: ₹${formatMoneyINR(remainingDue)}`,
+    dueDate ? `Due Date: ${dueDate}` : null,
+    '',
+    `Kindly complete your payment at the accounts desk or via your assigned payment mode. Please ignore if already paid.`,
+    '',
+    `Warm regards,`,
+    process.env.BREVO_SENDER_NAME || 'EduPulse Accounts Desk',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  const detailsRows = [
+    studentIdCode ? `<li><strong>Student ID:</strong> ${escapeHtml(studentIdCode)}</li>` : '',
+    `<li><strong>Course:</strong> ${escapeHtml(programLabel)}</li>`,
+    `<li><strong>Installment:</strong> ${escapeHtml(installmentNumber)}</li>`,
+    `<li><strong>Installment Amount:</strong> ₹${escapeHtml(formatMoneyINR(installmentAmount || remainingDue))}</li>`,
+    `<li><strong>Total Remaining Balance:</strong> ₹${escapeHtml(formatMoneyINR(remainingDue))}</li>`,
+    dueDate ? `<li><strong>Due Date:</strong> ${escapeHtml(dueDate)}</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>${escapeHtml(leadParagraph)}</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    <p>Kindly complete your installment payment at your earliest convenience. If you have already made the payment, please disregard this notice.</p>
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Accounts Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading, bodyHtml }),
+    emailType: `fee_alert_${alertKind}`,
+    relatedEntityType: 'student',
+    relatedEntityId: studentId || studentIdCode,
+    eventKey,
+  });
+}
+
+export async function sendStudentFeePaymentEmail({
+  toEmail,
+  studentName,
+  studentIdCode,
+  receiptNo,
+  amountPaid = 0,
+  remainingDue = 0,
+  paymentMode = 'UPI',
+  course = '',
+  studentId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+
+  const safeName = studentName || 'Student';
+  const subject = `Fee Payment Receipt (${receiptNo}) — EduPulse Academy`;
+  const statusLine =
+    Number(remainingDue) > 0
+      ? `Remaining fee balance: ₹${formatMoneyINR(remainingDue)}.`
+      : `Your course fee balance is now paid in full.`;
+
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    `We have received your fee payment of ₹${formatMoneyINR(amountPaid)}${course ? ` for ${course}` : ''}.`,
+    `Receipt No: ${receiptNo}`,
+    studentIdCode ? `Student ID: ${studentIdCode}` : null,
+    `Payment Mode: ${paymentMode}`,
+    statusLine,
+    '',
+    `Thank you!`,
+    process.env.BREVO_SENDER_NAME || 'EduPulse Accounts Desk',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  const detailsRows = [
+    `<li><strong>Receipt No:</strong> ${escapeHtml(receiptNo)}</li>`,
+    studentIdCode ? `<li><strong>Student ID:</strong> ${escapeHtml(studentIdCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    `<li><strong>Amount Paid:</strong> ₹${escapeHtml(formatMoneyINR(amountPaid))}</li>`,
+    `<li><strong>Payment Mode:</strong> ${escapeHtml(paymentMode)}</li>`,
+    `<li><strong>Remaining Balance:</strong> ₹${escapeHtml(formatMoneyINR(remainingDue))}</li>`,
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>Thank you! Your fee payment of <strong>₹${escapeHtml(formatMoneyINR(amountPaid))}</strong> has been recorded successfully.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    <p>${escapeHtml(statusLine)}</p>
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Accounts Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Fee Payment Confirmation',
+      bodyHtml,
+    }),
+    emailType: 'fee_payment_receipt',
+    relatedEntityType: 'student',
+    relatedEntityId: studentId || studentIdCode || receiptNo,
+  });
+}
+
+export async function sendStudentFeeReversalEmail({
+  toEmail,
+  studentName,
+  studentIdCode,
+  receiptNo,
+  reversedAmount = 0,
+  remainingDue = 0,
+  reason = '',
+  course = '',
+  studentId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+
+  const safeName = studentName || 'Student';
+  const subject = `Fee Payment Adjustment Notice (${receiptNo}) — EduPulse Academy`;
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    `A fee payment adjustment of ₹${formatMoneyINR(Math.abs(reversedAmount))} has been recorded on your account${course ? ` (${course})` : ''}.`,
+    `Reference Receipt: ${receiptNo}`,
+    studentIdCode ? `Student ID: ${studentIdCode}` : null,
+    reason ? `Reason: ${reason}` : null,
+    `Updated Remaining Balance: ₹${formatMoneyINR(remainingDue)}`,
+    '',
+    `Please contact the accounts desk if you have any questions.`,
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  const detailsRows = [
+    `<li><strong>Reference Receipt:</strong> ${escapeHtml(receiptNo)}</li>`,
+    studentIdCode ? `<li><strong>Student ID:</strong> ${escapeHtml(studentIdCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    `<li><strong>Adjusted Amount:</strong> ₹${escapeHtml(formatMoneyINR(Math.abs(reversedAmount)))}</li>`,
+    `<li><strong>Updated Remaining Balance:</strong> ₹${escapeHtml(formatMoneyINR(remainingDue))}</li>`,
+    reason ? `<li><strong>Remarks:</strong> ${escapeHtml(reason)}</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>This is to inform you that a fee payment adjustment has been processed on your student account.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    <p>If you have any questions regarding this adjustment, please reach out to the accounts team.</p>
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Accounts Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Fee Account Adjustment Notice',
+      bodyHtml,
+    }),
+    emailType: 'fee_payment_reversal',
+    relatedEntityType: 'student',
+    relatedEntityId: studentId || studentIdCode || receiptNo,
+  });
+}
+
+export async function sendStudentUpdateEmail({
+  toEmail,
+  studentName,
+  studentIdCode = '',
+  subject,
+  heading = 'Student Account Update',
+  introText,
+  details = [], // array of { label, value }
+  emailType = 'student_update',
+  studentId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+
+  const safeName = studentName || 'Student';
+  const cleanDetails = (details || []).filter((d) => d && d.label && d.value);
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    introText,
+    studentIdCode ? `Student ID: ${studentIdCode}` : null,
+    ...cleanDetails.map((d) => `${d.label}: ${d.value}`),
+    '',
+    `Best regards,`,
+    process.env.BREVO_SENDER_NAME || 'EduPulse Academic Desk',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  const listItems = [
+    studentIdCode ? `<li><strong>Student ID:</strong> ${escapeHtml(studentIdCode)}</li>` : '',
+    ...cleanDetails.map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`),
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>${escapeHtml(introText)}</p>
+    ${listItems ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${listItems}</ul>` : ''}
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Academic Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading, bodyHtml }),
+    emailType,
+    relatedEntityType: 'student',
+    relatedEntityId: studentId || studentIdCode,
   });
 }
 
@@ -390,6 +731,102 @@ export async function sendLeadAcknowledgementEmail({
     emailType: 'lead_acknowledgement',
     relatedEntityType: 'lead',
     relatedEntityId: leadId,
+  });
+}
+
+export async function sendLeadCourseReminderEmail({
+  eventKey,
+  toEmail,
+  leadName,
+  priority = 'Warm',
+  course = '',
+  durationWeeks = null,
+  feeAmount = null,
+  courseDescription = '',
+  counselor = '',
+  leadId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid lead email provided' };
+  }
+  if (eventKey && (await hasSentEmailForEvent(eventKey))) {
+    return { sent: false, skipped: true, reason: 'Course follow-up already sent for this eventKey' };
+  }
+
+  const safeName = leadName || 'Learner';
+  const normPriority = String(priority || 'warm').trim().toLowerCase();
+  const programLabel = course || 'your applied program';
+
+  const subject =
+    normPriority === 'hot'
+      ? `Next Steps for Your ${programLabel} Application — EduPulse Academy`
+      : normPriority === 'cold'
+        ? `Still Interested in ${programLabel}? New Batch Updates — EduPulse Academy`
+        : `Course & Batch Details for ${programLabel} — EduPulse Academy`;
+
+  const heading =
+    normPriority === 'hot'
+      ? 'Course Application Follow-up'
+      : normPriority === 'cold'
+        ? 'Program Reconnect & Cohort Update'
+        : 'Applied Course Information';
+
+  const introLine =
+    normPriority === 'hot'
+      ? `Thank you again for applying for ${programLabel}. Seats in the upcoming batch are filling fast — we would love to help you book a live demo session and confirm your enrollment.`
+      : normPriority === 'cold'
+        ? `A couple of weeks ago you inquired about ${programLabel} at EduPulse Academy. We wanted to check in and share updates about upcoming batches and flexible learning schedules.`
+        : `We are following up regarding your application for ${programLabel} at EduPulse Academy. Here is a quick summary of the program you applied for.`;
+
+  const detailsRows = [
+    `<li><strong>Applied Course:</strong> ${escapeHtml(programLabel)}</li>`,
+    durationWeeks ? `<li><strong>Duration:</strong> ${escapeHtml(String(durationWeeks))} Weeks</li>` : '',
+    Number(feeAmount) > 0 ? `<li><strong>Course Fee:</strong> ₹${escapeHtml(formatMoneyINR(feeAmount))}</li>` : '',
+    counselor && counselor !== 'Unassigned'
+      ? `<li><strong>Assigned Counselor:</strong> ${escapeHtml(counselor)}</li>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const textContent = [
+    `Hi ${safeName},`,
+    '',
+    introLine,
+    '',
+    `Applied Course: ${programLabel}`,
+    durationWeeks ? `Duration: ${durationWeeks} Weeks` : null,
+    Number(feeAmount) > 0 ? `Course Fee: ₹${formatMoneyINR(feeAmount)}` : null,
+    courseDescription ? `Overview: ${courseDescription}` : null,
+    counselor && counselor !== 'Unassigned' ? `Counselor: ${counselor}` : null,
+    '',
+    `Reply to this email anytime if you would like the detailed syllabus or a 1-on-1 counseling call.`,
+    '',
+    `Warm regards,`,
+    process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+
+  const bodyHtml = `
+    <p>Hi <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>${escapeHtml(introLine)}</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    ${courseDescription ? `<p style="font-size:13px;color:#475569;">${escapeHtml(courseDescription)}</p>` : ''}
+    <p>Reply to this email anytime to receive the full curriculum brochure or schedule a counseling call.</p>
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading, bodyHtml }),
+    emailType: `lead_course_followup_${normPriority}`,
+    relatedEntityType: 'lead',
+    relatedEntityId: leadId,
+    eventKey,
   });
 }
 

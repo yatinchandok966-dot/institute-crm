@@ -19,7 +19,14 @@ import { ensureTimelineTables } from './utils/timelineTables.js';
 import { ensureSocialTables } from './utils/socialTables.js';
 import { ensureCollegeTables } from './utils/collegeTables.js';
 import { ensureEmailTables } from './utils/emailTables.js';
-import { sendStudentWelcomeEmail, sendLeadAcknowledgementEmail } from './services/emailService.js';
+import {
+  sendStudentWelcomeEmail,
+  sendLeadAcknowledgementEmail,
+  sendStudentFeePaymentEmail,
+  sendStudentFeeReversalEmail,
+  sendStudentUpdateEmail,
+  isDeliverableEmail,
+} from './services/emailService.js';
 import {
   createNotification,
   markAsRead,
@@ -1217,6 +1224,10 @@ app.put('/api/leads/:id', async (req, res) => {
         assigned_counsellor = COALESCE($9, assigned_counsellor),
         lead_status = COALESCE($10, lead_status),
         priority = COALESCE($11, priority),
+        priority_updated_at = CASE
+          WHEN $11 IS NOT NULL AND LOWER(TRIM($11)) <> LOWER(TRIM(COALESCE(priority, ''))) THEN NOW()
+          ELSE priority_updated_at
+        END,
         next_follow_up_date = COALESCE($12, next_follow_up_date),
         notes = COALESCE($13, notes)
        WHERE id = $14
@@ -1750,6 +1761,10 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
         `UPDATE leads
         SET full_name = COALESCE($1, full_name),
             priority = COALESCE($2, priority),
+            priority_updated_at = CASE
+              WHEN $2 IS NOT NULL AND LOWER(TRIM($2)) <> LOWER(TRIM(COALESCE(priority, ''))) THEN NOW()
+              ELSE priority_updated_at
+            END,
             next_follow_up_date = COALESCE($3, next_follow_up_date)
         WHERE id = $4
         RETURNING *`,
@@ -2225,6 +2240,38 @@ app.post('/api/batches/:id/assign', async (req, res) => {
       await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [batchName, stuId]);
     }
 
+    try {
+      const stuEmailRes = await dbQuery(
+        req,
+        `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                COALESCE(NULLIF(s.email, ''), a.email) AS email,
+                COALESCE(NULLIF(s.course, ''), a.course) AS course
+         FROM students s
+         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+         WHERE s.id = ANY($1::int[])`,
+        [studentIds.map(Number).filter(Number.isFinite)]
+      );
+      for (const st of stuEmailRes.rows) {
+        if (!isDeliverableEmail(st.email)) continue;
+        await sendStudentUpdateEmail({
+          toEmail: st.email,
+          studentName: st.name,
+          studentIdCode: st.student_id_code,
+          subject: `Batch Assignment Confirmed: ${batchName}`,
+          heading: 'Batch Assignment Update',
+          introText: `You have been assigned to batch "${batchName}".`,
+          details: [
+            { label: 'Batch', value: batchName },
+            ...(st.course ? [{ label: 'Course', value: st.course }] : []),
+          ],
+          emailType: 'student_batch_assigned',
+          studentId: st.id,
+        }).catch((err) => console.warn('Batch assign email warning:', err.message));
+      }
+    } catch (emailErr) {
+      console.warn('Batch assign email lookup warning:', emailErr.message);
+    }
+
     res.json({ success: true, message: 'Students assigned successfully' });
   } catch (err) {
     console.error('Assign students error:', err.message);
@@ -2245,6 +2292,38 @@ app.post('/api/batches/transfer', async (req, res) => {
 
     await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [newBatchId, studentId]);
     await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [newBatchName, studentId]);
+
+    try {
+      const stuRes = await dbQuery(
+        req,
+        `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                COALESCE(NULLIF(s.email, ''), a.email) AS email,
+                COALESCE(NULLIF(s.course, ''), a.course) AS course
+         FROM students s
+         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+         WHERE s.id = $1 LIMIT 1`,
+        [studentId]
+      );
+      const st = stuRes.rows[0];
+      if (st && isDeliverableEmail(st.email)) {
+        await sendStudentUpdateEmail({
+          toEmail: st.email,
+          studentName: st.name,
+          studentIdCode: st.student_id_code,
+          subject: `Batch Transfer Confirmed: ${newBatchName}`,
+          heading: 'Batch Transfer Notice',
+          introText: `Your batch has been updated to "${newBatchName}".`,
+          details: [
+            { label: 'New Batch', value: newBatchName },
+            ...(st.course ? [{ label: 'Course', value: st.course }] : []),
+          ],
+          emailType: 'student_batch_transfer',
+          studentId: st.id,
+        }).catch((err) => console.warn('Batch transfer email warning:', err.message));
+      }
+    } catch (emailErr) {
+      console.warn('Batch transfer email lookup warning:', emailErr.message);
+    }
 
     res.json({ success: true, message: 'Student transferred successfully' });
   } catch (err) {
@@ -2272,6 +2351,49 @@ app.post('/api/batches/:id/reschedule', async (req, res) => {
       'UPDATE batches SET rescheduled_sessions = $1::jsonb WHERE id = $2',
       [JSON.stringify(nextSessions), batchId]
     );
+
+    try {
+      const enrolledRes = await dbQuery(
+        req,
+        `SELECT DISTINCT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                COALESCE(NULLIF(s.email, ''), a.email) AS email,
+                b.batch_name
+         FROM enrollments e
+         JOIN students s ON e.student_id = s.id
+         JOIN batches b ON e.batch_id = b.id
+         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+         WHERE e.batch_id = $1 AND e.deleted_at IS NULL AND s.deleted_at IS NULL`,
+        [batchId]
+      );
+      for (const st of enrolledRes.rows) {
+        if (!isDeliverableEmail(st.email)) continue;
+        const subject = isCancelled
+          ? `Class Cancelled (${originalDate}) — ${st.batch_name}`
+          : `Class Rescheduled (${originalDate}) — ${st.batch_name}`;
+        const introText = isCancelled
+          ? `Your class session scheduled for ${originalDate} in batch "${st.batch_name}" has been cancelled.`
+          : `Your class session scheduled for ${originalDate} in batch "${st.batch_name}" has been updated.`;
+        await sendStudentUpdateEmail({
+          toEmail: st.email,
+          studentName: st.name,
+          studentIdCode: st.student_id_code,
+          subject,
+          heading: isCancelled ? 'Class Cancellation Notice' : 'Class Schedule Update',
+          introText,
+          details: [
+            { label: 'Batch', value: st.batch_name },
+            { label: 'Original Date', value: originalDate },
+            ...(!isCancelled && newTime ? [{ label: 'Updated Time', value: newTime }] : []),
+            ...(!isCancelled && newRoom ? [{ label: 'Room / Link', value: newRoom }] : []),
+          ],
+          emailType: 'student_batch_schedule',
+          studentId: st.id,
+        }).catch((err) => console.warn('Batch reschedule email warning:', err.message));
+      }
+    } catch (emailErr) {
+      console.warn('Batch reschedule email lookup warning:', emailErr.message);
+    }
+
     res.json({ success: true, rescheduledSessions: nextSessions });
   } catch (err) {
     console.error('Reschedule batch error:', err.message);
@@ -2579,6 +2701,9 @@ app.post('/api/admissions', async (req, res) => {
           admissionNo,
           course,
           batch,
+          paidAmount: numPaid,
+          dueAmount: numDue,
+          paymentPlan,
           studentId: studentDbId,
         });
         if (welcomeRes?.sent) {
@@ -3206,6 +3331,40 @@ app.put('/api/students/:id', async (req, res) => {
       }
     }
 
+    const prevStu = checkStu.rows[0] || null;
+    const isNewStudent = !prevStu;
+    const keyAcademicChanged =
+      !prevStu ||
+      (course && String(course).trim() !== String(prevStu.course || '').trim()) ||
+      (effectiveStatus && String(effectiveStatus).trim() !== String(prevStu.enrollment_status || '').trim()) ||
+      Boolean(batch);
+    const stuTargetEmail = updatedStudent.email || cleanEmail;
+    if (keyAcademicChanged && isDeliverableEmail(stuTargetEmail)) {
+      try {
+        await sendStudentUpdateEmail({
+          toEmail: stuTargetEmail,
+          studentName: updatedStudent.name || effectiveName,
+          studentIdCode: updatedStudent.studentId || studentCode,
+          subject: isNewStudent
+            ? `Welcome to EduPulse Academy — ${updatedStudent.course || 'Student Registration'}`
+            : `Student Record Updated — ${updatedStudent.name || effectiveName}`,
+          heading: isNewStudent ? 'Student Registration Confirmed' : 'Student Profile & Enrollment Update',
+          introText: isNewStudent
+            ? 'Your student registration has been recorded in EduPulse Academy.'
+            : 'Your student profile or enrollment details have been updated.',
+          details: [
+            ...(updatedStudent.course ? [{ label: 'Course', value: updatedStudent.course }] : []),
+            ...(updatedStudent.batch ? [{ label: 'Batch', value: updatedStudent.batch }] : []),
+            ...(updatedStudent.status ? [{ label: 'Status', value: updatedStudent.status }] : []),
+          ],
+          emailType: isNewStudent ? 'student_welcome' : 'student_profile_update',
+          studentId: studentDbId || studentCode,
+        });
+      } catch (emailErr) {
+        console.warn('Student update email warning:', emailErr.message);
+      }
+    }
+
     res.json({
       success: true,
       message: 'Student details updated successfully',
@@ -3321,6 +3480,13 @@ app.post('/api/fees', async (req, res) => {
            s.student_id_code,
            s.admission_no,
            CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+           COALESCE(
+             NULLIF(s.email, ''),
+             (SELECT email FROM admissions adm
+              WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
+                 OR (s.phone IS NOT NULL AND adm.phone = s.phone)
+              ORDER BY id DESC LIMIT 1)
+           ) AS student_email,
            COALESCE(NULLIF(s.course, ''), c.name) AS course,
            e.id AS enrollment_id,
            COALESCE(NULLIF(e.total_fee, 0), c.fee_amount, 0) AS total_fee,
@@ -3374,6 +3540,26 @@ app.post('/api/fees', async (req, res) => {
           status: 'Failed'
         }
       }).catch(() => null);
+
+      const failEmail = resolvedStudent?.student_email || req.body?.email || '';
+      if (isExplicitFailure && isDeliverableEmail(failEmail)) {
+        await sendStudentUpdateEmail({
+          toEmail: failEmail,
+          studentName: effectiveStudentName,
+          studentIdCode: effectiveStudentCode,
+          subject: `Fee Payment Unsuccessful — ${effectiveCourse}`,
+          heading: 'Fee Payment Notice',
+          introText: `We noticed an unsuccessful fee payment attempt of ₹${formatINR(numAmount)} for ${effectiveCourse}.`,
+          details: [
+            { label: 'Course', value: effectiveCourse },
+            { label: 'Amount', value: `₹${formatINR(numAmount)}` },
+            { label: 'Payment Mode', value: mode || 'UPI' },
+            { label: 'Details', value: failReason },
+          ],
+          emailType: 'fee_payment_failed',
+          studentId: resolvedStudent?.student_db_id || effectiveStudentCode,
+        }).catch((emailErr) => console.warn('Fee failure email warning:', emailErr.message));
+      }
 
       return res.status(400).json({ success: false, message: failReason });
     }
@@ -3522,6 +3708,25 @@ app.post('/api/fees', async (req, res) => {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
 
+    const receiptEmail = resolvedStudent?.student_email || req.body?.email || '';
+    if (isDeliverableEmail(receiptEmail)) {
+      try {
+        await sendStudentFeePaymentEmail({
+          toEmail: receiptEmail,
+          studentName: effectiveStudentName,
+          studentIdCode: effectiveStudentCode,
+          receiptNo: result.rows[0].receipt_no,
+          amountPaid: numAmount,
+          remainingDue: afterDue,
+          paymentMode: mode || 'UPI',
+          course: effectiveCourse,
+          studentId: resolvedStudent?.student_db_id || effectiveStudentCode,
+        });
+      } catch (emailErr) {
+        console.warn('Fee payment receipt email warning:', emailErr.message);
+      }
+    }
+
     res.status(201).json({ success: true, receipt: result.rows[0], remainingDue: afterDue });
   } catch (err) {
     console.error('Fee payment error:', err.message);
@@ -3623,6 +3828,50 @@ app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
 
     if (orig.enrollment_id) {
       await syncEnrollmentFeeNotificationsById(orig.enrollment_id);
+    }
+
+    try {
+      const stuLookup = orig.enrollment_id
+        ? await dbQuery(
+            req,
+            `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                    COALESCE(NULLIF(s.email, ''), a.email) AS email,
+                    COALESCE(NULLIF(s.course, ''), a.course) AS course
+             FROM enrollments e
+             JOIN students s ON e.student_id = s.id
+             LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+             WHERE e.id = $1 LIMIT 1`,
+            [orig.enrollment_id]
+          )
+        : orig.student_id_code_snapshot
+          ? await dbQuery(
+              req,
+              `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                      COALESCE(NULLIF(s.email, ''), a.email) AS email,
+                      COALESCE(NULLIF(s.course, ''), a.course) AS course
+               FROM students s
+               LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+               WHERE s.student_id_code = $1 LIMIT 1`,
+              [orig.student_id_code_snapshot]
+            )
+          : { rows: [] };
+      const st = stuLookup.rows[0];
+      const targetEmail = st?.email || '';
+      if (isDeliverableEmail(targetEmail)) {
+        await sendStudentFeeReversalEmail({
+          toEmail: targetEmail,
+          studentName: st?.name || orig.student_name_snapshot || 'Student',
+          studentIdCode: st?.student_id_code || orig.student_id_code_snapshot || '',
+          receiptNo: orig.receipt_no,
+          reversedAmount: reversalAmount,
+          remainingDue: updatedRemainingAfterReversal,
+          reason,
+          course: st?.course || orig.course_snapshot || '',
+          studentId: st?.id || orig.student_id_code_snapshot,
+        });
+      }
+    } catch (emailErr) {
+      console.warn('Fee reversal email warning:', emailErr.message);
     }
 
     await recordAudit(pool, {

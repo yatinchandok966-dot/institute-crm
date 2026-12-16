@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS leads (
     priority VARCHAR(20) DEFAULT 'Warm', -- 'Hot', 'Warm', 'Cold'
     next_follow_up_date TIMESTAMP WITH TIME ZONE,
     notes TEXT,
+    priority_updated_at TIMESTAMP WITH TIME ZONE,
     created_date DATE DEFAULT CURRENT_DATE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -284,6 +285,7 @@ CREATE TABLE IF NOT EXISTS email_history (
     error_details TEXT,
     related_entity_type VARCHAR(50),
     related_entity_id VARCHAR(80),
+    event_key VARCHAR(180),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -292,6 +294,10 @@ CREATE INDEX IF NOT EXISTS idx_email_history_recipient_created
 
 CREATE INDEX IF NOT EXISTS idx_email_history_created_at
     ON email_history(created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_email_history_event_key
+    ON email_history(event_key)
+    WHERE event_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -9,6 +9,7 @@ import { recordAudit } from '../utils/audit.js';
 import { ensureSocialTables } from '../utils/socialTables.js';
 import { ensureTimelineTables } from '../utils/timelineTables.js';
 import { createNotification, isValidEmployeeAssignee } from '../notificationHelper.js';
+import { sendLeadAcknowledgementEmail } from '../services/emailService.js';
 
 const socialAdminRouter = express.Router();
 const socialWebhookRouter = express.Router();
@@ -223,6 +224,16 @@ async function upsertSocialLeadAndMessage({
       }
     } catch (notifErr) {
       console.warn('Social lead notification warning:', notifErr.message);
+    }
+
+    if (leadRow?.email) {
+      await sendLeadAcknowledgementEmail({
+        toEmail: leadRow.email,
+        leadName: leadRow.full_name,
+        course: leadRow.interested_course,
+        source: leadRow.lead_source,
+        leadId: leadRow.id,
+      }).catch((emailErr) => console.warn('Social lead acknowledgement email warning:', emailErr.message));
     }
   }
 

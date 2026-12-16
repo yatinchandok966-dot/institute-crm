@@ -16,14 +16,23 @@ CREATE TABLE IF NOT EXISTS email_history (
   error_details TEXT,
   related_entity_type VARCHAR(50),
   related_entity_id VARCHAR(80),
+  event_key VARCHAR(180),
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE email_history ADD COLUMN IF NOT EXISTS event_key VARCHAR(180);
 
 CREATE INDEX IF NOT EXISTS idx_email_history_recipient_created
   ON email_history(recipient_email, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_email_history_created_at
   ON email_history(created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_email_history_event_key
+  ON email_history(event_key)
+  WHERE event_key IS NOT NULL;
+
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS priority_updated_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

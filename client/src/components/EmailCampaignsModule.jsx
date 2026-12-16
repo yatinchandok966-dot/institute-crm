@@ -20,7 +20,82 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
-const CATEGORIES = ['Follow-up', 'Welcome', 'Fee Reminder', 'Batch Announcement', 'Marketing'];
+const CATEGORIES = [
+  'Demo Class Booking',
+  'Fee & Scholarship',
+  'Follow-up / General',
+  'Admission Process',
+  'Follow-up',
+  'Welcome',
+  'Fee Reminder',
+  'Batch Announcement',
+  'Marketing',
+];
+
+const QUICK_TEMPLATES = [
+  {
+    id: 'demo',
+    label: 'Demo Invitation',
+    category: 'Demo Class Booking',
+    subject: 'Free Live Demo Class Invitation — {{course}}',
+    body: `Hi {{name}},\n\nThank you for inquiring about {{course}} at EduPulse Academy! We would love to invite you for a complimentary live demo session with our faculty.\n\nPlease reply with your preferred time slot (Morning / Evening) so we can reserve your seat.\n\nWarm regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    id: 'syllabus',
+    label: 'Syllabus & Fee',
+    category: 'Fee & Scholarship',
+    subject: 'Course Syllabus & Fee Structure — {{course}}',
+    body: `Dear {{name}},\n\nAs discussed, here is the complete overview for {{course}}:\n• Duration & Live Hands-on Projects\n• Flexible Installment & Scholarship Options\n• Dedicated Placement Assistance\n\nLet us know if you would like a quick callback to clarify batch timings.\n\nBest regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    id: 'followup',
+    label: 'Quick Follow-up',
+    category: 'Follow-up / General',
+    subject: 'Following up on your {{course}} Inquiry',
+    body: `Hi {{name}},\n\nJust checking in regarding your interest in {{course}}. New batch seats are filling up fast this week.\n\nFeel free to reply to this email or message us on WhatsApp for any questions.\n\nRegards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    id: 'admission',
+    label: 'Admission Steps',
+    category: 'Admission Process',
+    subject: 'Next Steps for Admission — {{course}}',
+    body: `Dear {{name}},\n\nWe are excited to welcome you to {{course}}! To confirm your admission and lock in your batch slot, please share your confirmation so we can generate your official enrollment & student ID.\n\nWarm regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    id: 'blank',
+    label: 'Blank Mail',
+    category: 'Course Inquiry',
+    subject: '',
+    body: 'Hi {{name}},\n\n',
+  },
+];
+
+const PRIORITY_BADGES = {
+  Hot: 'bg-rose-50 text-rose-700 border-rose-200',
+  Warm: 'bg-amber-50 text-amber-700 border-amber-200',
+  Cold: 'bg-sky-50 text-sky-700 border-sky-200',
+};
+
+function normalizePriority(priority) {
+  const p = String(priority || '').trim().toLowerCase();
+  if (p === 'hot') return 'Hot';
+  if (p === 'cold') return 'Cold';
+  return 'Warm';
+}
+
+function isRealEmailAddress(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return false;
+  if (clean.startsWith('no-email-') || clean.endsWith('@student.local') || clean.endsWith('@lead.local') || clean.endsWith('@edupulse.local')) {
+    return false;
+  }
+  return true;
+}
+
+function isAdmittedOrConvertedStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'converted' || s === 'admitted' || s === 'lead confirmed (admitted)';
+}
 
 export default function EmailCampaignsModule({
   leads = [],
@@ -40,19 +115,23 @@ export default function EmailCampaignsModule({
   const [sending, setSending] = useState(false);
 
   // Compose State
-  const [sendMode, setSendMode] = useState('individual'); // 'individual' | 'bulk'
+  const [liveLeads, setLiveLeads] = useState(null);
+  const [sendMode, setSendMode] = useState('bulk'); // 'bulk' | 'individual'
   const [campaignName, setCampaignName] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [activeQuickTplId, setActiveQuickTplId] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
 
   // Individual Recipient
+  const [indPriorityFilter, setIndPriorityFilter] = useState('All');
   const [indEmail, setIndEmail] = useState('');
   const [indName, setIndName] = useState('');
   const [indCourse, setIndCourse] = useState('');
 
   // Bulk Recipients
   const [audienceSource, setAudienceSource] = useState('leads'); // 'leads' | 'students' | 'custom'
+  const [audiencePriorityFilter, setAudiencePriorityFilter] = useState('All'); // 'All' | 'Hot' | 'Warm' | 'Cold'
   const [audienceCourseFilter, setAudienceCourseFilter] = useState('All');
   const [audienceSearch, setAudienceSearch] = useState('');
   const [selectedKeys, setSelectedKeys] = useState(new Set());
@@ -68,10 +147,11 @@ export default function EmailCampaignsModule({
     setLoading(true);
     setError('');
     try {
-      const [statusRes, tplRes, campRes] = await Promise.all([
+      const [statusRes, tplRes, campRes, leadsRes] = await Promise.all([
         apiFetch('/api/email/status').catch(() => null),
         apiFetch('/api/email/templates').catch(() => null),
         apiFetch('/api/email/campaigns').catch(() => null),
+        apiFetch('/api/leads').catch(() => null),
       ]);
       if (statusRes?.ok) {
         const s = await statusRes.json().catch(() => ({}));
@@ -85,6 +165,12 @@ export default function EmailCampaignsModule({
         const c = await campRes.json().catch(() => ({}));
         setCampaigns(Array.isArray(c.campaigns) ? c.campaigns : []);
         setHistory(Array.isArray(c.history) ? c.history : []);
+      }
+      if (leadsRes?.ok) {
+        const lJson = await leadsRes.json().catch(() => ({}));
+        if (Array.isArray(lJson.data)) {
+          setLiveLeads(lJson.data);
+        }
       }
     } catch {
       setError('Failed to load email campaign data');
@@ -103,45 +189,111 @@ export default function EmailCampaignsModule({
     if (found) {
       setSubject(found.subject);
       setBody(found.body);
+      const quickMatch = QUICK_TEMPLATES.find(
+        (qt) => qt.label.toLowerCase() === String(found.name || '').trim().toLowerCase()
+      );
+      setActiveQuickTplId(quickMatch ? quickMatch.id : '');
+    } else {
+      setActiveQuickTplId('');
     }
   };
 
-  const validLeadsWithEmail = useMemo(
-    () =>
-      (leads || [])
-        .filter((l) => l?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(l.email.trim()))
-        .map((l) => ({
-          key: `lead_${l.id}`,
-          email: l.email.trim(),
-          name: l.name || '',
-          course: l.course || '',
-          counselor: l.counselor || 'Admissions Desk',
-          entityType: 'lead',
-          entityId: l.id,
-        })),
-    [leads]
-  );
+  const applyQuickTemplate = (quickTpl) => {
+    setActiveQuickTplId(quickTpl.id);
+    setSubject(quickTpl.subject);
+    setBody(quickTpl.body);
+    const dbMatch = templates.find(
+      (t) => String(t.name || '').trim().toLowerCase() === quickTpl.label.toLowerCase()
+    );
+    setSelectedTemplateId(dbMatch ? String(dbMatch.id) : '');
+  };
+
+  const validLeadsWithEmail = useMemo(() => {
+    const rawList = Array.isArray(liveLeads) && liveLeads.length > 0 ? liveLeads : leads || [];
+    const studentPhones = new Set(
+      (students || [])
+        .map((s) => String(s?.phone || '').replace(/\D/g, '').slice(-10))
+        .filter((p) => p.length >= 10)
+    );
+    const seenEmails = new Set();
+    const out = [];
+
+    for (const l of rawList) {
+      if (!l || isAdmittedOrConvertedStatus(l.status)) continue;
+      if (!isRealEmailAddress(l.email)) continue;
+      const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
+      if (cleanPhone && studentPhones.has(cleanPhone)) continue;
+
+      const cleanEmail = l.email.trim();
+      const lowerEmail = cleanEmail.toLowerCase();
+      if (seenEmails.has(lowerEmail)) continue;
+      seenEmails.add(lowerEmail);
+
+      out.push({
+        key: `lead_${l.id}`,
+        email: cleanEmail,
+        name: l.name || '',
+        course: l.course || '',
+        counselor: l.counselor || 'Admissions Desk',
+        priority: normalizePriority(l.priority),
+        status: l.status || 'New',
+        phone: l.phone || '',
+        source: l.source || '',
+        entityType: 'lead',
+        entityId: l.id,
+      });
+    }
+    return out;
+  }, [liveLeads, leads, students]);
+
+  const leadPriorityCounts = useMemo(() => {
+    const counts = { All: validLeadsWithEmail.length, Hot: 0, Warm: 0, Cold: 0 };
+    for (const l of validLeadsWithEmail) {
+      if (counts[l.priority] !== undefined) {
+        counts[l.priority] += 1;
+      }
+    }
+    return counts;
+  }, [validLeadsWithEmail]);
 
   const validStudentsWithEmail = useMemo(
     () =>
       (students || [])
-        .filter((s) => s?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.email.trim()))
+        .filter((s) => isRealEmailAddress(s?.email))
         .map((s) => ({
           key: `student_${s.id}`,
           email: s.email.trim(),
           name: s.name || '',
           course: s.course || '',
           counselor: 'Academic Desk',
+          priority: '',
+          status: 'Enrolled',
           entityType: 'student',
           entityId: s.id,
         })),
     [students]
   );
 
+  const availableFilterCourses = useMemo(() => {
+    const names = new Set();
+    (courses || []).forEach((c) => {
+      if (c?.name) names.add(String(c.name).trim());
+    });
+    const list = audienceSource === 'students' ? validStudentsWithEmail : validLeadsWithEmail;
+    list.forEach((item) => {
+      if (item.course) names.add(String(item.course).trim());
+    });
+    return Array.from(names).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  }, [courses, audienceSource, validLeadsWithEmail, validStudentsWithEmail]);
+
   const audiencePool = useMemo(() => {
     const base = audienceSource === 'students' ? validStudentsWithEmail : validLeadsWithEmail;
     const q = audienceSearch.trim().toLowerCase();
     return base.filter((item) => {
+      const priorityOk =
+        audienceSource !== 'leads' ||
+        audiencePriorityFilter === 'All' ||
+        item.priority === audiencePriorityFilter;
       const courseOk =
         audienceCourseFilter === 'All' ||
         (item.course || '').toLowerCase() === audienceCourseFilter.toLowerCase();
@@ -149,10 +301,19 @@ export default function EmailCampaignsModule({
         !q ||
         item.name.toLowerCase().includes(q) ||
         item.email.toLowerCase().includes(q) ||
-        item.course.toLowerCase().includes(q);
-      return courseOk && qOk;
+        item.course.toLowerCase().includes(q) ||
+        (item.priority || '').toLowerCase().includes(q) ||
+        (item.phone || '').toLowerCase().includes(q);
+      return priorityOk && courseOk && qOk;
     });
-  }, [audienceSource, validLeadsWithEmail, validStudentsWithEmail, audienceCourseFilter, audienceSearch]);
+  }, [
+    audienceSource,
+    validLeadsWithEmail,
+    validStudentsWithEmail,
+    audiencePriorityFilter,
+    audienceCourseFilter,
+    audienceSearch,
+  ]);
 
   const parsedCustomRecipients = useMemo(() => {
     const tokens = customEmailsText
@@ -169,9 +330,8 @@ export default function EmailCampaignsModule({
 
   const selectedBulkRecipients = useMemo(() => {
     if (audienceSource === 'custom') return parsedCustomRecipients;
-    const poolList = audienceSource === 'students' ? validStudentsWithEmail : validLeadsWithEmail;
-    return poolList.filter((item) => selectedKeys.has(item.key));
-  }, [audienceSource, parsedCustomRecipients, validLeadsWithEmail, validStudentsWithEmail, selectedKeys]);
+    return audiencePool.filter((item) => selectedKeys.has(item.key));
+  }, [audienceSource, parsedCustomRecipients, audiencePool, selectedKeys]);
 
   const toggleSelectKey = (key) => {
     setSelectedKeys((prev) => {
@@ -200,15 +360,35 @@ export default function EmailCampaignsModule({
     setError('');
     setSendResult(null);
 
-    const recipients =
+    const rawRecipients =
       sendMode === 'individual'
         ? [{ email: indEmail.trim(), name: indName.trim(), course: indCourse.trim() }]
         : selectedBulkRecipients;
 
+    const recipients = rawRecipients.map((r) => ({
+      email: String(r.email || '').trim(),
+      name: String(r.name || '').trim(),
+      course: String(r.course || '').trim(),
+      counselor: String(r.counselor || 'Admissions Desk').trim(),
+      priority: String(r.priority || '').trim(),
+      entityType: r.entityType || null,
+      entityId: r.entityId ?? null,
+    }));
+
     if (recipients.length === 0 || !recipients[0]?.email) {
-      setError('Please select or enter at least one valid recipient email.');
+      setError(
+        sendMode === 'bulk'
+          ? 'Please select at least one recipient checkbox (or click "Select All") before sending.'
+          : 'Please enter a valid recipient email.'
+      );
       return;
     }
+
+    const resolvedCampaignName =
+      campaignName.trim() ||
+      (sendMode === 'bulk' && audienceSource === 'leads' && audiencePriorityFilter !== 'All'
+        ? `${audiencePriorityFilter} Leads Campaign (${recipients.length} recipients)`
+        : '');
 
     setSending(true);
     try {
@@ -217,8 +397,13 @@ export default function EmailCampaignsModule({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: sendMode,
-          campaignName: campaignName.trim(),
-          audienceType: sendMode === 'individual' ? 'individual' : audienceSource,
+          campaignName: resolvedCampaignName,
+          audienceType:
+            sendMode === 'individual'
+              ? 'individual'
+              : audienceSource === 'leads' && audiencePriorityFilter !== 'All'
+                ? `${audiencePriorityFilter.toLowerCase()}_leads`
+                : audienceSource,
           templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
           subject: subject.trim(),
           body: body.trim(),
@@ -227,7 +412,10 @@ export default function EmailCampaignsModule({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setError(data?.error || 'Failed to send email campaign');
+        const detailMsg = Array.isArray(data?.details) && data.details.length > 0
+          ? ` (${data.details.map((d) => `${d.path}: ${d.message}`).join(', ')})`
+          : '';
+        setError((data?.error || 'Failed to send email campaign') + detailMsg);
         return;
       }
       setSendResult(data);
@@ -291,18 +479,31 @@ export default function EmailCampaignsModule({
 
   const previewRecipient =
     sendMode === 'individual'
-      ? { name: indName || 'Student', course: indCourse || 'MERN Stack', counselor: 'Admissions Desk' }
-      : selectedBulkRecipients[0] || { name: 'Student', course: 'MERN Stack', counselor: 'Admissions Desk' };
+      ? {
+          name: indName || 'Student',
+          course: indCourse || 'MERN Stack',
+          counselor: 'Admissions Desk',
+          priority: 'Warm',
+        }
+      : selectedBulkRecipients[0] ||
+        audiencePool[0] || {
+          name: 'Student',
+          course: 'MERN Stack',
+          counselor: 'Admissions Desk',
+          priority: audiencePriorityFilter !== 'All' ? audiencePriorityFilter : 'Warm',
+        };
 
   const previewSubject = (subject || 'Email Subject Preview')
     .replace(/\{\{\s*name\s*\}\}/gi, previewRecipient.name || 'Student')
     .replace(/\{\{\s*course\s*\}\}/gi, previewRecipient.course || 'our programs')
-    .replace(/\{\{\s*counselor\s*\}\}/gi, previewRecipient.counselor || 'Admissions Desk');
+    .replace(/\{\{\s*counselor\s*\}\}/gi, previewRecipient.counselor || 'Admissions Desk')
+    .replace(/\{\{\s*priority\s*\}\}/gi, previewRecipient.priority || 'Warm');
 
   const previewBody = (body || 'Your email message preview will appear here...')
     .replace(/\{\{\s*name\s*\}\}/gi, previewRecipient.name || 'Student')
     .replace(/\{\{\s*course\s*\}\}/gi, previewRecipient.course || 'our programs')
-    .replace(/\{\{\s*counselor\s*\}\}/gi, previewRecipient.counselor || 'Admissions Desk');
+    .replace(/\{\{\s*counselor\s*\}\}/gi, previewRecipient.counselor || 'Admissions Desk')
+    .replace(/\{\{\s*priority\s*\}\}/gi, previewRecipient.priority || 'Warm');
 
   const totalDelivered = useMemo(
     () => campaigns.reduce((sum, c) => sum + Number(c.sent_count || 0), 0),
@@ -430,25 +631,65 @@ export default function EmailCampaignsModule({
         </div>
       )}
 
-      {sendResult && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>
-              <strong>{sendResult.campaign?.campaign_name}</strong>: {sendResult.sentCount} sent
-              {sendResult.failedCount > 0 ? `, ${sendResult.failedCount} failed` : ''}
-              {sendResult.skippedCount > 0 ? `, ${sendResult.skippedCount} skipped (configure BREVO_API_KEY & BREVO_SENDER_EMAIL)` : ''}.
-            </span>
+      {!loading && !brevoStatus.configured && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Brevo email keys are not configured on this backend server.</strong> Set{' '}
+            <code className="font-mono bg-amber-100 px-1 rounded">BREVO_API_KEY</code> and{' '}
+            <code className="font-mono bg-amber-100 px-1 rounded">BREVO_SENDER_EMAIL</code> in your server environment
+            variables (e.g. <code className="font-mono bg-amber-100 px-1 rounded">server/.env</code> locally or Vercel
+            Project Settings &rarr; Environment Variables in production) and restart/redeploy.
           </div>
-          <button
-            type="button"
-            onClick={() => setSendResult(null)}
-            className="text-emerald-700 hover:underline font-bold"
-          >
-            Dismiss
-          </button>
         </div>
       )}
+
+      {sendResult && (() => {
+        const sent = Number(sendResult.sentCount || 0);
+        const failed = Number(sendResult.failedCount || 0);
+        const skipped = Number(sendResult.skippedCount || 0);
+        const firstIssue = Array.isArray(sendResult.results)
+          ? sendResult.results.find((r) => !r.sent && r.error)?.error
+          : '';
+        const isFullSuccess = sent > 0 && failed === 0 && skipped === 0;
+        const isTotalFailure = sent === 0;
+        const boxClass = isFullSuccess
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          : isTotalFailure
+            ? 'bg-rose-50 border-rose-200 text-rose-900'
+            : 'bg-amber-50 border-amber-200 text-amber-900';
+
+        return (
+          <div className={`p-4 rounded-xl border text-xs flex flex-wrap items-start justify-between gap-3 ${boxClass}`}>
+            <div className="flex items-start gap-2">
+              {isFullSuccess ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${isTotalFailure ? 'text-rose-600' : 'text-amber-600'}`} />
+              )}
+              <div className="space-y-1">
+                <div>
+                  <strong>{sendResult.campaign?.campaign_name}</strong>: {sent} sent
+                  {failed > 0 ? `, ${failed} failed` : ''}
+                  {skipped > 0 ? `, ${skipped} skipped` : ''}.
+                </div>
+                {firstIssue && (
+                  <div className="text-[11px] opacity-90">
+                    Reason: {firstIssue}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSendResult(null)}
+              className="hover:underline font-bold"
+            >
+              Dismiss
+            </button>
+          </div>
+        );
+      })()}
 
       {/* SUB-TAB 1: COMPOSE & SEND */}
       {subTab === 'compose' && (
@@ -456,19 +697,9 @@ export default function EmailCampaignsModule({
           {/* Left Column: Composer & Recipients */}
           <div className="lg:col-span-7 space-y-5">
             {/* Mode Toggle & Template Picker */}
-            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-4 text-xs">
+            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs space-y-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex rounded-lg bg-slate-100 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setSendMode('individual')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-bold transition-all ${
-                      sendMode === 'individual' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    <User className="w-3.5 h-3.5" />
-                    <span>Individual Email</span>
-                  </button>
                   <button
                     type="button"
                     onClick={() => setSendMode('bulk')}
@@ -478,6 +709,16 @@ export default function EmailCampaignsModule({
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>Bulk Campaign</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSendMode('individual')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-bold transition-all ${
+                      sendMode === 'individual' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Individual Email</span>
                   </button>
                 </div>
 
@@ -495,6 +736,33 @@ export default function EmailCampaignsModule({
                 </select>
               </div>
 
+              {/* Quick CRM Templates (from Lead Timeline Compose) */}
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3" />
+                  <span>Templates</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_TEMPLATES.map((tpl) => {
+                    const active = activeQuickTplId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyQuickTemplate(tpl)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50'
+                        }`}
+                      >
+                        {tpl.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {sendMode === 'bulk' && (
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Campaign Name</label>
@@ -502,7 +770,11 @@ export default function EmailCampaignsModule({
                     type="text"
                     value={campaignName}
                     onChange={(e) => setCampaignName(e.target.value)}
-                    placeholder="e.g. December MERN Cohort Announcement"
+                    placeholder={
+                      audienceSource === 'leads' && audiencePriorityFilter !== 'All'
+                        ? `e.g. ${audiencePriorityFilter} Leads Follow-up Campaign`
+                        : 'e.g. December MERN Cohort Announcement'
+                    }
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
                   />
                 </div>
@@ -510,35 +782,85 @@ export default function EmailCampaignsModule({
 
               {/* Recipient Selection */}
               {sendMode === 'individual' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                  <div className="sm:col-span-2">
-                    <label className="block font-bold text-slate-700 mb-1">Recipient Email *</label>
-                    <input
-                      type="email"
-                      required
-                      value={indEmail}
-                      onChange={(e) => setIndEmail(e.target.value)}
-                      placeholder="student@example.com"
-                      list="crm-email-suggestions"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
-                    />
-                    <datalist id="crm-email-suggestions">
-                      {[...validLeadsWithEmail, ...validStudentsWithEmail].map((item) => (
-                        <option key={item.key} value={item.email}>
-                          {item.name} ({item.course || item.entityType})
-                        </option>
-                      ))}
-                    </datalist>
+                <div className="space-y-3 pt-1">
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-600">Quick Pick Lead:</span>
+                    <select
+                      aria-label="Filter leads by priority"
+                      value={indPriorityFilter}
+                      onChange={(e) => setIndPriorityFilter(e.target.value)}
+                      className="h-8 px-2 bg-white border border-slate-200 rounded-md font-semibold text-slate-700"
+                    >
+                      <option value="All">All Priorities ({leadPriorityCounts.All})</option>
+                      <option value="Hot">Hot ({leadPriorityCounts.Hot})</option>
+                      <option value="Warm">Warm ({leadPriorityCounts.Warm})</option>
+                      <option value="Cold">Cold ({leadPriorityCounts.Cold})</option>
+                    </select>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const match = validLeadsWithEmail.find((l) => l.key === e.target.value);
+                        if (match) {
+                          setIndEmail(match.email);
+                          setIndName(match.name);
+                          setIndCourse(match.course);
+                        }
+                      }}
+                      className="flex-1 min-w-[200px] h-8 px-2.5 bg-white border border-slate-200 rounded-md font-semibold text-slate-700"
+                    >
+                      <option value="">
+                        Select a {indPriorityFilter === 'All' ? '' : `${indPriorityFilter} `}lead to fill recipient...
+                      </option>
+                      {validLeadsWithEmail
+                        .filter((l) => indPriorityFilter === 'All' || l.priority === indPriorityFilter)
+                        .map((l) => (
+                          <option key={l.key} value={l.key}>
+                            {l.name || l.email} — {l.email} ({l.priority}{l.course ? ` • ${l.course}` : ''})
+                          </option>
+                        ))}
+                    </select>
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Recipient Name</label>
-                    <input
-                      type="text"
-                      value={indName}
-                      onChange={(e) => setIndName(e.target.value)}
-                      placeholder="e.g. Sujal"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
-                    />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-slate-700 mb-1">Recipient Email *</label>
+                      <input
+                        type="email"
+                        required
+                        value={indEmail}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setIndEmail(val);
+                          const match = [...validLeadsWithEmail, ...validStudentsWithEmail].find(
+                            (item) => item.email.toLowerCase() === val.trim().toLowerCase()
+                          );
+                          if (match) {
+                            if (match.name) setIndName(match.name);
+                            if (match.course) setIndCourse(match.course);
+                          }
+                        }}
+                        placeholder="student@example.com"
+                        list="crm-email-suggestions"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                      />
+                      <datalist id="crm-email-suggestions">
+                        {[...validLeadsWithEmail, ...validStudentsWithEmail].map((item) => (
+                          <option key={item.key} value={item.email}>
+                            {item.name} ({item.priority ? `${item.priority} • ` : ''}{item.course || item.entityType})
+                          </option>
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Recipient Name</label>
+                      <input
+                        type="text"
+                        value={indName}
+                        onChange={(e) => setIndName(e.target.value)}
+                        placeholder="e.g. Sujal"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                      />
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -566,6 +888,7 @@ export default function EmailCampaignsModule({
                     </div>
                     <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold">
                       {selectedBulkRecipients.length} Selected
+                      {audienceSource !== 'custom' ? ` / ${audiencePool.length} Filtered` : ''}
                     </span>
                   </div>
 
@@ -578,42 +901,110 @@ export default function EmailCampaignsModule({
                       className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
                     />
                   ) : (
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="relative flex-1 min-w-[180px]">
+                    <div className="space-y-2.5 p-3 rounded-xl bg-slate-50/80 border border-slate-200">
+                      {audienceSource === 'leads' ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[
+                              { id: 'All', label: `All (${leadPriorityCounts.All})` },
+                              { id: 'Hot', label: `Hot (${leadPriorityCounts.Hot})` },
+                              { id: 'Warm', label: `Warm (${leadPriorityCounts.Warm})` },
+                              { id: 'Cold', label: `Cold (${leadPriorityCounts.Cold})` },
+                            ].map((pf) => {
+                              const active = audiencePriorityFilter === pf.id;
+                              const activeStyle =
+                                pf.id === 'Hot'
+                                  ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                                  : pf.id === 'Warm'
+                                    ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                                    : pf.id === 'Cold'
+                                      ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                                      : 'bg-indigo-600 text-white border-indigo-600 shadow-2xs';
+                              return (
+                                <button
+                                  key={pf.id}
+                                  type="button"
+                                  onClick={() => setAudiencePriorityFilter(pf.id)}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition-colors ${
+                                    active
+                                      ? activeStyle
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {pf.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllFiltered}
+                            className="h-7 px-3 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                          >
+                            {audiencePool.length > 0 && audiencePool.every((i) => selectedKeys.has(i.key))
+                              ? `Unselect All (${audiencePool.length})`
+                              : audiencePriorityFilter !== 'All'
+                                ? `Select All ${audiencePriorityFilter} (${audiencePool.length})`
+                                : `Select All (${audiencePool.length})`}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-600">
+                            Filter Students ({audiencePool.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllFiltered}
+                            className="h-7 px-3 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold whitespace-nowrap shrink-0"
+                          >
+                            {audiencePool.length > 0 && audiencePool.every((i) => selectedKeys.has(i.key))
+                              ? `Unselect All (${audiencePool.length})`
+                              : `Select All (${audiencePool.length})`}
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <div className={`relative ${audienceSource === 'leads' ? 'sm:col-span-5' : 'sm:col-span-7'}`}>
                           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
                             value={audienceSearch}
                             onChange={(e) => setAudienceSearch(e.target.value)}
-                            placeholder="Filter recipients..."
-                            className="w-full h-8 pl-8 pr-3 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                            placeholder="Search name, email..."
+                            className="w-full h-8 pl-8 pr-3 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
                           />
                         </div>
+                        {audienceSource === 'leads' && (
+                          <select
+                            aria-label="Filter leads by priority"
+                            value={audiencePriorityFilter}
+                            onChange={(e) => setAudiencePriorityFilter(e.target.value)}
+                            className="sm:col-span-3 h-8 px-2.5 bg-white border border-slate-200 rounded-lg font-semibold text-slate-700"
+                          >
+                            <option value="All">All Priorities</option>
+                            <option value="Hot">Hot Leads</option>
+                            <option value="Warm">Warm Leads</option>
+                            <option value="Cold">Cold Leads</option>
+                          </select>
+                        )}
                         <select
+                          aria-label="Filter by course"
                           value={audienceCourseFilter}
                           onChange={(e) => setAudienceCourseFilter(e.target.value)}
-                          className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-700"
+                          className={`${audienceSource === 'leads' ? 'sm:col-span-4' : 'sm:col-span-5'} h-8 px-2.5 bg-white border border-slate-200 rounded-lg font-semibold text-slate-700`}
                         >
                           <option value="All">All Courses</option>
-                          {(courses || []).map((c) => (
-                            <option key={c.id} value={c.name}>
-                              {c.name}
+                          {availableFilterCourses.map((courseName) => (
+                            <option key={courseName} value={courseName}>
+                              {courseName}
                             </option>
                           ))}
                         </select>
-                        <button
-                          type="button"
-                          onClick={toggleSelectAllFiltered}
-                          className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
-                        >
-                          {audiencePool.length > 0 && audiencePool.every((i) => selectedKeys.has(i.key))
-                            ? 'Unselect All'
-                            : 'Select All'}
-                        </button>
                       </div>
 
-                      <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                      <div className="max-h-44 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
                         {audiencePool.length === 0 ? (
                           <p className="p-4 text-center text-slate-400">No recipients with valid emails match filter.</p>
                         ) : (
@@ -622,23 +1013,39 @@ export default function EmailCampaignsModule({
                             return (
                               <label
                                 key={item.key}
-                                className="flex items-center justify-between px-3 py-2 hover:bg-slate-50 cursor-pointer"
+                                className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer transition-colors ${
+                                  checked ? 'bg-indigo-50/40' : 'hover:bg-slate-50'
+                                }`}
                               >
-                                <div className="flex items-center gap-2.5">
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                                   <input
                                     type="checkbox"
                                     checked={checked}
                                     onChange={() => toggleSelectKey(item.key)}
-                                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 shrink-0"
                                   />
-                                  <div>
-                                    <span className="font-bold text-slate-900">{item.name || item.email}</span>
-                                    <span className="text-slate-500 ml-2">{item.email}</span>
+                                  <div className="min-w-0 flex items-baseline gap-2 truncate">
+                                    <span className="font-bold text-slate-900 shrink-0">{item.name || 'Unnamed'}</span>
+                                    <span className="text-[11px] text-slate-500 truncate">{item.email}</span>
                                   </div>
                                 </div>
-                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                                  {item.course || 'General'}
-                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {item.priority && (
+                                    <span
+                                      className={`w-12 text-center text-[10px] font-bold py-0.5 rounded border ${
+                                        PRIORITY_BADGES[item.priority] || PRIORITY_BADGES.Warm
+                                      }`}
+                                    >
+                                      {item.priority}
+                                    </span>
+                                  )}
+                                  <span
+                                    title={item.course || 'General'}
+                                    className="max-w-[140px] truncate text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700"
+                                  >
+                                    {item.course || 'General'}
+                                  </span>
+                                </div>
                               </label>
                             );
                           })
@@ -679,7 +1086,7 @@ export default function EmailCampaignsModule({
                   </div>
                 </div>
                 <textarea
-                  rows={7}
+                  rows={5}
                   required
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
@@ -717,7 +1124,7 @@ export default function EmailCampaignsModule({
                 </span>
                 <span className="text-[11px] text-slate-400">Branded HTML</span>
               </div>
-              <div className="p-5 bg-slate-100/70">
+              <div className="p-5 bg-slate-100/70 space-y-3">
                 <div className="rounded-xl overflow-hidden border border-slate-200 bg-white shadow-xs">
                   <div className="bg-indigo-600 px-5 py-4 text-white">
                     <div className="text-sm font-bold">EduPulse Academy</div>
@@ -728,6 +1135,34 @@ export default function EmailCampaignsModule({
                   </div>
                   <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500">
                     Sent by <strong>EduPulse CRM</strong>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white border border-slate-200 p-3.5 text-[11px] text-slate-600 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700">Dispatch Mode</span>
+                    <span className="font-semibold text-indigo-700">
+                      {sendMode === 'bulk' ? 'Bulk Campaign' : 'Individual Email'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700">Target Audience</span>
+                    <span className="font-semibold text-slate-900">
+                      {sendMode === 'bulk'
+                        ? `${selectedBulkRecipients.length} Selected${
+                            audienceSource === 'leads' && audiencePriorityFilter !== 'All'
+                              ? ` (${audiencePriorityFilter} Leads)`
+                              : ''
+                          }`
+                        : indEmail || 'Enter recipient'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700">Previewing For</span>
+                    <span className="font-medium text-slate-800 truncate max-w-[200px]">
+                      {previewRecipient.name || 'Student'}
+                      {previewRecipient.course ? ` • ${previewRecipient.course}` : ''}
+                    </span>
                   </div>
                 </div>
               </div>

@@ -6,10 +6,12 @@ import { recordAudit } from '../utils/audit.js';
 import {
   escapeHtml,
   isBrevoConfigured,
+  isDeliverableEmail,
   isValidEmail,
   sendBrevoEmail,
   wrapBrandedEmailHtml,
 } from '../services/emailService.js';
+import { ensureEmailTables } from '../utils/emailTables.js';
 
 const emailCampaignsRouter = express.Router();
 
@@ -21,32 +23,90 @@ const templateSchema = z.object({
 });
 
 const recipientSchema = z.object({
-  email: z.string().trim().email('Valid email required').max(150),
-  name: z.string().trim().max(150).optional().default(''),
-  course: z.string().trim().max(150).optional().default(''),
-  counselor: z.string().trim().max(120).optional().default('Admissions Desk'),
-  entityType: z.string().trim().max(50).optional().nullable(),
-  entityId: z.union([z.string(), z.number()]).optional().nullable(),
+  email: z.string().trim().min(3, 'Valid email required').max(150),
+  name: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 150)),
+  course: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 150)),
+  counselor: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 120) || 'Admissions Desk'),
+  priority: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 30)),
+  entityType: z.string().nullish().transform((v) => (v ? String(v).trim().slice(0, 50) : null)),
+  entityId: z.union([z.string(), z.number()]).nullish().transform((v) => (v != null ? v : null)),
 });
 
 const sendCampaignSchema = z.object({
   mode: z.enum(['individual', 'bulk']).default('individual'),
-  campaignName: z.string().trim().max(180).optional().default(''),
-  audienceType: z.string().trim().max(50).optional().default('custom'),
-  templateId: z.number().int().positive().optional().nullable(),
+  campaignName: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 180)),
+  audienceType: z.string().nullish().transform((v) => String(v || '').trim().slice(0, 50) || 'custom'),
+  templateId: z
+    .union([z.number(), z.string()])
+    .nullish()
+    .transform((v) => {
+      const n = Number(v);
+      return Number.isInteger(n) && n > 0 ? n : null;
+    }),
   subject: z.string().trim().min(2, 'Subject is required').max(255),
   body: z.string().trim().min(2, 'Body is required').max(15000),
   recipients: z.array(recipientSchema).min(1, 'At least one recipient is required').max(200),
 });
 
-function interpolatePlaceholders(text, recipient) {
+export const DEFAULT_CRM_EMAIL_TEMPLATES = [
+  {
+    name: 'Demo Invitation',
+    category: 'Demo Class Booking',
+    subject: 'Free Live Demo Class Invitation — {{course}}',
+    body: `Hi {{name}},\n\nThank you for inquiring about {{course}} at EduPulse Academy! We would love to invite you for a complimentary live demo session with our faculty.\n\nPlease reply with your preferred time slot (Morning / Evening) so we can reserve your seat.\n\nWarm regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    name: 'Syllabus & Fee',
+    category: 'Fee & Scholarship',
+    subject: 'Course Syllabus & Fee Structure — {{course}}',
+    body: `Dear {{name}},\n\nAs discussed, here is the complete overview for {{course}}:\n• Duration & Live Hands-on Projects\n• Flexible Installment & Scholarship Options\n• Dedicated Placement Assistance\n\nLet us know if you would like a quick callback to clarify batch timings.\n\nBest regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    name: 'Quick Follow-up',
+    category: 'Follow-up / General',
+    subject: 'Following up on your {{course}} Inquiry',
+    body: `Hi {{name}},\n\nJust checking in regarding your interest in {{course}}. New batch seats are filling up fast this week.\n\nFeel free to reply to this email or message us on WhatsApp for any questions.\n\nRegards,\n{{counselor}}\nEduPulse Academy`,
+  },
+  {
+    name: 'Admission Steps',
+    category: 'Admission Process',
+    subject: 'Next Steps for Admission — {{course}}',
+    body: `Dear {{name}},\n\nWe are excited to welcome you to {{course}}! To confirm your admission and lock in your batch slot, please share your confirmation so we can generate your official enrollment & student ID.\n\nWarm regards,\n{{counselor}}\nEduPulse Academy`,
+  },
+];
+
+let defaultTemplatesSeeded = false;
+
+async function ensureDefaultTemplatesSeeded(client) {
+  if (defaultTemplatesSeeded) return;
+  try {
+    const existingRes = await client.query('SELECT LOWER(name) AS lname FROM email_templates');
+    const existingNames = new Set(existingRes.rows.map((r) => String(r.lname || '').trim()));
+    for (const tpl of DEFAULT_CRM_EMAIL_TEMPLATES) {
+      if (!existingNames.has(tpl.name.toLowerCase())) {
+        await client.query(
+          `INSERT INTO email_templates (name, category, subject, body, created_by)
+           VALUES ($1, $2, $3, $4, NULL)`,
+          [tpl.name, tpl.category, tpl.subject, tpl.body]
+        );
+      }
+    }
+    defaultTemplatesSeeded = true;
+  } catch (err) {
+    console.warn('Default email template seed warning:', err.message);
+  }
+}
+
+export function interpolatePlaceholders(text, recipient) {
   const safeName = recipient?.name || 'Student';
   const safeCourse = recipient?.course || 'our programs';
   const safeCounselor = recipient?.counselor || 'Admissions Desk';
+  const safePriority = recipient?.priority || 'Warm';
   return String(text || '')
     .replace(/\{\{\s*name\s*\}\}/gi, safeName)
     .replace(/\{\{\s*course\s*\}\}/gi, safeCourse)
-    .replace(/\{\{\s*counselor\s*\}\}/gi, safeCounselor);
+    .replace(/\{\{\s*counselor\s*\}\}/gi, safeCounselor)
+    .replace(/\{\{\s*priority\s*\}\}/gi, safePriority);
 }
 
 emailCampaignsRouter.get('/status', (req, res) => {
@@ -61,13 +121,15 @@ emailCampaignsRouter.get('/status', (req, res) => {
 
 emailCampaignsRouter.get('/templates', async (req, res) => {
   try {
-    const result = await withDbContext(req.user, (client) =>
-      client.query(
+    await ensureEmailTables().catch(() => false);
+    const result = await withDbContext(req.user, async (client) => {
+      await ensureDefaultTemplatesSeeded(client);
+      return client.query(
         `SELECT id, name, category, subject, body, created_by, created_at, updated_at
          FROM email_templates
          ORDER BY updated_at DESC, id DESC`
-      )
-    );
+      );
+    });
     res.json({ success: true, data: result.rows });
   } catch (err) {
     console.error('Load email templates error:', err.message);
@@ -155,6 +217,7 @@ emailCampaignsRouter.delete('/templates/:id', async (req, res) => {
 
 emailCampaignsRouter.get('/campaigns', async (req, res) => {
   try {
+    await ensureEmailTables().catch(() => false);
     const [campaignsRes, historyRes] = await withDbContext(req.user, (client) =>
       Promise.all([
         client.query(
@@ -185,19 +248,32 @@ emailCampaignsRouter.get('/campaigns', async (req, res) => {
 
 emailCampaignsRouter.post('/send', validateBody(sendCampaignSchema), async (req, res) => {
   try {
+    await ensureEmailTables().catch(() => false);
     const { mode, campaignName, audienceType, templateId, subject, body, recipients } = req.validatedBody;
 
-    // Deduplicate recipients by lowercase email
+    // Deduplicate deliverable recipients by lowercase email
     const uniqueMap = new Map();
+    const invalidRecipients = [];
     for (const r of recipients) {
       const clean = String(r.email || '').trim().toLowerCase();
-      if (isValidEmail(clean) && !uniqueMap.has(clean)) {
+      if (!isDeliverableEmail(clean)) {
+        invalidRecipients.push({
+          email: clean || '(empty)',
+          name: r.name || '',
+          sent: false,
+          skipped: true,
+          messageId: null,
+          error: 'Invalid or placeholder email address skipped',
+        });
+        continue;
+      }
+      if (!uniqueMap.has(clean)) {
         uniqueMap.set(clean, { ...r, email: clean });
       }
     }
     const dedupedRecipients = Array.from(uniqueMap.values());
     if (dedupedRecipients.length === 0) {
-      return res.status(400).json({ success: false, error: 'No valid recipient email addresses found' });
+      return res.status(400).json({ success: false, error: 'No valid deliverable recipient email addresses found' });
     }
 
     let sentCount = 0;
@@ -263,33 +339,49 @@ emailCampaignsRouter.post('/send', validateBody(sendCampaignSchema), async (req,
             ? 'failed'
             : 'not_configured';
 
-    const campaignRes = await withDbContext(req.user, (client) =>
-      client.query(
-        `INSERT INTO email_campaigns (
-           campaign_name, template_id, subject, audience_type,
-           total_recipients, sent_count, failed_count, status, created_by
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING *`,
-        [
-          finalCampaignName,
-          templateId || null,
-          subject,
-          audienceType || mode,
-          dedupedRecipients.length,
-          sentCount,
-          failedCount + skippedCount,
-          campaignStatus,
-          req.user?.id || null,
-        ]
-      )
-    );
+    let savedCampaign = {
+      campaign_name: finalCampaignName,
+      template_id: templateId || null,
+      subject,
+      audience_type: audienceType || mode,
+      total_recipients: dedupedRecipients.length,
+      sent_count: sentCount,
+      failed_count: failedCount + skippedCount,
+      status: campaignStatus,
+    };
+
+    try {
+      const campaignRes = await withDbContext(req.user, (client) =>
+        client.query(
+          `INSERT INTO email_campaigns (
+             campaign_name, template_id, subject, audience_type,
+             total_recipients, sent_count, failed_count, status, created_by
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING *`,
+          [
+            finalCampaignName,
+            templateId || null,
+            subject,
+            audienceType || mode,
+            dedupedRecipients.length,
+            sentCount,
+            failedCount + skippedCount,
+            campaignStatus,
+            req.user?.id || null,
+          ]
+        )
+      );
+      if (campaignRes.rows[0]) savedCampaign = campaignRes.rows[0];
+    } catch (insertErr) {
+      console.warn('Email campaign log warning:', insertErr.message);
+    }
 
     await recordAudit(pool, {
       actor: req.user,
       action: mode === 'bulk' ? 'email_campaign_sent' : 'individual_email_sent',
       entityType: 'email_campaigns',
-      entityId: campaignRes.rows[0]?.id,
+      entityId: savedCampaign?.id || null,
       changes: {
         mode,
         totalRecipients: dedupedRecipients.length,
@@ -303,11 +395,11 @@ emailCampaignsRouter.post('/send', validateBody(sendCampaignSchema), async (req,
     res.status(200).json({
       success: true,
       configured: isBrevoConfigured(),
-      campaign: campaignRes.rows[0],
+      campaign: savedCampaign,
       sentCount,
       failedCount,
       skippedCount,
-      results,
+      results: [...results, ...invalidRecipients],
     });
   } catch (err) {
     console.error('Send email campaign error:', err.message);

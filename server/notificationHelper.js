@@ -1,4 +1,10 @@
 import { pool } from './db.js';
+import {
+  sendFeeInstallmentAlertEmail,
+  sendLeadCourseReminderEmail,
+  isDeliverableEmail,
+} from './services/emailService.js';
+import { ensureEmailTables } from './utils/emailTables.js';
 
 const IST_TIMEZONE = 'Asia/Kolkata';
 
@@ -391,6 +397,7 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
   if (!dueInfo || !dueInfo.dueDateYmd || dueInfo.dueDateYmd > todayYmd) return;
 
   // 2. Fee Collection Reminder (due today) or Overdue Fee Reminder (past due date)
+  const studentEmail = (row.student_email || '').trim();
   if (dueInfo.dueDateYmd === todayYmd) {
     const dueKey = `fee_due_today:${row.enrollment_id}:${todayYmd}`;
     const dueDesc = `Installment (${dueInfo.installmentNumber}) of ₹${formatINR(dueInfo.installmentAmount)} is due today for ${courseName}.`;
@@ -404,7 +411,7 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
       [dueDesc, JSON.stringify(pendingMeta), dueKey]
     );
     if (updDue.rows.length === 0) {
-      await createNotification({
+      const createdDue = await createNotification({
         type: 'payment',
         title: `Fee installment due today: ${studentName}`,
         description: dueDesc,
@@ -414,6 +421,21 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
         event_key: dueKey,
         metadata: pendingMeta
       });
+      if (createdDue && isDeliverableEmail(studentEmail)) {
+        await sendFeeInstallmentAlertEmail({
+          eventKey: dueKey,
+          alertKind: 'due_today',
+          toEmail: studentEmail,
+          studentName,
+          studentIdCode: row.student_id_code || '',
+          course: courseName,
+          installmentNumber: dueInfo.installmentNumber,
+          installmentAmount: dueInfo.installmentAmount,
+          remainingDue: effectiveDue,
+          dueDate: dueInfo.dueDateYmd,
+          studentId: row.student_id,
+        }).catch((err) => console.warn('Fee due-today alert email warning:', err.message));
+      }
     }
   } else {
     const overdueKey = `fee_overdue:${row.enrollment_id}:${dueInfo.dueDateYmd}`;
@@ -428,7 +450,7 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
       [overdueDesc, JSON.stringify(pendingMeta), overdueKey]
     );
     if (updOverdue.rows.length === 0) {
-      await createNotification({
+      const createdOverdue = await createNotification({
         type: 'overdue',
         title: `Fee payment overdue: ${studentName}`,
         description: overdueDesc,
@@ -438,6 +460,21 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
         event_key: overdueKey,
         metadata: pendingMeta
       });
+      if (createdOverdue && isDeliverableEmail(studentEmail)) {
+        await sendFeeInstallmentAlertEmail({
+          eventKey: overdueKey,
+          alertKind: 'overdue',
+          toEmail: studentEmail,
+          studentName,
+          studentIdCode: row.student_id_code || '',
+          course: courseName,
+          installmentNumber: dueInfo.installmentNumber,
+          installmentAmount: dueInfo.installmentAmount,
+          remainingDue: dueInfo.remainingDue,
+          dueDate: dueInfo.dueDateYmd,
+          studentId: row.student_id,
+        }).catch((err) => console.warn('Fee overdue alert email warning:', err.message));
+      }
     }
   }
 }
@@ -462,6 +499,7 @@ export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
          c.fee_amount AS course_fee_amount,
          s.student_id_code,
          CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+         COALESCE(NULLIF(s.email, ''), a.email) AS student_email,
          s.admission_no,
          s.phone,
          COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
@@ -475,7 +513,7 @@ export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
        JOIN students s ON e.student_id = s.id
        LEFT JOIN courses c ON e.course_id = c.id
        LEFT JOIN LATERAL (
-         SELECT admission_no, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
+         SELECT admission_no, email, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
          FROM admissions adm
          WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
             OR (s.phone IS NOT NULL AND s.phone <> '' AND RIGHT(REGEXP_REPLACE(adm.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10))
@@ -668,6 +706,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
           c.fee_amount AS course_fee_amount,
           s.student_id_code,
           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+          COALESCE(NULLIF(s.email, ''), a.email) AS student_email,
           s.admission_no,
           s.phone,
           COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
@@ -681,7 +720,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
         JOIN students s ON e.student_id = s.id
         LEFT JOIN courses c ON e.course_id = c.id
         LEFT JOIN LATERAL (
-          SELECT admission_no, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
+          SELECT admission_no, email, admission_date, admission_fee_paid, total_course_fee, discount, payment_plan, course, status, student_deleted, deleted_at
           FROM admissions adm
           WHERE (s.admission_no IS NOT NULL AND adm.admission_no = s.admission_no)
              OR (s.phone IS NOT NULL AND s.phone <> '' AND RIGHT(REGEXP_REPLACE(adm.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10))
@@ -697,6 +736,9 @@ export async function syncDueAndOverdueNotifications(force = false) {
         await evaluateEnrollmentFeeNotifications(row, todayYmd);
       }
 
+      // 3. Automated priority-based course follow-up emails (Hot=2d, Warm=4d, Cold=14d)
+      await syncLeadPriorityCourseFollowUps(nowMs);
+
       lastSyncAt = Date.now();
     } catch (err) {
       console.warn('Due & overdue notification sync warning:', err.message);
@@ -706,4 +748,145 @@ export async function syncDueAndOverdueNotifications(force = false) {
   })();
 
   return activeSyncPromise;
+}
+
+const LEAD_PRIORITY_COURSE_DELAY_DAYS = {
+  hot: 2,
+  warm: 4,
+  cold: 14,
+};
+
+export function getLeadPriorityCourseDelayDays(priority) {
+  const key = String(priority || '').trim().toLowerCase();
+  return LEAD_PRIORITY_COURSE_DELAY_DAYS[key] || null;
+}
+
+export function evaluateLeadPriorityCourseEligibility(leadRow, nowMs = Date.now()) {
+  if (!leadRow || leadRow.deleted_at || leadRow.converted_at) {
+    return { eligible: false };
+  }
+  if (isTerminalLeadStatus(leadRow.lead_status)) {
+    return { eligible: false };
+  }
+  if (!isDeliverableEmail(leadRow.email)) {
+    return { eligible: false };
+  }
+
+  const normPriority = String(leadRow.priority || '').trim().toLowerCase();
+  const delayDays = getLeadPriorityCourseDelayDays(normPriority);
+  if (!delayDays) {
+    return { eligible: false };
+  }
+
+  const anchorRaw = leadRow.priority_updated_at || leadRow.created_at || leadRow.created_date;
+  if (!anchorRaw) {
+    return { eligible: false };
+  }
+  const anchorMs = new Date(anchorRaw).getTime();
+  if (Number.isNaN(anchorMs)) {
+    return { eligible: false };
+  }
+
+  const requiredMs = delayDays * 24 * 60 * 60 * 1000;
+  if (nowMs - anchorMs < requiredMs) {
+    return { eligible: false };
+  }
+
+  const anchorDateYmd = toISTDateStr(anchorRaw) || 'unknown';
+  const priorityLabel = normPriority.charAt(0).toUpperCase() + normPriority.slice(1);
+  const eventKey = `lead_priority_course_mail:${leadRow.id}:${normPriority}:${anchorDateYmd}`;
+
+  return {
+    eligible: true,
+    delayDays,
+    normPriority,
+    priorityLabel,
+    anchorDateYmd,
+    eventKey,
+  };
+}
+
+export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
+  try {
+    await ensureEmailTables().catch(() => false);
+    const res = await pool.query(`
+      SELECT
+        l.*,
+        crs.duration_weeks AS course_duration_weeks,
+        crs.fee_amount AS course_fee_amount,
+        crs.description AS course_description
+      FROM leads l
+      LEFT JOIN LATERAL (
+        SELECT c.duration_weeks, c.fee_amount, c.description
+        FROM courses c
+        WHERE l.interested_course IS NOT NULL
+          AND TRIM(l.interested_course) <> ''
+          AND LOWER(TRIM(c.name)) = LOWER(TRIM(l.interested_course))
+        ORDER BY c.id DESC
+        LIMIT 1
+      ) crs ON TRUE
+      WHERE l.deleted_at IS NULL
+        AND l.converted_at IS NULL
+        AND l.email IS NOT NULL
+        AND TRIM(l.email) <> ''
+        AND LOWER(TRIM(COALESCE(l.priority, ''))) IN ('hot', 'warm', 'cold')
+        AND LOWER(TRIM(COALESCE(l.lead_status, ''))) NOT IN (
+          'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM admissions a
+          WHERE COALESCE(a.student_deleted, FALSE) = FALSE
+            AND a.deleted_at IS NULL
+            AND (
+              (l.phone IS NOT NULL
+                AND LENGTH(REGEXP_REPLACE(l.phone, '[^0-9]', '', 'g')) >= 10
+                AND RIGHT(REGEXP_REPLACE(a.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(l.phone, '[^0-9]', '', 'g'), 10))
+              OR (l.email IS NOT NULL AND LOWER(TRIM(a.email)) = LOWER(TRIM(l.email)))
+            )
+        )
+    `);
+
+    for (const lead of res.rows) {
+      const eligibility = evaluateLeadPriorityCourseEligibility(lead, nowMs);
+      if (!eligibility.eligible) continue;
+
+      try {
+        const mailRes = await sendLeadCourseReminderEmail({
+          eventKey: eligibility.eventKey,
+          toEmail: lead.email,
+          leadName: lead.full_name || 'Student',
+          priority: eligibility.priorityLabel,
+          course: lead.interested_course || '',
+          durationWeeks: lead.course_duration_weeks ?? null,
+          feeAmount: lead.course_fee_amount ?? null,
+          courseDescription: lead.course_description || '',
+          counselor: lead.assigned_counsellor || '',
+          leadId: lead.id,
+        });
+
+        if (mailRes?.sent) {
+          await createNotification({
+            type: 'lead',
+            title: `${eligibility.priorityLabel} lead course email sent: ${lead.full_name || 'Lead'}`,
+            description: `Automated ${eligibility.delayDays}-day follow-up email sent for ${lead.interested_course || 'applied course'}.`,
+            category: 'Leads & Admissions',
+            related_id: lead.id,
+            entity_type: 'lead',
+            event_key: `mail_notif:${eligibility.eventKey}`,
+            metadata: {
+              leadId: lead.id,
+              priority: eligibility.priorityLabel,
+              delayDays: eligibility.delayDays,
+              course: lead.interested_course || null,
+              messageId: mailRes.messageId || null,
+            },
+          });
+        }
+      } catch (mailErr) {
+        console.warn(`Priority course follow-up email warning for lead ${lead.id}:`, mailErr.message);
+      }
+    }
+  } catch (err) {
+    console.warn('Priority course follow-up sync warning:', err.message);
+  }
 }
