@@ -278,7 +278,7 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
     );
 
   return (
-    <div className="p-6 md:p-8 space-y-5 max-w-6xl mx-auto">
+    <div className="p-6 md:p-8 lg:p-10 space-y-6 w-full max-w-7xl mx-auto">
       {/* Breadcrumb + Top Title & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -295,7 +295,7 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          {account?.role === 'director' && onOpenUsersAdmin && (
+          {onOpenUsersAdmin && (
             <button
               type="button"
               onClick={onOpenUsersAdmin}
@@ -349,10 +349,10 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
         </div>
       </section>
 
-      {/* Main Content Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Main Content Stack */}
+      <div className="space-y-6">
         {/* 2. Personal Account Information (Read-only) */}
-        <section className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
@@ -408,7 +408,7 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
         </section>
 
         {/* 3. Change Password / Forgot Password via Brevo Email */}
-        <section className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
