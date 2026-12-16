@@ -123,7 +123,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       </div>
 
       {/* Profile Footer */}
-      <div className="p-3 border-t border-slate-200 bg-slate-50/60 space-y-2">
+      <div className="p-3 border-t border-slate-200 bg-slate-50/60">
         <button
           type="button"
           onClick={() => setActiveTab('account-settings')}
@@ -147,42 +147,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             {roleLabel}
           </span>
         </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('account-settings')}
-          className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'account-settings'
-              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-              : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
-          Privacy & Account
-        </button>
-
-        <div className="flex items-center gap-1.5">
-          {isSuperadmin && onOpenUsersAdmin && (
-            <button
-              type="button"
-              onClick={onOpenUsersAdmin}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center justify-center gap-1.5"
-            >
-              <UserCog className="w-3.5 h-3.5 text-indigo-600" />
-              Staff
-            </button>
-          )}
-          {onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-[11px] font-semibold text-slate-600 flex items-center justify-center gap-1.5"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
-          )}
-        </div>
       </div>
     </aside>
   );
