@@ -37,3 +37,4 @@ lerna-debug.log*
 Thumbs.db
 .neon
 config.bat
+server/baileys_auth_info/ 
