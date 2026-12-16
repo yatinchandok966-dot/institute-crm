@@ -178,6 +178,81 @@ app.use('/api', (req, res, next) => {
 
 app.use('/api/email', emailCampaignsRouter);
 
+// Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
+let whatsappModuleCache = null;
+async function getWhatsAppModule() {
+  if (whatsappModuleCache) return whatsappModuleCache;
+  if (process.env.VERCEL) return null;
+  try {
+    whatsappModuleCache = await import('./Whatsapp.js');
+    return whatsappModuleCache;
+  } catch (err) {
+    console.warn('WhatsApp gateway module unavailable:', err.message);
+    return null;
+  }
+}
+
+app.get('/api/whatsapp/status', async (req, res) => {
+  const wa = await getWhatsAppModule();
+  if (!wa) {
+    return res.json({
+      status: 'UNAVAILABLE_SERVERLESS',
+      connected: false,
+      ready: false,
+      qr: null,
+      qrCode: null,
+      qrDataUrl: null,
+      phone: null,
+      connectedNumber: null,
+      lastError: 'WhatsApp Web gateway requires a persistent Node.js server.',
+    });
+  }
+  return res.json(wa.getWhatsAppState());
+});
+
+app.post('/api/whatsapp/send', async (req, res) => {
+  const { phone, message } = req.body || {};
+  if (!phone || !message) {
+    return res.status(400).json({ success: false, error: 'Phone and message are required' });
+  }
+  const wa = await getWhatsAppModule();
+  if (!wa) {
+    return res.status(503).json({
+      success: false,
+      error: 'WhatsApp Web gateway is unavailable in serverless mode.',
+    });
+  }
+  const result = await wa.sendWhatsAppMessage(phone, message);
+  if (!result?.success) return res.status(400).json(result);
+  return res.json({ success: true, message: 'Message sent via WhatsApp' });
+});
+
+app.post('/api/whatsapp/remind-fee', async (req, res) => {
+  const { phone, studentName, course, dueFee } = req.body || {};
+  if (!phone || !dueFee) {
+    return res.status(400).json({ success: false, error: 'Phone and dueFee are required' });
+  }
+  const wa = await getWhatsAppModule();
+  if (!wa) {
+    return res.status(503).json({
+      success: false,
+      error: 'WhatsApp Web gateway is unavailable in serverless mode.',
+    });
+  }
+  const result = await wa.sendPendingFeeReminder(phone, studentName, course, dueFee);
+  if (!result?.success) return res.status(400).json(result);
+  return res.json({ success: true, message: 'Fee reminder sent via WhatsApp' });
+});
+
+app.post('/api/whatsapp/logout', async (req, res) => {
+  const wa = await getWhatsAppModule();
+  if (!wa) {
+    return res.json({ success: true });
+  }
+  const result = await wa.logoutWhatsApp();
+  return res.json(result || { success: true });
+});
+
 // Health and DB status
 app.get('/api/health', async (req, res) => {
   let dbConnected = isConnected;

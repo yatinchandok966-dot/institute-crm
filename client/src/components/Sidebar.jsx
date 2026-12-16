@@ -4,6 +4,7 @@ import {
   UserPlus,
   UserCheck,
   BookOpen,
+  Layers,
   GraduationCap,
   CreditCard,
   School,
@@ -14,8 +15,8 @@ import {
   ClipboardCheck,
   Share2,
   Building2,
-  Layers,
-  Mail
+  Mail,
+  MessageSquareText
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -54,14 +55,18 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       ]
     },
     {
+      title: 'COMMUNICATION & WORKFLOWS',
+      items: [
+        { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
+      ]
+    },
+    {
       title: 'SUPERADMIN PANEL',
       items: [
         { id: 'social-integrations', label: 'Social Integrations', icon: Share2, roles: ['director', 'superadmin'] }
       ]
     }
-  ]
-    .map((sec) => ({ ...sec, items: sec.items.filter((it) => it.roles.includes(role)) }))
-    .filter((sec) => sec.items.length > 0);
+  ];
 
   const initials = (currentUser?.name || 'Staff')
     .split(' ')
@@ -89,7 +94,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         </div>
       </div>
 
-      {/* Navigation Links (All counts removed) */}
+      {/* Navigation Links */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
         {sections.map((section, idx) => (
           <div key={idx}>

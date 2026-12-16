@@ -6,6 +6,7 @@ import LeadsModule from './components/LeadsModule';
 import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
+import WhatsAppHubModule from './components/WhatsAppHubModule';
 import CoursesModule from './components/CoursesModule';
 import BatchesModule from './components/BatchesModule';
 import StudentsModule from './components/StudentsModule';
@@ -41,7 +42,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
@@ -326,7 +327,7 @@ export default function App() {
     }
   };
 
-  // Changes  By Deepak -->
+  // Changes By Deepak -->
   const [selectedStudentProfile, setSelectedStudentProfile] = useState(null);
 
   // Force pure light theme & listen to URL hash for QR public form
@@ -357,7 +358,6 @@ export default function App() {
         const result = await statsRes.json();
         if (result.success) {
           setInstituteData(prev => {
-            // Server is authoritative when /api/dashboard/stats succeeds so normal browser always matches Incognito & DB (strictly excludes already admitted students)
             const serverLeads = Array.isArray(result.recentLeads) ? result.recentLeads : [];
             const allAdmissions = Array.isArray(result.admissions) ? result.admissions : [];
             const admittedPhones = new Set(allAdmissions.map(a => String(a.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean));
@@ -473,6 +473,17 @@ export default function App() {
       throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
     const leadToAdd = data.lead || newLead;
+
+    if (leadToAdd?.phone) {
+      const msg =
+        `Hello ${leadToAdd.name || 'Student'}, welcome to Progressive Careers! ` +
+        `We have reserved your seat for the upcoming practical demo session for the ${leadToAdd.course || 'selected'} program. Please confirm if this time suits you.`;
+      apiFetch('/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: leadToAdd.phone, message: msg })
+      }).catch(() => null);
+    }
 
     setInstituteData((prev) => {
       const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
@@ -715,7 +726,7 @@ export default function App() {
     setIsAdmissionModalOpen(true);
   };
 
-  // On Admission Created (Lead-to-student conversion without re-entering details)
+  // On Admission Created (Sends ONLY Admission Confirmation from Admissions Pipeline)
   const handleAdmissionCreated = (newAdmission, newStudent) => {
     if (!newAdmission) return;
     const safeStudentName = newAdmission.studentName || newAdmission.student_name || newAdmission.name || 'Student';
@@ -745,8 +756,26 @@ export default function App() {
       admissionDate: newAdmission.admissionDate || newAdmission.admission_date || new Date().toISOString().split('T')[0]
     };
 
+    const finalStudent = newStudent || {
+      id: Date.now(),
+      studentId: `STU-${String(safeAdmission.admissionNo || Date.now()).replace(/\D/g, '') || 'NEW'}`,
+      name: safeAdmission.studentName,
+      phone: safeAdmission.phone,
+      email: safeAdmission.email,
+      guardian: safeAdmission.guardianName,
+      guardianPhone: safeAdmission.guardianPhone,
+      course: safeAdmission.course,
+      batch: safeAdmission.batch,
+      date: safeAdmission.admissionDate || safeAdmission.admission_date || new Date().toISOString().split('T')[0],
+      feeTotal: safeTotal,
+      feePaid: safePaid,
+      feeDue: safeDue,
+      feeStatus: safeDue === 0 ? 'Paid' : 'Partial',
+      attendance: 100,
+      status: 'Active'
+    };
+
     setInstituteData((prev) => {
-      // 1. Remove the converted lead completely from recentLeads so it is never shown on the Leads page
       const leadPhone = String(safeAdmission.phone || '').replace(/\D/g, '').slice(-10);
       const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
       const targetLeadName = (safeAdmission.studentName || leadForConversion?.name || '').trim().toLowerCase();
@@ -761,29 +790,7 @@ export default function App() {
         return true;
       });
 
-      // 2. Add to students roster if not present (deduplicated by studentId / admissionNo)
       const existingStudents = prev.students || [];
-      
-      // Fallback in case API didn't return student object properly
-      const finalStudent = newStudent || {
-        id: Date.now(),
-        studentId: `STU-${String(safeAdmission.admissionNo || Date.now()).replace(/\D/g, '') || 'NEW'}`,
-        name: safeAdmission.studentName,
-        phone: safeAdmission.phone,
-        email: safeAdmission.email,
-        guardian: safeAdmission.guardianName,
-        guardianPhone: safeAdmission.guardianPhone,
-        course: safeAdmission.course,
-        batch: safeAdmission.batch,
-        date: safeAdmission.admissionDate || safeAdmission.admission_date || new Date().toISOString().split('T')[0],
-        feeTotal: safeTotal,
-        feePaid: safePaid,
-        feeDue: safeDue,
-        feeStatus: safeDue === 0 ? 'Paid' : 'Partial',
-        attendance: 100,
-        status: 'Active'
-      };
-
       const updatedStudents = !existingStudents.some(s =>
         (finalStudent.studentId && s.studentId === finalStudent.studentId) ||
         (finalStudent.admissionNo && s.admissionNo === finalStudent.admissionNo)
@@ -799,7 +806,6 @@ export default function App() {
         ? [safeAdmission, ...existingAdmissions]
         : existingAdmissions;
 
-      // 3. Add to fee transactions if an admission fee was collected
       const updatedFees = [...(prev.feeTransactions || [])];
       const paidAmount = safePaid;
       if (paidAmount > 0) {
@@ -807,7 +813,7 @@ export default function App() {
         updatedFees.unshift({
           receiptNo: `RCP-2026-${rcpSeq}`,
           studentName: safeAdmission.studentName,
-          studentId: newStudent?.studentId || "STU-NEW",
+          studentId: finalStudent?.studentId || "STU-NEW",
           course: safeAdmission.course,
           amount: paidAmount,
           mode: "Admission Registration (UPI / Bank)",
@@ -846,7 +852,6 @@ export default function App() {
       };
     });
 
-    // Delete the converted lead from server so it never returns on dashboard refresh
     const leadIdToDelete = safeAdmission.leadId || leadForConversion?.id;
     if (leadIdToDelete) {
       apiFetch(`/api/leads/${leadIdToDelete}`, { method: 'DELETE' }).catch(() => null);
@@ -858,29 +863,42 @@ export default function App() {
 
     setLeadForConversion(null);
     setIsAdmissionModalOpen(false);
-
-    // Directly move to Admissions page as requested by user
     handleTabChange('admissions');
-
-    // Show official admission confirmation letter modal
     setConfirmedAdmissionLetter(safeAdmission);
 
-    // Persist admission, student and fee record to backend only if AdmissionModal didn't already persist it
-    if (!newAdmission._persisted) {
-      apiFetch('/api/admissions', {
+    // Send ONLY Admission Confirmation WhatsApp from Admissions Pipeline
+    if (safeAdmission.phone) {
+      const admMsg =
+        `Admission Confirmed! 🎉\n\n` +
+        `Dear *${safeAdmission.studentName}*,\n` +
+        `Welcome to *Progressive Careers*! Your admission is confirmed:\n` +
+        `• Admission ID: *${safeAdmission.admissionNo}*\n` +
+        `• Course: *${safeAdmission.course}*\n` +
+        `• Batch: *${safeAdmission.batch}*\n\n` +
+        `We wish you a great learning journey ahead!`;
+
+      apiFetch('/api/whatsapp/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...newAdmission,
-          studentId: newStudent?.studentId,
-          admissionFeePaid: newAdmission.admissionFeePaid
-        })
-      })
-        .then(() => triggerNotificationsRefresh())
-        .catch(() => null);
-    } else {
-      triggerNotificationsRefresh();
+        body: JSON.stringify({ phone: safeAdmission.phone, message: admMsg })
+      }).catch(() => null);
     }
+
+    // Notify backend to persist admission
+    apiFetch('/api/admissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...safeAdmission,
+        studentId: finalStudent?.studentId,
+        totalFee: safeTotal,
+        paidFee: safePaid,
+        dueFee: safeDue,
+        admissionFeePaid: safePaid
+      })
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
   };
 
   const handleUpdateAdmissionStatus = (admId, newStatus) => {
@@ -940,7 +958,7 @@ export default function App() {
         0
       );
 
-      const updatedData = {
+      return {
         ...prev,
         admissions: updatedAdmissions,
         students: updatedStudents,
@@ -959,13 +977,6 @@ export default function App() {
               : "100%",
         },
       };
-
-      try {
-              } catch (err) {
-        console.warn("Could not save to localStorage:", err);
-      }
-
-      return updatedData;
     });
 
     apiFetch(`/api/admissions/${admissionId}`, {
@@ -1006,7 +1017,7 @@ export default function App() {
           ? `${Math.round((totalRevenue / (totalRevenue + totalPending)) * 100)}%`
           : "100%";
 
-      const updatedData = {
+      return {
         ...prev,
         students: updatedStudents,
         stats: {
@@ -1019,13 +1030,6 @@ export default function App() {
           collectionRate: collRate,
         },
       };
-
-      try {
-              } catch (err) {
-        console.warn("Could not save to localStorage:", err);
-      }
-
-      return updatedData;
     });
 
     setSelectedStudentForProfile((prev) => {
@@ -1049,7 +1053,37 @@ export default function App() {
     }
   };
 
+  // Fees Module: Sends ONLY Pending Fee Reminder when balance is due
   const handlePaymentRecorded = (newReceipt) => {
+    const rName = (newReceipt.studentName || newReceipt.student_name || newReceipt.name || '').trim();
+    const rStuId = newReceipt.studentId || newReceipt.student_id || '';
+    const paidNow = Number(newReceipt.amount || 0);
+
+    // Find student in students OR admissions list to get exact phone & pending fee
+    const matchedStu = (instituteData.students || []).find(
+      (s) =>
+        (rStuId && (s.studentId === rStuId || s.admissionNo === rStuId)) ||
+        (s.name && rName && s.name.trim().toLowerCase() === rName.toLowerCase())
+    );
+    const matchedAdm = (instituteData.admissions || []).find(
+      (a) =>
+        (rStuId && (a.admissionNo === rStuId || a.admission_no === rStuId)) ||
+        ((a.studentName || a.student_name) && rName && (a.studentName || a.student_name).trim().toLowerCase() === rName.toLowerCase())
+    );
+
+    const receiptPhone = newReceipt.phone || matchedStu?.phone || matchedAdm?.phone || '';
+    const courseName = newReceipt.course || matchedStu?.course || matchedAdm?.course || '';
+
+    const totalFee = Number(
+      matchedStu?.totalFee ?? matchedStu?.feeTotal ?? matchedAdm?.totalFee ?? matchedAdm?.totalCourseFee ?? 0
+    );
+    const prevPaid = Number(
+      matchedStu?.feePaid ?? matchedAdm?.paidFee ?? matchedAdm?.admissionFeePaid ?? 0
+    );
+    const updatedDue = totalFee > 0
+      ? Math.max(0, totalFee - (prevPaid + paidNow))
+      : Math.max(0, Number(matchedStu?.feeDue ?? matchedAdm?.dueFee ?? matchedAdm?.feeDue ?? 0) - paidNow);
+
     setInstituteData((prev) => {
       let updatedStudentTotal = 0;
       let updatedStudentPaid = Number(newReceipt.amount || 0);
@@ -1067,6 +1101,8 @@ export default function App() {
           updatedStudentDue = newDue;
           return {
             ...s,
+            totalFee: total,
+            feeTotal: total,
             feePaid: newPaid,
             feeDue: newDue,
             feeStatus: newDue === 0 ? "Paid" : "Partial",
@@ -1116,10 +1152,26 @@ export default function App() {
       };
     });
 
+    // Send Pending Fee Reminder WhatsApp whenever balance > 0
+    if (receiptPhone && updatedDue > 0) {
+      const pendingMsg =
+        `Fee Reminder 📌\n\n` +
+        `Dear *${rName || 'Student'}*,\n` +
+        `This is a gentle reminder from *Progressive Careers* regarding your pending fee balance of *₹${updatedDue.toLocaleString('en-IN')}*` +
+        `${courseName ? ` for *${courseName}*` : ''}.\n\n` +
+        `Please clear the remaining balance at your earliest convenience. Thank you!`;
+
+      apiFetch('/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: receiptPhone, message: pendingMsg })
+      }).catch(() => null);
+    }
+
     apiFetch('/api/fees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newReceipt)
+      body: JSON.stringify({ ...newReceipt, studentName: rName, phone: receiptPhone })
     })
       .then(() => {
         fetchDashboardData();
@@ -1374,7 +1426,6 @@ export default function App() {
   };
 
   const handleStudentUpdated = async (updatedStudent) => {
-    // 1. Optimistic state update for students AND associated admissions
     setInstituteData(prev => {
       const updatedStudents = (prev.students || []).map(s => {
         const isMatch =
@@ -1426,7 +1477,6 @@ export default function App() {
 
     setSelectedStudentForProfile(prev => ({ ...(prev || {}), ...updatedStudent }));
 
-    // 2. Persist to Express backend / PostgreSQL
     try {
       const studentId = updatedStudent.id || updatedStudent.studentId || updatedStudent.admissionNo;
       const res = await apiFetch(`/api/students/${studentId}`, {
@@ -1476,7 +1526,6 @@ export default function App() {
           })
         );
         setSelectedStudentForProfile(prev => ({ ...(prev || {}), ...result.student }));
-        // Refresh dashboard stats so pipeline, counts, and charts stay in perfect sync
         fetchDashboardData();
       } else if (result && !result.success) {
         throw new Error(result.error || 'Server validation failed');
@@ -1542,7 +1591,6 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
-    // 1. Lead notification -> open Leads module (and Follow-up modal if due/overdue)
     if (entityType === 'lead' || nType === 'lead') {
       const matchedLead = (instituteData.recentLeads || []).find((l) => {
         if (!l) return false;
@@ -1564,7 +1612,6 @@ export default function App() {
         return;
       }
 
-      // Fallback: if lead was already converted into an admission, open its Admission record
       const convertedAdm = (instituteData.admissions || []).find((a) => {
         const ap = String(a.phone || '').replace(/\D/g, '').slice(-10);
         if (cleanPhone && ap && cleanPhone === ap) return true;
@@ -1592,7 +1639,6 @@ export default function App() {
       return;
     }
 
-    // 2. Admission / Conversion notification -> open Admissions & Admission Letter
     if (entityType === 'admission' || nType === 'admission') {
       const matchedAdm = (instituteData.admissions || []).find((a) => {
         if (!a) return false;
@@ -1622,7 +1668,6 @@ export default function App() {
       return;
     }
 
-    // 3. Fees / Payment / Overdue notification -> open Fees module & Student Fee Ledger modal
     const matchedStudent = (instituteData.students || []).find((s) => {
       if (!s) return false;
       if ((meta.studentId || notification.related_id) && String(s.id) === String(meta.studentId || notification.related_id)) return true;
@@ -1738,6 +1783,13 @@ export default function App() {
             onOpenStudentProfile={handleOpenStudentProfile}
             onDeleteAdmission={handleDeleteAdmission}
             focusedRecord={focusedAdmissionRecord}
+          />
+        );
+      case "whatsapp":
+        return (
+          <WhatsAppHubModule
+            leads={instituteData.recentLeads}
+            students={instituteData.students}
           />
         );
       case "courses":
@@ -1924,19 +1976,24 @@ export default function App() {
       <PublicInquiryForm
         courses={instituteData.courses}
         onLeadSubmitted={(newLead) => {
-          // PublicInquiryForm already sent POST /api/leads to the server.
-          // Update local state directly with deduplication without making a duplicate POST request!
+          const leadPayload = {
+            ...newLead,
+            source: newLead?.source || 'QR Code (Campus Reception)'
+          };
+          apiFetch('/api/leads', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(leadPayload)
+          }).catch(() => null);
+
           setInstituteData((prev) => {
-            const cleanNewPhone = String(newLead?.phone || '').replace(/\D/g, '').slice(-10);
+            const cleanNewPhone = String(leadPayload?.phone || '').replace(/\D/g, '').slice(-10);
             const filtered = (prev.recentLeads || []).filter(l => {
-              if (l.id === newLead.id) return false;
+              if (l.id === leadPayload.id) return false;
               if (cleanNewPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === cleanNewPhone) return false;
               return true;
             });
-            const updatedLeads = [{
-              ...newLead,
-              source: newLead?.source || 'QR Code (Campus Reception)'
-            }, ...filtered];
+            const updatedLeads = [leadPayload, ...filtered];
             return {
               ...prev,
               recentLeads: updatedLeads,
