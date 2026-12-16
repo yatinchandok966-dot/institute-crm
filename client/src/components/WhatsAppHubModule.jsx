@@ -87,7 +87,11 @@ function extractCrmArrays(data) {
           }
         } else if (Array.isArray(parsed) && parsed.length > 0 && leads.length === 0) {
           const sample = parsed[0];
-          if (sample && (sample.phone || sample.mobile || sample.contact) && (sample.priority || sample.leadStatus || sample.source)) {
+          if (
+            sample &&
+            (sample.phone || sample.mobile || sample.contact) &&
+            (sample.priority || sample.leadStatus || sample.source)
+          ) {
             leads = parsed;
           }
         }
@@ -135,13 +139,12 @@ export default function WhatsAppHubModule({ data, showToast }) {
     return extracted.leads.filter((l) => getPhone(l).replace(/\D/g, '').length >= 10);
   }, [extracted.leads]);
 
-  // Prefer leads with status "New" (or no converted/closed status); fallback to all leads if none explicitly tagged "New"
+  // Strictly show ONLY leads with "New" status (old/converted/closed leads stay blocked)
   const newlyAddedLeads = useMemo(() => {
-    const explicitNew = allLeads.filter((l) => {
-      const st = String(l.status || l.leadStatus || l.stage || 'new').toLowerCase();
+    return allLeads.filter((l) => {
+      const st = String(l.status || l.leadStatus || l.stage || '').toLowerCase();
       return l.isNew === true || st === 'new' || st === 'inquiry' || st === 'fresh';
     });
-    return explicitNew.length > 0 ? explicitNew : allLeads;
   }, [allLeads]);
 
   const hotNewLeads = useMemo(
@@ -371,25 +374,32 @@ export default function WhatsAppHubModule({ data, showToast }) {
     }
   };
 
-  // Bulk Send to Filtered Leads
+  // Bulk Send strictly to Newly Added Leads (with 2-second safe delay & error reporting)
   const handleBulkSendNewLeads = async () => {
     if (gatewayStatus !== 'CONNECTED') {
       if (showToast) showToast('Connect WhatsApp QR first before bulk sending.', 'error');
       return;
     }
     if (filteredNewLeads.length === 0) {
-      if (showToast) showToast('No leads in this filter to send.', 'error');
+      if (showToast) showToast('No newly added leads in this filter to send.', 'error');
       return;
     }
 
     setSending(true);
     let sentCount = 0;
+    let lastErr = '';
+
     for (let i = 0; i < filteredNewLeads.length; i++) {
       const lead = filteredNewLeads[i];
       const clean10 = getPhone(lead).replace(/\D/g, '').slice(-10);
-      if (clean10.length < 10) continue;
-      setBulkProgress(`Sending ${i + 1}/${filteredNewLeads.length}...`);
+      if (clean10.length < 10) {
+        lastErr = `Invalid phone for ${lead.name || 'lead'}`;
+        continue;
+      }
+
+      setBulkProgress(`Sending ${i + 1}/${filteredNewLeads.length} (${lead.name || clean10})...`);
       const personalized = personalizeMessage(messageText, lead);
+
       try {
         const res = await fetch(`${GATEWAY_URL}/api/whatsapp/send`, {
           method: 'POST',
@@ -397,15 +407,32 @@ export default function WhatsAppHubModule({ data, showToast }) {
           body: JSON.stringify({ phone: clean10, message: personalized })
         });
         const json = await res.json();
-        if (json.success) sentCount++;
-      } catch {
-        // continue
+        if (json.success) {
+          sentCount++;
+        } else {
+          lastErr = json.error || 'Failed to send';
+        }
+      } catch (err) {
+        lastErr = err.message || 'Server connection failed';
+      }
+
+      // 2-second safe delay between messages so WhatsApp/Baileys doesn't drop or block
+      if (i < filteredNewLeads.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     }
+
     setSending(false);
     setBulkProgress('');
-    if (showToast) {
-      showToast(`Bulk message sent to ${sentCount} lead(s)!`, 'success');
+
+    if (sentCount > 0) {
+      if (showToast) {
+        showToast(`Bulk message sent to ${sentCount}/${filteredNewLeads.length} lead(s)!`, 'success');
+      }
+    } else {
+      if (showToast) {
+        showToast(`Bulk send failed: ${lastErr || 'Check WhatsApp connection & numbers'}`, 'error');
+      }
     }
   };
 
@@ -447,6 +474,10 @@ export default function WhatsAppHubModule({ data, showToast }) {
         if (json.success) sentCount++;
       } catch {
         // continue
+      }
+
+      if (i < targets.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     }
     setSending(false);
@@ -491,7 +522,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
           <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
             <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
-              Converted/old leads ({blockedOldLeadsCount}) excluded — active leads ({newlyAddedLeads.length}) ready in queue below.
+              Old/converted leads ({blockedOldLeadsCount}) are locked out for safety — only newly added leads ({newlyAddedLeads.length}) appear in the queue below.
             </span>
           </p>
         </div>
@@ -699,7 +730,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-extrabold text-emerald-700 uppercase tracking-wide flex items-center gap-1">
                   <Sparkles className="w-3.5 h-3.5" />
-                  Leads Priority Filter:
+                  Newly Added Leads Filter:
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -754,7 +785,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60">
                 <p className="text-[11px] text-slate-500">
-                  Bulk send targets <strong>{leadTempFilter.toUpperCase()}</strong> leads in queue.
+                  Bulk send targets <strong>only newly added</strong> {leadTempFilter.toUpperCase()} leads (old leads blocked).
                 </p>
                 <button
                   type="button"
@@ -764,7 +795,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
                 >
                   <Users className="w-3.5 h-3.5" />
                   <span>
-                    {bulkProgress || `Bulk Send to ${filteredNewLeads.length} Lead(s)`}
+                    {bulkProgress || `Bulk Send to ${filteredNewLeads.length} New Lead(s)`}
                   </span>
                 </button>
               </div>
