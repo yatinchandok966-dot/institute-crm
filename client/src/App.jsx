@@ -13,7 +13,6 @@ import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
-import AttendanceModule from './components/AttendanceModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
 import SocialIntegrationsModule from './components/SocialIntegrationsModule';
@@ -42,7 +41,7 @@ import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./uti
 import { initialInstituteData } from "./data/constants";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'attendance', 'social-integrations', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'social-integrations', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
@@ -1912,13 +1911,6 @@ export default function App() {
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenReceipt={(receipt) => setSelectedReceipt(receipt)}
             focusedRecord={focusedFeeRecord}
-          />
-        );
-      case "attendance":
-        return (
-          <AttendanceModule
-            batches={instituteData.batches}
-            students={instituteData.students}
           />
         );
       case 'social-integrations': {
