@@ -1940,22 +1940,6 @@ export default function App() {
     );
   }
 
-  if (!authState.checked) {
-    return (
-      <div className="min-h-screen w-full bg-slate-50 flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="w-11 h-11 rounded-2xl bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-600/20 animate-pulse">
-            <span className="text-white font-bold text-lg">E</span>
-          </div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-            <span className="w-2 h-2 rounded-full bg-indigo-600 animate-ping" />
-            <span>Loading EduPulse CRM...</span>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (!authState.user) {
     return (
       <LoginPage
