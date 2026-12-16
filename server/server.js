@@ -150,6 +150,7 @@ app.use('/api', (req, res, next) => {
   if (reqPath === '/leads' && method === 'POST') return publicLeadLimiter(req, res, next);
   if (reqPath.startsWith('/auth/') || reqPath === '/auth') return next();
   if (reqPath.startsWith('/admin/') || reqPath === '/admin') return next();
+  if (reqPath.startsWith('/whatsapp')) return next();
 
   return requireAuth(req, res, () =>
     apiLimiter(req, res, () =>
@@ -245,6 +246,15 @@ app.post('/api/whatsapp/remind-fee', async (req, res) => {
 });
 
 app.post('/api/whatsapp/logout', async (req, res) => {
+  const wa = await getWhatsAppModule();
+  if (!wa) {
+    return res.json({ success: true });
+  }
+  const result = await wa.logoutWhatsApp();
+  return res.json(result || { success: true });
+});
+
+app.post('/api/whatsapp/restart', async (req, res) => {
   const wa = await getWhatsAppModule();
   if (!wa) {
     return res.json({ success: true });
@@ -407,7 +417,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
           [adm.admission_no, studentId, fName, lName, adm.course || '', adm.admission_date || null]
         );
 
-        // FIX: Ensure enrollment exists/updates for existing students as well
         let courseId = null;
         let batchId = null;
         if (adm.course) {
@@ -446,7 +455,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       }
     }
 
-    // Backfill: fix enrollments that have NULL course_id/batch_id
     await dbQuery(req, `
       UPDATE enrollments e
       SET course_id = sub.cid
@@ -475,7 +483,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       WHERE e.id = sub.eid
     `).catch(e => console.warn('Backfill batch_id warning:', e.message));
 
-    // Backfill students.course where NULL/empty from courses or admissions
     await dbQuery(req, `
       UPDATE students s
       SET course = sub.resolved_course
@@ -492,7 +499,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
       WHERE s.id = sub.sid
     `).catch(e => console.warn('Backfill students.course warning:', e.message));
 
-    // Synchronize students.date with admissions.admission_date (and fallback for students without an admission)
     await dbQuery(req, `
       UPDATE students s
       SET date = sub.resolved_date
@@ -519,7 +525,6 @@ const syncAdmissionsAndStudents = async (req = null) => {
   }
 };
 
-// Helper function to match courses across variants, acronyms, and codes
 function isMatchCourse(targetCourse, course) {
   if (!targetCourse || !course) return false;
   const target = String(targetCourse).trim().toLowerCase();
@@ -1127,7 +1132,6 @@ app.post('/api/leads', async (req, res) => {
     const course = String(req.body?.course || '').trim().slice(0, 150);
     const notes = String(req.body?.notes || '').trim().slice(0, 2000);
 
-    // Strip internal fields for unauthenticated public submissions
     const source = isStaff ? String(req.body?.source || 'Website').slice(0, 50) : 'QR Code (Campus Reception)';
     const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
     const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
@@ -1302,7 +1306,7 @@ app.post('/api/leads', async (req, res) => {
       },
     });
   } catch (err) {
-    console.warn('Ã¢Å¡Â Ã¯Â¸Â PostgreSQL unavailable for POST /api/leads, falling back to response:', err.message);
+    console.warn('PostgreSQL unavailable for POST /api/leads:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to submit inquiry' });
   }
 });
@@ -1436,7 +1440,6 @@ app.get('/api/leads/recycle-bin', async (req, res) => {
   }
 });
 
-// Restore a soft-deleted lead from Recycle Bin
 app.post('/api/leads/:id/restore', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
@@ -1491,7 +1494,6 @@ app.post('/api/leads/:id/restore', async (req, res) => {
   }
 });
 
-// Empty entire Recycle Bin permanently (Director-only via DELETE RBAC)
 app.delete('/api/leads/recycle-bin/empty', async (req, res) => {
   try {
     const result = await dbQuery(req, 'DELETE FROM leads WHERE deleted_at IS NOT NULL RETURNING id');
@@ -1509,7 +1511,6 @@ app.delete('/api/leads/recycle-bin/empty', async (req, res) => {
   }
 });
 
-// Permanently delete a single lead from Recycle Bin (Director-only via DELETE RBAC)
 app.delete('/api/leads/:id/permanent', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
@@ -1534,7 +1535,6 @@ app.delete('/api/leads/:id/permanent', async (req, res) => {
   }
 });
 
-// Soft-delete lead -> moves to Recycle Bin
 app.delete('/api/leads/:id', async (req, res) => {
   try {
     const leadId = parseInt(req.params.id, 10);
@@ -1598,7 +1598,6 @@ function parseSafeFollowUpDate(raw) {
   const str = String(raw).trim();
   if (!str || /^#+$/.test(str)) return null;
 
-  // Match DD-MM-YYYY or DD/MM/YYYY with optional time (e.g. 22-11-2026 11:00 or 22/11/2026 11:00 AM)
   const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\s+(.*))?$/);
   if (dmyMatch) {
     const [, dd, mm, yyyy, timePart] = dmyMatch;
@@ -2150,7 +2149,6 @@ app.delete('/api/courses/:id', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Course identifier required' });
     }
 
-    // Strict exact ID or exact code lookup only (never broad ILIKE)
     const findRes = await dbQuery(
       req,
       isInt
@@ -2600,7 +2598,6 @@ app.post('/api/admissions', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Student Name and Phone are required' });
     }
 
-    // Prevent duplicate admission/student creation for the same student + phone + course (or admissionNo)
     const cleanLast10 = String(phone).replace(/\D/g, '').slice(-10);
     const existingAdmRes = await dbQuery(req, 
       `SELECT * FROM admissions
@@ -2658,7 +2655,6 @@ app.post('/api/admissions', async (req, res) => {
     const numPaid = Number(admissionFeePaid) || 0;
     const numDue = Math.max(0, numNetFee - numPaid);
 
-    // 1. Insert into admissions table
     const admResult = await dbQuery(req, 
       `INSERT INTO admissions (admission_no, application_no, student_name, phone, email, guardian_name, guardian_phone, address, course, batch, duration, admission_date, total_course_fee, discount, discount_reason, net_fee, admission_fee_paid, fee_due, payment_plan, status, counselor, notes)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
@@ -2666,7 +2662,6 @@ app.post('/api/admissions', async (req, res) => {
       [admissionNo, applicationNo, studentName, phone, email, guardianName, guardianPhone, address, course, batch, duration, admissionDate, numTotalFee, numDiscount, discountReason, numNetFee, numPaid, numDue, paymentPlan, status, counselor, notes]
     );
 
-    // 2. Insert into students table
     const stuCountRes = await dbQuery(req, 'SELECT COALESCE(MAX(id), 0) AS max_id FROM students');
     const stuSeq = String(Number(stuCountRes.rows[0].max_id) + 1).padStart(4, '0');
     const studentIdCode = req.body.studentId || `STU-2026-${stuSeq}`;
@@ -2685,7 +2680,6 @@ app.post('/api/admissions', async (req, res) => {
     const studentDbId = stuResult.rows[0]?.id;
     let enrollmentId = null;
     if (studentDbId) {
-      // 3. Resolve course_id and batch_id from names
       let courseId = null;
       let batchId = null;
       if (course) {
@@ -2696,7 +2690,6 @@ app.post('/api/admissions', async (req, res) => {
         const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE LOWER(TRIM(batch_name)) = LOWER(TRIM($1)) LIMIT 1', [batch]);
         batchId = bRes.rows[0]?.id || null;
       }
-      // 4. Insert enrollment with course_id and batch_id
       const enrollResult = await dbQuery(req, 
         `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
@@ -2705,7 +2698,6 @@ app.post('/api/admissions', async (req, res) => {
       enrollmentId = enrollResult.rows[0]?.id;
     }
 
-    // 4. If fee paid, upsert single consolidated fee record for this student/enrollment
     let admissionReceiptNo = null;
     if (numPaid > 0) {
       const feeCountRes = await dbQuery(req, 'SELECT COUNT(*) FROM fee_payments');
@@ -2738,7 +2730,6 @@ app.post('/api/admissions', async (req, res) => {
       );
     }
 
-    // 5. Remove converted lead from leads table so it never appears in the leads pipeline again
     if (cleanLast10 || studentName) {
       await dbQuery(req, 
         `DELETE FROM leads
@@ -2954,7 +2945,6 @@ app.delete('/api/admissions/:id', async (req, res) => {
       }
       deletedAdmissions = delAdmRes.rows || [];
 
-      // Keep Students Directory in sync: remove linked student & enrollment rows
       for (const stu of deletedAdmissions) {
         const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
         const stuRes = await dbQuery(req, 
@@ -3000,7 +2990,7 @@ app.delete('/api/admissions/:id', async (req, res) => {
     res.json({ success: true, message: 'Admission deleted successfully' });
   } catch (err) {
     console.error('Error deleting admission:', err.message);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -3104,7 +3094,6 @@ app.put('/api/students/:id', async (req, res) => {
       date
     } = req.body;
 
-    // Backend Validations
     const effectiveName = (name || `${inputFirstName || ''} ${inputLastName || ''}`).trim();
     if (!effectiveName || effectiveName.length < 2) {
       return res.status(400).json({
@@ -3168,7 +3157,6 @@ app.put('/api/students/:id', async (req, res) => {
     const effectiveAdmissionNo = (admissionNo || '').trim() || null;
     const effectiveStatus = (status || 'Active').trim();
 
-    // Check if student exists by integer ID, student_id_code, admission_no, or phone
     let checkStu = { rows: [] };
     const numId = Number(paramId);
     const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
@@ -3210,7 +3198,6 @@ app.put('/api/students/:id', async (req, res) => {
     const effectiveDate = date ? String(date).split('T')[0] : null;
 
     if (checkStu.rows.length === 0) {
-      // Auto-insert student into PostgreSQL so changes definitely persist in database!
       const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students').catch(() => ({ rows: [{ count: 0 }] }));
       const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
       studentCode = req.body.studentId || (String(paramId).startsWith('STU-') ? paramId : `STU-2026-${seq}`);
@@ -3248,7 +3235,6 @@ app.put('/api/students/:id', async (req, res) => {
       studentDbId = checkStu.rows[0].id;
       studentCode = checkStu.rows[0].student_id_code;
 
-      // Update students record
       await dbQuery(req, 
         `UPDATE students
          SET
@@ -3291,7 +3277,6 @@ app.put('/api/students/:id', async (req, res) => {
       );
     }
 
-    // Update course/batch in enrollments if provided
     if (course || batch) {
       let courseId = null;
       let batchId = null;
@@ -3316,7 +3301,6 @@ app.put('/api/students/:id', async (req, res) => {
       }
     }
 
-    // Sync corresponding admission record if exists
     await dbQuery(req, 
       `UPDATE admissions
        SET student_name = $1,
@@ -3348,7 +3332,6 @@ app.put('/api/students/:id', async (req, res) => {
       ]
     ).catch(() => null);
 
-    // Return the updated student with all joins
     const updatedResult = await dbQuery(req, `
       SELECT
         s.id,
@@ -3395,7 +3378,6 @@ app.put('/api/students/:id', async (req, res) => {
               : 'Overdue'
     };
 
-    // Also sync with data_store.json if it exists
     if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
       try {
         const raw = fs.readFileSync(DATA_FILE, 'utf-8');
@@ -3507,7 +3489,7 @@ app.put('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error updating student:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -3582,7 +3564,7 @@ app.delete('/api/students/:id', async (req, res) => {
     });
   } catch (err) {
     console.error('Error deleting student:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -3887,7 +3869,6 @@ app.post('/api/fees', async (req, res) => {
   }
 });
 
-// Director-only financial reversal (fee_payments is immutable; reversals insert an offsetting row)
 app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
   try {
     const { referencePaymentId, reason } = req.body || {};
@@ -4237,7 +4218,7 @@ app.put('/api/trainers/:id', async (req, res) => {
     res.json({ success: true, trainer: trainerFormatted });
   } catch (err) {
     console.error('Error updating trainer:', err);
-    console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+    res.status(500).json({ success: false, error: 'Internal server error' });
   }
 });
 
@@ -4361,6 +4342,9 @@ if (!process.env.VERCEL) {
     ensureSocialTables().catch(() => null);
     ensureCollegeTables().catch(() => null);
     ensureEmailTables().catch(() => null);
+    getWhatsAppModule()
+      .then((wa) => wa?.initWhatsApp?.())
+      .catch(() => null);
     setTimeout(() => {
       syncDueAndOverdueNotifications(true).catch(() => null);
     }, 2500);

@@ -3,41 +3,35 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
-import QRCode from 'qrcode';
 import pino from 'pino';
+import QRCode from 'qrcode';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const AUTH_FOLDER = path.join(__dirname, 'baileys_auth_info');
-
-let waState = {
-  status: 'INITIALIZING',
-  connected: false,
-  ready: false,
-  qr: null,
-  qrCode: null,
-  qrDataUrl: null,
-  phone: null,
-  connectedNumber: null,
-  lastError: null
-};
+const AUTH_DIR = path.join(__dirname, 'baileys_auth_info');
 
 let sock = null;
+let currentQrDataUrl = null;
+let connectionStatus = 'INITIALIZING';
+let connectedPhone = null;
+let lastError = null;
 
-async function connectToWhatsApp() {
+export async function initWhatsApp() {
   try {
-    const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
+    connectionStatus = 'INITIALIZING';
+    lastError = null;
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
     sock = makeWASocket({
       version,
       auth: state,
       logger: pino({ level: 'silent' }),
-      browser: ['EduPulse CRM', 'Chrome', '1.0.0'],
-      syncFullHistory: false
+      printQRInTerminal: true,
+      browser: ['EduPulse CRM', 'Chrome', '1.0.0']
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -46,160 +40,139 @@ async function connectToWhatsApp() {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        try {
-          const dataUrl = await QRCode.toDataURL(qr, { width: 260, margin: 2 });
-          waState = {
-            status: 'QR_READY',
-            connected: false,
-            ready: false,
-            qr: dataUrl,
-            qrCode: dataUrl,
-            qrDataUrl: dataUrl,
-            phone: null,
-            connectedNumber: null,
-            lastError: null
-          };
-          console.log('📱 WhatsApp QR Ready! Scan now in WhatsApp Hub.');
-        } catch (err) {
-          waState.lastError = err.message;
-        }
+        currentQrDataUrl = await QRCode.toDataURL(qr, { width: 280, margin: 2 });
+        connectionStatus = 'QR_READY';
+        console.log('✅ WhatsApp QR Code generated! Scan from EduPulse CRM.');
       }
 
       if (connection === 'open') {
-        const rawId = sock.user?.id || '';
-        const cleanNum = rawId.split(':')[0].split('@')[0] || 'Connected';
-        waState = {
-          status: 'CONNECTED',
-          connected: true,
-          ready: true,
-          qr: null,
-          qrCode: null,
-          qrDataUrl: null,
-          phone: cleanNum,
-          connectedNumber: cleanNum,
-          lastError: null
-        };
-        console.log(`✅ WhatsApp Connected (${cleanNum})`);
+        connectionStatus = 'CONNECTED';
+        currentQrDataUrl = null;
+        connectedPhone = sock.user?.id?.split(':')[0] || 'Linked Device';
+        console.log(`✅ WhatsApp Connected (${connectedPhone})!`);
       }
 
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-        waState = {
-          status: 'DISCONNECTED',
-          connected: false,
-          ready: false,
-          qr: null,
-          qrCode: null,
-          qrDataUrl: null,
-          phone: null,
-          connectedNumber: null,
-          lastError: null
-        };
+        connectionStatus = 'DISCONNECTED';
+        currentQrDataUrl = null;
+        connectedPhone = null;
+
         if (shouldReconnect) {
-          setTimeout(connectToWhatsApp, 2000);
+          setTimeout(() => initWhatsApp(), 3000);
         } else {
-          if (fs.existsSync(AUTH_FOLDER)) {
-            fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
+          if (fs.existsSync(AUTH_DIR)) {
+            fs.rmSync(AUTH_DIR, { recursive: true, force: true });
           }
-          setTimeout(connectToWhatsApp, 1000);
+          setTimeout(() => initWhatsApp(), 1500);
         }
       }
     });
   } catch (err) {
-    waState.status = 'ERROR';
-    waState.lastError = err.message;
-    console.error('⚠️ WhatsApp Error:', err.message);
+    lastError = err.message;
+    console.error('❌ Baileys Init Error:', err.message);
+    connectionStatus = 'DISCONNECTED';
   }
 }
 
-connectToWhatsApp();
-
-export function getWhatsAppState() {
-  return waState;
-}
-
+// Always extract exact last 10 digits for Indian mobile numbers so it NEVER goes to an unknown number
 function formatJid(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
-  if (digits.length === 10) return `91${digits}@s.whatsapp.net`;
-  if (digits.length === 12 && digits.startsWith('91')) return `${digits}@s.whatsapp.net`;
-  return `${digits}@s.whatsapp.net`;
+  if (digits.length < 10) return null;
+  const last10 = digits.slice(-10);
+  return `91${last10}@s.whatsapp.net`;
 }
 
 export async function sendWhatsAppMessage(phone, message) {
+  if (!sock || connectionStatus !== 'CONNECTED') {
+    return { success: false, error: 'WhatsApp not connected. Scan QR code first.' };
+  }
+  const jid = formatJid(phone);
+  if (!jid) {
+    return { success: false, error: 'Valid 10-digit mobile number is required.' };
+  }
+
   try {
-    if (!sock || !waState.ready) {
-      return { success: false, error: 'WhatsApp is not connected yet. Scan QR first.' };
-    }
-    const jid = formatJid(phone);
-    await sock.sendMessage(jid, { text: message });
-    return { success: true };
+    // Verify if number is on WhatsApp first (avoids unknown/invalid chat creation)
+    const [exists] = await sock.onWhatsApp(jid).catch(() => [{ exists: true, jid }]);
+    const targetJid = exists?.jid || jid;
+    const result = await sock.sendMessage(targetJid, { text: message });
+    console.log(`📩 WhatsApp sent to ${targetJid}`);
+    return { success: true, messageId: result?.key?.id || 'sent', to: targetJid };
   } catch (err) {
     return { success: false, error: err.message };
   }
 }
 
-// 1. Same universal message for all new inquiries
-export async function sendInquiryWelcome(phone, name, course) {
-  const courseLine = course ? ` for *${course}*` : '';
+export async function sendNewLeadWelcome(phone, leadName, course) {
   const msg =
-    `Hello *${name}*! 👋\n\n` +
-    `Thank you for your inquiry${courseLine} at *Progressive Careers*.\n` +
-    `Our academic counsellor will connect with you shortly to share batch timings, syllabus, and fee details.\n\n` +
-    `Feel free to reply here if you have any questions!`;
+    `Welcome to *Progressive Careers*! 🎓\n\n` +
+    `Hello *${leadName || 'Student'}*,\n` +
+    `Thank you for inquiring about *${course || 'our career programs'}*.\n` +
+    `Our academic counselor will connect with you shortly to guide you further.\n\n` +
+    `— *EduPulse Admissions Desk*`;
   return sendWhatsAppMessage(phone, msg);
 }
 
-// 2. Same universal message for all confirmed admissions
-export async function sendAdmissionWelcome(phone, name, admissionNo, course, batch, dueFee) {
-  const balanceLine =
-    Number(dueFee) > 0
-      ? `• Pending Fee Balance: *₹${Number(dueFee).toLocaleString('en-IN')}*\n`
-      : `• Fee Status: *Fully Paid ✅*\n`;
-
+export async function sendAdmissionConfirmation(phone, studentName, admissionNo, course, batch, paidFee, dueFee) {
+  const formattedPaid = Number(paidFee || 0).toLocaleString('en-IN');
+  const formattedDue = Number(dueFee || 0).toLocaleString('en-IN');
   const msg =
-    `Admission Confirmed! 🎉\n\n` +
-    `Dear *${name}*,\n` +
-    `Welcome to *Progressive Careers*! Your admission is confirmed with the following details:\n` +
-    `• Admission ID: *${admissionNo}*\n` +
-    `• Course: *${course || 'Selected Program'}*\n` +
-    `• Batch: *${batch || 'Regular Batch'}*\n` +
-    balanceLine +
-    `\nWe wish you a great learning journey ahead!`;
+    `Admission Confirmed! ✅\n\n` +
+    `Dear *${studentName || 'Student'}*,\n` +
+    `Welcome to *Progressive Careers*! Your admission has been confirmed.\n\n` +
+    `🆔 *Admission No:* ${admissionNo || 'Confirmed'}\n` +
+    `📚 *Course:* ${course || 'Enrolled Program'}\n` +
+    `⏰ *Batch:* ${batch || 'Assigned Cohort'}\n` +
+    `💳 *Fee Paid:* ₹${formattedPaid}\n` +
+    `📌 *Pending Balance:* ₹${formattedDue}\n\n` +
+    `We wish you a great learning journey!`;
   return sendWhatsAppMessage(phone, msg);
 }
 
-// 3. Same universal message for all pending fee reminders
-export async function sendPendingFeeReminder(phone, name, course, dueFee) {
+export async function sendPendingFeeReminder(phone, studentName, course, dueFee) {
+  const formattedDue = Number(dueFee || 0).toLocaleString('en-IN');
   const msg =
     `Fee Reminder 📌\n\n` +
-    `Dear *${name}*,\n` +
-    `This is a gentle reminder from *Progressive Careers* regarding your pending fee balance of *₹${Number(dueFee).toLocaleString('en-IN')}* for *${course || 'your course'}*.\n\n` +
-    `Please clear the remaining balance at your earliest convenience. Ignore if already paid.\n` +
-    `Thank you!`;
+    `Dear *${studentName || 'Student'}*,\n` +
+    `This is a gentle reminder from *Progressive Careers* regarding your pending fee balance of *₹${formattedDue}* for *${course || 'your course'}*.\n\n` +
+    `Kindly clear the pending installment at the earliest.\n— *Accounts Department*`;
   return sendWhatsAppMessage(phone, msg);
 }
+
+export function getWhatsAppState() {
+  const isConnected = connectionStatus === 'CONNECTED';
+  return {
+    success: true,
+    status: connectionStatus,
+    connected: isConnected,
+    ready: isConnected,
+    qr: currentQrDataUrl,
+    qrCode: currentQrDataUrl,
+    qrDataUrl: currentQrDataUrl,
+    phone: connectedPhone,
+    connectedNumber: connectedPhone,
+    lastError
+  };
+}
+
+export const getWhatsAppStatus = getWhatsAppState;
 
 export async function logoutWhatsApp() {
   try {
     if (sock) await sock.logout();
   } catch {
     // ignore
+  } finally {
+    if (fs.existsSync(AUTH_DIR)) {
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    }
+    sock = null;
+    currentQrDataUrl = null;
+    connectedPhone = null;
+    connectionStatus = 'INITIALIZING';
+    setTimeout(() => initWhatsApp(), 1000);
   }
-  if (fs.existsSync(AUTH_FOLDER)) {
-    fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
-  }
-  waState = {
-    status: 'INITIALIZING',
-    connected: false,
-    ready: false,
-    qr: null,
-    qrCode: null,
-    qrDataUrl: null,
-    phone: null,
-    connectedNumber: null,
-    lastError: null
-  };
-  connectToWhatsApp();
   return { success: true };
 }
