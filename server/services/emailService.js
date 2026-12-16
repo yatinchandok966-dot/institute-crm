@@ -877,3 +877,40 @@ export async function sendPasswordResetEmail({
     relatedEntityId: userId,
   });
 }
+
+export async function sendPasswordChangedEmail({
+  toEmail,
+  userName,
+  userId = null,
+}) {
+  const safeName = userName || 'Staff Member';
+  const subject = 'Your EduPulse CRM Password Was Changed';
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    'Your EduPulse CRM password has been successfully updated.',
+    'If you did not make this change, please contact your administrator immediately.',
+  ].join('\n');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>Your <strong>EduPulse CRM</strong> password has been successfully updated.</p>
+    <p>If you did not make this change, please contact your administrator immediately.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Password Updated',
+      bodyHtml,
+      footerText: 'Security Notification &bull; EduPulse CRM',
+    }),
+    emailType: 'password_changed',
+    relatedEntityType: 'crm_user',
+    relatedEntityId: userId,
+  });
+}

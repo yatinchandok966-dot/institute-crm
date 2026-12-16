@@ -127,6 +127,9 @@ export default function App() {
     setOnUnauthorized(() => {
       clearCsrfToken();
       setAuthState({ checked: true, user: null });
+      if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+        window.history.replaceState({}, '', '/login');
+      }
     });
 
     if (typeof window !== 'undefined' && window.location.hash === '#inquire') {
@@ -159,31 +162,44 @@ export default function App() {
     };
   }, []);
 
-  // Automatically persist active tab to localStorage and sync with URL path / query
+  // Automatically persist active tab to localStorage and sync with URL path / query (only when authenticated)
   useEffect(() => {
     try {
-      if (typeof window !== 'undefined' && VALID_TABS.includes(activeTab)) {
+      if (typeof window === 'undefined' || window.location.hash === '#inquire') {
+        return;
+      }
+
+      if (!authState.user) {
+        if (authState.checked && (window.location.pathname !== '/login' || window.location.search !== '')) {
+          window.history.replaceState({}, '', '/login');
+        }
+        return;
+      }
+
+      if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
-        if (window.location.hash !== '#inquire') {
-          const url = new URL(window.location.href);
-          if (PATH_TABS.has(activeTab)) {
-            const expectedPath = `/${activeTab}`;
-            if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
-              url.pathname = expectedPath;
-              url.searchParams.delete('tab');
-              window.history.replaceState({}, '', url);
-            }
-          } else if (url.pathname !== '/' || url.searchParams.get('tab') !== activeTab) {
-            url.pathname = '/';
-            url.searchParams.set('tab', activeTab);
+        const normalizedPath = window.location.pathname.replace(/\/+$/, '');
+        if (normalizedPath === '/leads/recycle-bin') {
+          return;
+        }
+        const url = new URL(window.location.href);
+        if (PATH_TABS.has(activeTab)) {
+          const expectedPath = `/${activeTab}`;
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
             window.history.replaceState({}, '', url);
           }
+        } else if (url.pathname !== '/' || url.searchParams.get('tab') !== activeTab) {
+          url.pathname = '/';
+          url.searchParams.set('tab', activeTab);
+          window.history.replaceState({}, '', url);
         }
       }
     } catch (err) {
       console.warn('Could not persist active tab:', err);
     }
-  }, [activeTab]);
+  }, [activeTab, authState.checked, authState.user]);
 
   // Handle browser back/forward buttons
   useEffect(() => {
@@ -447,36 +463,35 @@ export default function App() {
 
   // Handlers for Leads
   const handleLeadCreated = async (newLead) => {
-    try {
-      const res = await apiFetch('/api/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newLead)
-      });
-      const data = await res.json();
-      const leadToAdd = (data && data.success && data.lead) ? data.lead : newLead;
-
-      setInstituteData((prev) => {
-        const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
-        const filtered = (prev.recentLeads || []).filter(l => {
-          if (l.id === leadToAdd.id) return false;
-          if (cleanNewPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === cleanNewPhone) return false;
-          return true;
-        });
-        const updatedLeads = [leadToAdd, ...filtered];
-        return {
-          ...prev,
-          recentLeads: updatedLeads,
-          stats: {
-            ...prev.stats,
-            newLeadsThisMonth: updatedLeads.length,
-          },
-        };
-      });
-      triggerNotificationsRefresh();
-    } catch (err) {
-      console.error('Error creating lead:', err);
+    const res = await apiFetch('/api/leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newLead)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
+    const leadToAdd = data.lead || newLead;
+
+    setInstituteData((prev) => {
+      const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
+      const filtered = (prev.recentLeads || []).filter(l => {
+        if (l.id === leadToAdd.id) return false;
+        if (cleanNewPhone && String(l.phone || '').replace(/\D/g, '').slice(-10) === cleanNewPhone) return false;
+        return true;
+      });
+      const updatedLeads = [leadToAdd, ...filtered];
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length,
+        },
+      };
+    });
+    triggerNotificationsRefresh();
   };
 
   const handleLeadUpdated = (updatedLead) => {
@@ -1940,40 +1955,8 @@ export default function App() {
     );
   }
 
-  if (!authState.checked) {
-    return (
-      <div className="flex h-screen bg-slate-50 text-slate-900 overflow-hidden">
-        <Sidebar
-          activeTab={activeTab}
-          setActiveTab={() => {}}
-          currentUser={{ name: 'EduPulse Staff', email: '', role: 'director' }}
-          onLogout={() => {}}
-          onOpenUsersAdmin={() => {}}
-        />
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          <Header
-            onOpenNewLead={() => {}}
-            onOpenNewAdmission={() => {}}
-            onOpenPayment={() => {}}
-            onRefresh={() => {}}
-            isRefreshing={true}
-            dbStatus={dbStatus}
-            data={instituteData}
-            onNavigate={() => {}}
-            onOpenNotificationRecord={() => {}}
-          />
-          <main className="flex-1 overflow-y-auto">
-            {activeTab === 'dashboard' ? (
-              <DashboardSkeleton />
-            ) : ['courses', 'batches', 'trainers'].includes(activeTab) ? (
-              <ModuleGridSkeleton />
-            ) : (
-              <ModuleTableSkeleton showCards={activeTab === 'leads' || activeTab === 'fees'} />
-            )}
-          </main>
-        </div>
-      </div>
-    );
+  if (!authState.checked && (typeof window === 'undefined' || window.location.pathname !== '/login')) {
+    return null;
   }
 
   if (!authState.user) {
@@ -1995,6 +1978,9 @@ export default function App() {
     clearCsrfToken();
     setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
+    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      window.history.replaceState({}, '', '/login');
+    }
   };
 
   const handleTabChange = (tab) => {

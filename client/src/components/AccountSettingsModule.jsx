@@ -55,11 +55,17 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
 
-  // Forgot password (email verification + token reset via Brevo)
-  const [isForgotMode, setIsForgotMode] = useState(false);
+  // Forgot password (email verification + "Yes, it's me" link via Brevo)
+  const urlResetToken =
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('resetToken') ||
+         new URLSearchParams(window.location.search).get('token') ||
+         '')
+      : '';
+  const [isForgotMode, setIsForgotMode] = useState(Boolean(urlResetToken));
   const [resetEmail, setResetEmail] = useState(currentUser?.email || '');
   const [resetTokenSent, setResetTokenSent] = useState(false);
-  const [resetToken, setResetToken] = useState('');
+  const [resetToken, setResetToken] = useState(urlResetToken);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [showResetNew, setShowResetNew] = useState(false);
@@ -164,7 +170,8 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
         return;
       }
       setResetTokenSent(true);
-      setForgotSuccess(`Reset token sent to ${targetEmail} via email. Check your inbox.`);
+      setResetToken('');
+      setForgotSuccess(`Reset token sent to ${targetEmail} via Brevo email. Check your inbox.`);
     } catch {
       setForgotError('Network error while sending reset token.');
     } finally {
@@ -205,6 +212,11 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
       setResetToken('');
       setResetNewPassword('');
       setResetConfirmPassword('');
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('resetToken');
+        window.history.replaceState({}, '', url);
+      }
     } catch {
       setForgotError('Network error while resetting password.');
     } finally {
@@ -384,7 +396,7 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-5">
                   {infoItems.map(({ label, value, icon: Icon }) => (
                     <div key={label} className="flex items-start gap-3">
                       <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200/80 flex items-center justify-center text-indigo-600 shrink-0">
@@ -467,53 +479,55 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
                 </div>
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">
-                  New Password <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type={showNew ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNew((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
-                    aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                  >
-                    {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    New Password <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNew ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNew((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      aria-label={showNew ? 'Hide new password' : 'Show new password'}
+                    >
+                      {showNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">
-                  Confirm New Password <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type={showConfirm ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirm((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
-                    aria-label={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
-                  >
-                    {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    Confirm New Password <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirm ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirm((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      aria-label={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
+                    >
+                      {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -562,90 +576,79 @@ export default function AccountSettingsModule({ currentUser, onOpenUsersAdmin, o
                   <label className="block font-semibold text-slate-700 mb-1.5">
                     Registered Email <span className="text-rose-500">*</span>
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      required
-                      value={resetEmail}
-                      onChange={(e) => setResetEmail(e.target.value)}
-                      placeholder="your.email@domain.com"
-                      className="flex-1 h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingToken}
-                      className="px-3.5 h-10 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                    >
-                      {sendingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                      <span>{resetTokenSent ? 'Resend' : 'Send Token'}</span>
-                    </button>
-                  </div>
-                </div>
-              </form>
-
-              <form onSubmit={handleResetPasswordWithToken} className="space-y-3 pt-2 border-t border-slate-100">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    Reset Token (from Email) <span className="text-rose-500">*</span>
-                  </label>
                   <input
-                    type="text"
+                    type="email"
                     required
-                    value={resetToken}
-                    onChange={(e) => setResetToken(e.target.value)}
-                    placeholder="Paste reset token"
-                    className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    New Password <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showResetNew ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                      className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetNew((prev) => !prev)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
-                    >
-                      {showResetNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    Confirm New Password <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={resetConfirmPassword}
-                    onChange={(e) => setResetConfirmPassword(e.target.value)}
-                    placeholder="Re-enter new password"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="your.email@domain.com"
                     className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
-
                 <button
                   type="submit"
-                  disabled={resettingPassword}
-                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                  disabled={sendingToken}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center justify-center gap-2 disabled:opacity-50"
                 >
-                  {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{resettingPassword ? 'Resetting Password...' : 'Verify Token & Reset Password'}</span>
+                  {sendingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>{resetTokenSent ? 'Resend Verification Email' : 'Send Verification Email'}</span>
                 </button>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  We&apos;ll send an email via Brevo. Click <strong>&ldquo;Yes, it&apos;s me — Reset Password&rdquo;</strong> in your inbox to set a new password.
+                </p>
               </form>
+
+              {resetToken && (
+                <form onSubmit={handleResetPasswordWithToken} className="space-y-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      New Password <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showResetNew ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetNew((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      >
+                        {showResetNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      Confirm New Password <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{resettingPassword ? 'Resetting Password...' : 'Set New Password'}</span>
+                  </button>
+                </form>
+              )}
 
               <button
                 type="button"
