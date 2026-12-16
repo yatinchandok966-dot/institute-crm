@@ -1,0 +1,100 @@
+{
+  "courses": [
+    {
+      "id": 1,
+      "name": "Full Stack Web Development (MERN)",
+      "code": "FSW-101",
+      "duration": "4 Months",
+      "fee": 18000,
+      "mode": "Offline",
+      "description": "Complete MERN Stack training"
+    },
+    {
+      "id": 2,
+      "name": "Data Analytics & Power BI",
+      "code": "DA-102",
+      "duration": "3 Months",
+      "fee": 15000,
+      "mode": "Offline",
+      "description": "Excel, SQL, Power BI & Python"
+    }
+  ],
+  "trainers": [],
+  "batches": [
+    {
+      "id": 1,
+      "name": "Morning Batch A",
+      "course": "Full Stack Web Development (MERN)",
+      "trainer": "Faculty",
+      "timing": "10:00 AM - 12:00 PM",
+      "startDate": "2026-12-01",
+      "capacity": 30,
+      "status": "Active"
+    }
+  ],
+  "leads": [],
+  "admissions": [
+    {
+      "id": 1797395861810,
+      "admissionNo": "PC-861807",
+      "studentName": "Harshika",
+      "phone": "+91 8728890238",
+      "email": "",
+      "course": "Full Stack Web Development (MERN)",
+      "batch": "FSWD Morning Batch (M26)",
+      "totalFee": 18000,
+      "paidFee": 5400,
+      "dueFee": 12600,
+      "paymentMode": "UPI",
+      "admissionDate": "2026-12-16",
+      "status": "Confirmed"
+    },
+    {
+      "id": 1797395861654,
+      "admissionNo": "PC-861645",
+      "studentName": "Harshika",
+      "phone": "+91 8728890238",
+      "email": "",
+      "course": "Full Stack Web Development (MERN)",
+      "batch": "FSWD Morning Batch (M26)",
+      "totalFee": 18000,
+      "paidFee": 5400,
+      "dueFee": 12600,
+      "paymentMode": "UPI",
+      "admissionDate": "2026-12-16",
+      "status": "Confirmed"
+    }
+  ],
+  "students": [
+    {
+      "id": 1797395861811,
+      "studentId": "PC-861807",
+      "name": "Harshika",
+      "phone": "+91 8728890238",
+      "email": "",
+      "course": "Full Stack Web Development (MERN)",
+      "batch": "FSWD Morning Batch (M26)",
+      "totalFee": 18000,
+      "feePaid": 5400,
+      "feeDue": 12600,
+      "status": "Active",
+      "joinedDate": "2026-12-16"
+    },
+    {
+      "id": 1797395861655,
+      "studentId": "PC-861645",
+      "name": "Harshika",
+      "phone": "+91 8728890238",
+      "email": "",
+      "course": "Full Stack Web Development (MERN)",
+      "batch": "FSWD Morning Batch (M26)",
+      "totalFee": 18000,
+      "feePaid": 5400,
+      "feeDue": 12600,
+      "status": "Active",
+      "joinedDate": "2026-12-16"
+    }
+  ],
+  "feeTransactions": [],
+  "attendance": []
+}
