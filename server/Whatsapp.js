@@ -76,7 +76,6 @@ export async function initWhatsApp() {
   }
 }
 
-// Extract exact last 10 digits for Indian mobile numbers
 function formatJid(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 10) return null;
@@ -113,29 +112,63 @@ export async function sendNewLeadWelcome(phone, leadName, course) {
   return sendWhatsAppMessage(phone, msg);
 }
 
-export async function sendAdmissionConfirmation(phone, studentName, admissionNo, course, batch, paidFee, dueFee) {
-  const formattedPaid = Number(paidFee || 0).toLocaleString('en-IN');
-  const formattedDue = Number(dueFee || 0).toLocaleString('en-IN');
-  const msg =
-    `Admission Confirmed! ✅\n\n` +
-    `Dear *${studentName || 'Student'}*,\n` +
-    `Welcome to *Progressive Careers*! Your admission has been confirmed.\n\n` +
-    `🆔 *Admission No:* ${admissionNo || 'Confirmed'}\n` +
-    `📚 *Course:* ${course || 'Enrolled Program'}\n` +
-    `⏰ *Batch:* ${batch || 'Assigned Cohort'}\n` +
-    `💳 *Fee Paid:* ₹${formattedPaid}\n` +
-    `📌 *Pending Balance:* ₹${formattedDue}\n\n` +
-    `We wish you a great learning journey!`;
-  return sendWhatsAppMessage(phone, msg);
+// Disabled so only the frontend (🎉) Admission Confirmation message is sent
+export async function sendAdmissionConfirmation() {
+  return { success: true, skipped: true };
 }
 
-export async function sendPendingFeeReminder(phone, studentName, course, dueFee) {
-  const formattedDue = Number(dueFee || 0).toLocaleString('en-IN');
+export async function sendPendingFeeReminder(
+  phone,
+  studentName,
+  course,
+  dueFee,
+  totalFee = 0,
+  paidFee = 0,
+  paymentPlan = ''
+) {
+  const total = Number(totalFee || 0);
+  const paid = Number(paidFee || 0);
+  const due = Number(dueFee || 0);
+
+  const formattedTotal = total.toLocaleString('en-IN');
+  const formattedPaid = paid.toLocaleString('en-IN');
+  const formattedDue = due.toLocaleString('en-IN');
+
+  const planLower = String(paymentPlan || '').toLowerCase();
+  let totalInstallments = 1;
+  if (planLower.includes('4') || planLower.includes('monthly emi')) {
+    totalInstallments = 4;
+  } else if (planLower.includes('3')) {
+    totalInstallments = 3;
+  } else if (planLower.includes('2')) {
+    totalInstallments = 2;
+  }
+
+  let installmentLines = '';
+  if (total > 0 && totalInstallments > 1) {
+    const perInstallment = Math.round(total / totalInstallments);
+    const paidCount = Math.min(totalInstallments, Math.floor(paid / perInstallment));
+    const remainingCount = Math.max(0, totalInstallments - paidCount);
+
+    installmentLines =
+      `📋 *Payment Plan:* ${paymentPlan}\n` +
+      `🗓️ *Monthly/Installment Amount:* ₹${perInstallment.toLocaleString('en-IN')}\n` +
+      `✅ *Installments Paid:* ${paidCount} of ${totalInstallments}\n` +
+      `⏳ *Installments Remaining:* ${remainingCount}\n`;
+  } else if (paymentPlan) {
+    installmentLines = `📋 *Payment Plan:* ${paymentPlan}\n`;
+  }
+
   const msg =
     `Fee Reminder 📌\n\n` +
     `Dear *${studentName || 'Student'}*,\n` +
-    `This is a gentle reminder from *Progressive Careers* regarding your pending fee balance of *₹${formattedDue}* for *${course || 'your course'}*.\n\n` +
-    `Kindly clear the pending installment at the earliest.\n— *Accounts Department*`;
+    `This is a gentle reminder from *Progressive Careers* regarding your pending fee for *${course || 'your course'}*.\n\n` +
+    (total > 0 ? `💰 *Total Fee:* ₹${formattedTotal}\n` : '') +
+    (paid > 0 ? `✅ *Fee Paid:* ₹${formattedPaid}\n` : '') +
+    `⚠️ *Pending Balance:* ₹${formattedDue}\n` +
+    installmentLines +
+    `\nKindly clear the pending installment at the earliest.\n— *Accounts Department*`;
+
   return sendWhatsAppMessage(phone, msg);
 }
 
