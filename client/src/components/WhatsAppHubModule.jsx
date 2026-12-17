@@ -118,13 +118,17 @@ export default function WhatsAppHubModule({ data, showToast }) {
   const [recipientGroup, setRecipientGroup] = useState('new-leads'); // 'new-leads' | 'due' | 'students'
   const [leadTempFilter, setLeadTempFilter] = useState('all'); // 'all' | 'hot' | 'warm' | 'cold'
   const [selectedContactPhone, setSelectedContactPhone] = useState('');
-  const [manualPhone, setManualPhone] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState(TEMPLATES[0].id);
   const [messageText, setMessageText] = useState(TEMPLATES[0].body);
   const [sending, setSending] = useState(false);
   const [bulkProgress, setBulkProgress] = useState('');
 
   const getPhone = (item) => String(item?.phone || item?.mobile || item?.contact || '').trim();
+  const getPriorityLabel = (item) => {
+    const p = String(item?.priority || item?.leadPriority || item?.temperature || '').trim();
+    if (!p) return '';
+    return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+  };
 
   // Combine live API leads with props/localStorage fallback
   const mergedLeads = useMemo(() => {
@@ -185,6 +189,16 @@ export default function WhatsAppHubModule({ data, showToast }) {
       : recipientGroup === 'due'
       ? feeDueStudents
       : students;
+
+  // Reset selected contact if it's no longer in the filtered list
+  useEffect(() => {
+    if (
+      selectedContactPhone &&
+      !activeContacts.some((c) => getPhone(c) === selectedContactPhone)
+    ) {
+      setSelectedContactPhone('');
+    }
+  }, [activeContacts, selectedContactPhone]);
 
   const fetchGatewayStatus = async () => {
     try {
@@ -259,10 +273,9 @@ export default function WhatsAppHubModule({ data, showToast }) {
   // Single Send
   const handleSendMessage = async (e) => {
     e.preventDefault();
-    const rawTarget = manualPhone.trim() || selectedContactPhone;
-    const cleanTarget = String(rawTarget || '').replace(/\D/g, '').slice(-10);
+    const cleanTarget = String(selectedContactPhone || '').replace(/\D/g, '').slice(-10);
     if (cleanTarget.length < 10) {
-      if (showToast) showToast('Please select a contact or enter a valid 10-digit number.', 'error');
+      if (showToast) showToast('Please select a contact from the dropdown first.', 'error');
       return;
     }
     if (!messageText.trim()) return;
@@ -277,7 +290,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
       const json = await res.json();
       if (json.success) {
         if (showToast) showToast(`WhatsApp message sent to ${cleanTarget}!`, 'success');
-        setManualPhone('');
       } else {
         if (showToast) showToast(json.error || 'Failed to send message', 'error');
       }
@@ -609,7 +621,9 @@ export default function WhatsAppHubModule({ data, showToast }) {
 
             <div>
               <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1.5">
-                Select Recipient Contact
+                {recipientGroup === 'new-leads'
+                  ? 'Select New Lead Contact'
+                  : 'Select Recipient Contact'}
               </label>
               <select
                 value={selectedContactPhone}
@@ -626,9 +640,11 @@ export default function WhatsAppHubModule({ data, showToast }) {
                 {activeContacts.map((c, idx) => {
                   const dueVal = Number(c.feeDue ?? c.dueFee ?? 0);
                   const ph = getPhone(c);
+                  const pLabel = getPriorityLabel(c);
                   return (
                     <option key={c.id || idx} value={ph}>
                       {c.name || 'Lead'} ({ph})
+                      {recipientGroup === 'new-leads' && pLabel ? ` — ${pLabel}` : ''}
                       {recipientGroup === 'due' ? ` - Due: ₹${dueVal.toLocaleString('en-IN')}` : ''}
                     </option>
                   );
@@ -743,20 +759,6 @@ export default function WhatsAppHubModule({ data, showToast }) {
             </div>
           )}
 
-          {/* Direct 10-Digit Number Input */}
-          <div>
-            <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1.5">
-              Or Enter Any 10-Digit Number Directly (For Quick Testing)
-            </label>
-            <input
-              type="text"
-              value={manualPhone}
-              onChange={(e) => setManualPhone(e.target.value)}
-              placeholder="e.g. 9876543210"
-              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-emerald-500"
-            />
-          </div>
-
           {/* Message Preview */}
           <div>
             <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1.5">
@@ -773,7 +775,7 @@ export default function WhatsAppHubModule({ data, showToast }) {
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={sending || gatewayStatus !== 'CONNECTED'}
+              disabled={sending || !selectedContactPhone || gatewayStatus !== 'CONNECTED'}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all"
             >
               <Send className="w-3.5 h-3.5" />
