@@ -119,4 +119,14 @@ INSERT INTO crm_settings (setting_key, setting_value)
 VALUES ('require_director_withdrawal_approval', 'true')
 ON CONFLICT (setting_key) DO NOTHING;
 
+-- 5. Grant least-privilege runtime access to crm_app_user (when role exists)
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_app_user') THEN
+    GRANT SELECT, INSERT ON TABLE enrollment_financial_adjustments TO crm_app_user;
+    GRANT USAGE, SELECT ON SEQUENCE enrollment_financial_adjustments_id_seq TO crm_app_user;
+    GRANT SELECT ON TABLE crm_settings TO crm_app_user;
+  END IF;
+END $$;
+
 COMMIT;
