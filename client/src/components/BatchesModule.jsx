@@ -19,14 +19,30 @@ export default function BatchesModule({
   const getBatchEnrolled = (batch) => {
     if (!batch) return 0;
     const bName = (batch.name || '').trim().toLowerCase();
+    const hasLoadedRoster = (admissions && admissions.length > 0) || (students && students.length > 0);
+    if (!hasLoadedRoster) {
+      return batch.enrolled || 0;
+    }
+
     const uniqueKeys = new Set();
-    
+    const makeKey = (rec) => {
+      const phone10 = String(rec.phone || '').replace(/\D/g, '').slice(-10);
+      const course = (rec.course || '').trim().toLowerCase();
+      if (phone10) return `p:${phone10}|c:${course}`;
+      const admNo = (rec.admissionNo || rec.admission_no || '').trim().toLowerCase();
+      if (admNo) return `a:${admNo}`;
+      const sid = (rec.studentId || '').trim().toLowerCase();
+      if (sid) return `s:${sid}`;
+      return `n:${String(rec.studentName || rec.name || rec.id || '').trim().toLowerCase()}`;
+    };
+
     (admissions || []).forEach(a => {
+      if (a.student_deleted || a.deleted_at) return;
       const lc = a.lifecycleStatus || 'Active';
       if (['Dropped', 'Completed', 'Transferred'].includes(lc)) return;
       const aBatch = (a.batch || '').trim().toLowerCase();
       if (aBatch && aBatch === bName) {
-        uniqueKeys.add(a.admissionNo || a.admission_no || a.phone || a.studentName || String(a.id));
+        uniqueKeys.add(makeKey(a));
       }
     });
 
@@ -35,14 +51,11 @@ export default function BatchesModule({
       if (['Dropped', 'Completed', 'Transferred'].includes(lc)) return;
       const sBatch = (s.batch || '').trim().toLowerCase();
       if (sBatch && sBatch === bName) {
-        uniqueKeys.add(s.admissionNo || s.admission_no || s.studentId || s.phone || s.name || String(s.id));
+        uniqueKeys.add(makeKey(s));
       }
     });
 
-    if (typeof batch.enrolled === 'number' && batch.enrolled >= 0 && uniqueKeys.size === 0) {
-      return batch.enrolled;
-    }
-    return uniqueKeys.size > 0 ? Math.max(batch.enrolled || 0, uniqueKeys.size) : (batch.enrolled || 0);
+    return uniqueKeys.size;
   };
 
   const filteredBatches = batches.filter(b => {
