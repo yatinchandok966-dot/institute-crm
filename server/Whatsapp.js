@@ -206,4 +206,5 @@ export async function logoutWhatsApp() {
     setTimeout(() => initWhatsApp(), 1000);
   }
   return { success: true };
+  
 }
