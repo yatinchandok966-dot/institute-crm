@@ -787,6 +787,18 @@ export function getLeadPriorityCourseDelayDays(priority) {
   return LEAD_PRIORITY_COURSE_DELAY_DAYS[key] || null;
 }
 
+/**
+ * Compute default follow-up datetime (`YYYY-MM-DDT11:00`) from lead priority:
+ * Hot = +2 days, Warm = +4 days, Cold = +14 days (using IST calendar date).
+ */
+export function getAutoFollowUpDateTime(priority = 'Warm', now = new Date()) {
+  const days = getLeadPriorityCourseDelayDays(priority) ?? LEAD_PRIORITY_COURSE_DELAY_DAYS.warm;
+  const todayYmd = getTodayISTDateStr(now);
+  const [y, m, d] = todayYmd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.toISOString().slice(0, 10)}T11:00`;
+}
+
 export function evaluateLeadPriorityCourseEligibility(leadRow, nowMs = Date.now()) {
   if (!leadRow || leadRow.deleted_at || leadRow.converted_at) {
     return { eligible: false };

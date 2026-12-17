@@ -156,7 +156,6 @@ app.use('/api', (req, res, next) => {
   return requireAuth(req, res, () =>
     apiLimiter(req, res, () =>
       requireCsrf(req, res, () => {
-        // Role-based access control matrix
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
@@ -231,7 +230,7 @@ app.post('/api/whatsapp/send', async (req, res) => {
 });
 
 app.post('/api/whatsapp/remind-fee', async (req, res) => {
-  const { phone, studentName, course, dueFee } = req.body || {};
+  const { phone, studentName, course, dueFee, totalFee, paidFee, paymentPlan } = req.body || {};
   if (!phone || !dueFee) {
     return res.status(400).json({ success: false, error: 'Phone and dueFee are required' });
   }
@@ -242,7 +241,15 @@ app.post('/api/whatsapp/remind-fee', async (req, res) => {
       error: 'WhatsApp Web gateway is unavailable in serverless mode.',
     });
   }
-  const result = await wa.sendPendingFeeReminder(phone, studentName, course, dueFee);
+  const result = await wa.sendPendingFeeReminder(
+    phone,
+    studentName,
+    course,
+    dueFee,
+    totalFee,
+    paidFee,
+    paymentPlan
+  );
   if (!result?.success) return res.status(400).json(result);
   return res.json({ success: true, message: 'Fee reminder sent via WhatsApp' });
 });
@@ -304,7 +311,6 @@ const cleanupDuplicateLeads = async (req = null) => {
       AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
     `);
 
-    // Strictly remove any active leads that have already been converted into confirmed admissions
     await dbQuery(req, `
       DELETE FROM leads
       WHERE deleted_at IS NULL
@@ -322,208 +328,6 @@ const cleanupDuplicateLeads = async (req = null) => {
     `).catch(() => null);
   } catch (err) {
     console.warn('Cleanup duplicate leads warning:', err.message);
-  }
-};
-
-const syncAdmissionsAndStudents = async (req = null) => {
-  try {
-    const adms = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE');
-    for (const adm of adms.rows) {
-      const cleanPhone = adm.phone ? String(adm.phone).replace(/\D/g, '').slice(-10) : '';
-      const stuCheck = await dbQuery(req, 
-        `SELECT id FROM students
-         WHERE admission_no = $1
-            OR (phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
-         LIMIT 1`,
-        [adm.admission_no, cleanPhone]
-      );
-
-      if (stuCheck.rows.length === 0) {
-        const stuCount = await dbQuery(req, 'SELECT COUNT(*) FROM students');
-        const seq = String(Number(stuCount.rows[0].count) + 1).padStart(4, '0');
-        const studentCode = `STU-2026-${seq}`;
-        const nameParts = (adm.student_name || 'Student').trim().split(' ');
-        const firstName = nameParts[0];
-        const lastName = nameParts.slice(1).join(' ') || '';
-
-        const insRes = await dbQuery(req, 
-          `INSERT INTO students (
-             student_id_code, first_name, last_name, email, phone,
-             guardian_name, guardian_phone, address, admission_no, course, date, enrollment_status
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           ON CONFLICT DO NOTHING
-           RETURNING id`,
-          [
-            studentCode,
-            firstName,
-            lastName,
-            adm.email || `${studentCode.toLowerCase()}@institute.local`,
-            adm.phone || cleanPhone,
-            adm.guardian_name || '',
-            adm.guardian_phone || '',
-            adm.address || '',
-            adm.admission_no,
-            adm.course || null,
-            adm.admission_date || new Date().toISOString().split('T')[0],
-            'Active'
-          ]
-        );
-
-        const newId = insRes.rows[0]?.id;
-        if (newId) {
-          let courseId = null;
-          let batchId = null;
-          if (adm.course) {
-            const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
-            courseId = cRes.rows[0]?.id || null;
-          }
-          if (adm.batch) {
-            const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
-            batchId = bRes.rows[0]?.id || null;
-          }
-          const totalFee = Number(adm.total_course_fee) || 0;
-          const discount = Number(adm.discount) || 0;
-          const paidFee = Number(adm.admission_fee_paid) || 0;
-          const dueFee = Math.max(0, totalFee - discount - paidFee);
-
-          await dbQuery(req, 
-            `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [
-              newId,
-              courseId,
-              batchId,
-              totalFee,
-              discount,
-              paidFee,
-              dueFee,
-              adm.admission_date || new Date().toISOString().split('T')[0],
-              dueFee === 0 ? 'Enrolled' : 'Fee Pending'
-            ]
-          );
-        }
-      } else {
-        const studentId = stuCheck.rows[0].id;
-        const nameParts = (adm.student_name || '').trim().split(/\s+/).filter(Boolean);
-        const fName = nameParts[0] || '';
-        const lName = nameParts.slice(1).join(' ') || '';
-        await dbQuery(req, 
-          `UPDATE students
-           SET admission_no = COALESCE(admission_no, $1),
-               first_name = CASE WHEN $3 <> '' THEN $3 ELSE first_name END,
-               last_name = CASE WHEN $4 <> '' THEN $4 ELSE last_name END,
-               course = COALESCE(NULLIF(course, ''), NULLIF($5, '')),
-               date = COALESCE($6::date, date)
-           WHERE id = $2`,
-          [adm.admission_no, studentId, fName, lName, adm.course || '', adm.admission_date || null]
-        );
-
-        let courseId = null;
-        let batchId = null;
-        if (adm.course) {
-          const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [adm.course]);
-          courseId = cRes.rows[0]?.id || null;
-        }
-        if (adm.batch) {
-          const bRes = await dbQuery(req, 'SELECT id FROM batches WHERE batch_name = $1 LIMIT 1', [adm.batch]);
-          batchId = bRes.rows[0]?.id || null;
-        }
-        const totalFee = Number(adm.total_course_fee) || 0;
-        const discount = Number(adm.discount) || 0;
-        const paidFee = Number(adm.admission_fee_paid) || 0;
-        const dueFee = Math.max(0, totalFee - discount - paidFee);
-
-        const enrollCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [studentId]);
-        if (enrollCheck.rows.length > 0) {
-          await dbQuery(req, 
-            `UPDATE enrollments SET
-               course_id = COALESCE($1, course_id),
-               batch_id = COALESCE($2, batch_id),
-               total_fee = $3,
-               discount = $4,
-               paid_fee = $5,
-               due_fee = $6
-             WHERE student_id = $7`,
-            [courseId, batchId, totalFee, discount, paidFee, dueFee, studentId]
-          );
-        } else {
-          await dbQuery(req, 
-            `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, enrollment_date, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [studentId, courseId, batchId, totalFee, discount, paidFee, dueFee, adm.admission_date || new Date().toISOString().split('T')[0], dueFee === 0 ? 'Enrolled' : 'Fee Pending']
-          );
-        }
-      }
-    }
-
-    await dbQuery(req, `
-      UPDATE enrollments e
-      SET course_id = sub.cid
-      FROM (
-        SELECT e2.id AS eid, c.id AS cid
-        FROM enrollments e2
-        JOIN students s ON e2.student_id = s.id
-        JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
-        JOIN courses c ON LOWER(TRIM(c.name)) = LOWER(TRIM(a.course))
-        WHERE e2.course_id IS NULL
-      ) sub
-      WHERE e.id = sub.eid
-    `).catch(e => console.warn('Backfill course_id warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE enrollments e
-      SET batch_id = sub.bid
-      FROM (
-        SELECT e2.id AS eid, b.id AS bid
-        FROM enrollments e2
-        JOIN students s ON e2.student_id = s.id
-        JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
-        JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(a.batch))
-        WHERE e2.batch_id IS NULL
-      ) sub
-      WHERE e.id = sub.eid
-    `).catch(e => console.warn('Backfill batch_id warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE students s
-      SET course = sub.resolved_course
-      FROM (
-        SELECT s2.id AS sid, COALESCE(c.name, a.course) AS resolved_course
-        FROM students s2
-        LEFT JOIN enrollments e ON e.student_id = s2.id
-        LEFT JOIN courses c ON e.course_id = c.id
-        LEFT JOIN admissions a ON (s2.admission_no = a.admission_no OR (s2.phone IS NOT NULL AND s2.phone <> '' AND s2.phone = a.phone))
-        WHERE (s2.course IS NULL OR TRIM(s2.course) = '')
-          AND COALESCE(c.name, a.course) IS NOT NULL
-          AND TRIM(COALESCE(c.name, a.course)) <> ''
-      ) sub
-      WHERE s.id = sub.sid
-    `).catch(e => console.warn('Backfill students.course warning:', e.message));
-
-    await dbQuery(req, `
-      UPDATE students s
-      SET date = sub.resolved_date
-      FROM (
-        SELECT s2.id AS sid,
-               COALESCE(a.admission_date, s2.date, e.enrollment_date, s2.created_at::date, CURRENT_DATE) AS resolved_date
-        FROM students s2
-        LEFT JOIN enrollments e ON e.student_id = s2.id
-        LEFT JOIN LATERAL (
-          SELECT admission_date
-          FROM admissions
-          WHERE admission_no = s2.admission_no
-             OR (s2.phone IS NOT NULL AND s2.phone <> '' AND phone = s2.phone)
-          ORDER BY (admission_no = s2.admission_no) DESC, id DESC
-          LIMIT 1
-        ) a ON true
-        WHERE (a.admission_date IS NOT NULL AND s2.date IS DISTINCT FROM a.admission_date)
-           OR s2.date IS NULL
-      ) sub
-      WHERE s.id = sub.sid
-    `).catch(e => console.warn('Sync students.date warning:', e.message));
-  } catch (err) {
-    console.warn('Sync admissions to students warning:', err.message);
   }
 };
 
@@ -2985,7 +2789,7 @@ app.post('/api/admissions', async (req, res) => {
       action: 'admission_created',
       entityType: 'admissions',
       entityId: admRow?.id,
-      changes: { admissionNo: admRow?.admission_no, course, netFee, paidNow: numPaid },
+      changes: { admissionNo: admRow?.admission_no, course, netFee: numNetFee, paidNow: numPaid },
       req,
     });
 
@@ -3081,10 +2885,7 @@ app.post('/api/admissions', async (req, res) => {
       }
     }
 
-    // Auto-send WhatsApp Admission Confirmation
-    getWhatsAppModule()
-      .then((wa) => wa?.sendAdmissionConfirmation?.(phone, studentName, admissionNo, course, batch, numPaid, numDue))
-      .catch(() => null);
+    // (WhatsApp Admission Confirmation is sent from App.jsx only, to prevent duplicate messages)
 
     const formattedAdm = {
       id: admRow.id,
@@ -3134,9 +2935,7 @@ app.post('/api/admissions', async (req, res) => {
     const numDue = Math.max(0, numNetFee - numPaid);
     const admissionNo = req.body.admissionNo || `ADM-2026-${nextSeq}`;
 
-    getWhatsAppModule()
-      .then((wa) => wa?.sendAdmissionConfirmation?.(phone, studentName, admissionNo, course, batch, numPaid, numDue))
-      .catch(() => null);
+    // (WhatsApp Admission Confirmation is sent from App.jsx only, to prevent duplicate messages)
 
     const fallbackAdm = {
       id: Date.now(),
@@ -3629,75 +3428,6 @@ app.put('/api/students/:id', async (req, res) => {
               : 'Overdue'
     };
 
-    if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
-      try {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const fileData = JSON.parse(raw);
-        if (Array.isArray(fileData.students)) {
-          let found = false;
-          fileData.students = fileData.students.map(s => {
-            const matches =
-              String(s.id) === String(paramId) ||
-              String(s.id) === String(studentDbId) ||
-              s.studentId === studentCode ||
-              s.studentId === paramId ||
-              (effectiveAdmissionNo && s.admissionNo === effectiveAdmissionNo) ||
-              (cleanPhone && s.phone && String(s.phone).replace(/\D/g, '').slice(-10) === cleanPhone);
-            if (matches) {
-              found = true;
-              return {
-                ...s,
-                name: effectiveName,
-                firstName,
-                lastName,
-                email: cleanEmail || s.email,
-                phone: cleanPhone,
-                guardian: effectiveGuardian || s.guardian,
-                guardianPhone: cleanGuardianPhone || s.guardianPhone,
-                address: effectiveAddress || s.address,
-                dob: effectiveDob || s.dob,
-                gender: effectiveGender || s.gender,
-                qualification: effectiveQualification || s.qualification,
-                college: effectiveCollege || s.college,
-                passingYear: cleanPassingYear || s.passingYear,
-                admissionNo: effectiveAdmissionNo || s.admissionNo,
-                status: effectiveStatus,
-                course: course || s.course,
-                batch: batch || s.batch
-              };
-            }
-            return s;
-          });
-          if (!found) {
-            fileData.students.unshift({
-              id: studentDbId || Date.now(),
-              studentId: studentCode,
-              name: effectiveName,
-              firstName,
-              lastName,
-              email: cleanEmail,
-              phone: cleanPhone,
-              guardian: effectiveGuardian,
-              guardianPhone: cleanGuardianPhone,
-              address: effectiveAddress,
-              dob: effectiveDob,
-              gender: effectiveGender,
-              qualification: effectiveQualification,
-              college: effectiveCollege,
-              passingYear: cleanPassingYear,
-              admissionNo: effectiveAdmissionNo,
-              status: effectiveStatus,
-              course: course || 'Full Stack Web Development (MERN)',
-              batch: batch || 'General Cohort'
-            });
-          }
-          fs.writeFileSync(DATA_FILE, JSON.stringify(fileData, null, 2));
-        }
-      } catch (fileErr) {
-        console.warn('Could not update data_store.json on student update:', fileErr.message);
-      }
-    }
-
     const prevStu = checkStu.rows[0] || null;
     const isNewStudent = !prevStu;
     const keyAcademicChanged =
@@ -3789,23 +3519,6 @@ app.delete('/api/students/:id', async (req, res) => {
     } catch (dbErr) {
       console.error('PostgreSQL student delete error:', dbErr.message);
       return res.status(500).json({ success: false, error: 'Failed to delete student' });
-    }
-
-    if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
-      try {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const data = JSON.parse(raw);
-        if (Array.isArray(data.students)) {
-          data.students = data.students.filter(s =>
-            String(s.id) !== String(paramId) &&
-            String(s.studentId) !== String(paramId) &&
-            String(s.admissionNo) !== String(paramId)
-          );
-          fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-        }
-      } catch (fileErr) {
-        console.warn('Could not update data_store.json on student delete:', fileErr.message);
-      }
     }
 
     res.json({
@@ -4097,162 +3810,7 @@ app.post('/api/fees', async (req, res) => {
     res.status(201).json({ success: true, receipt: result.rows[0], remainingDue: afterDue });
   } catch (err) {
     console.error('Fee payment error:', err.message);
-    const failedStudentName = (resolvedStudent?.student_name || studentName || '').trim();
-    if (failedStudentName) {
-      await createNotification({
-        type: 'payment',
-        title: `Payment failed for ${failedStudentName}`,
-        description: `Could not record payment of ₹${formatINR(numAmount)}: ${err.message}`,
-        category: 'Fees & Payment',
-        related_id: resolvedStudent?.student_db_id || null,
-        entity_type: 'fee',
-        metadata: {
-          studentId: resolvedStudent?.student_db_id || null,
-          studentIdCode: resolvedStudent?.student_id_code || (studentId ? String(studentId) : ''),
-          studentName: failedStudentName,
-          amount: numAmount,
-          mode: mode || 'UPI',
-          status: 'Failed'
-        }
-      }).catch(() => null);
-    }
     res.status(500).json({ success: false, error: 'Failed to record fee payment' });
-  }
-});
-
-app.post('/api/fees/reversal', requireRole('director'), async (req, res) => {
-  try {
-    const { referencePaymentId, reason } = req.body || {};
-    const refId = parseInt(referencePaymentId, 10);
-    if (!Number.isInteger(refId) || refId <= 0) {
-      return res.status(400).json({ success: false, error: 'Valid referencePaymentId is required' });
-    }
-    if (!reason || String(reason).trim().length < 3) {
-      return res.status(400).json({ success: false, error: 'A reversal reason is required' });
-    }
-
-    const origRes = await dbQuery(
-      req,
-      'SELECT * FROM fee_payments WHERE id = $1 LIMIT 1',
-      [refId]
-    );
-    const orig = origRes.rows[0];
-    if (!orig) {
-      return res.status(404).json({ success: false, error: 'Original payment not found' });
-    }
-    if (orig.entry_type === 'REVERSAL') {
-      return res.status(400).json({ success: false, error: 'Cannot reverse a reversal entry' });
-    }
-
-    const existingRev = await dbQuery(
-      req,
-      "SELECT id FROM fee_payments WHERE reference_payment_id = $1 AND entry_type = 'REVERSAL' LIMIT 1",
-      [refId]
-    );
-    if (existingRev.rows.length > 0) {
-      return res.status(409).json({ success: false, error: 'This payment has already been reversed' });
-    }
-
-    const reversalAmount = -Math.abs(Number(orig.fees_paid ?? orig.amount ?? 0));
-    const reversalReceipt = `REV-${orig.receipt_no}-${Date.now().toString().slice(-4)}`;
-
-    let updatedPaidAfterReversal = Math.max(0, Number(orig.fees_paid) + reversalAmount);
-    let updatedRemainingAfterReversal = Number(orig.remaining_fees || 0) + Math.abs(reversalAmount);
-    if (orig.enrollment_id) {
-      const revUpdRes = await dbQuery(
-        req,
-        `UPDATE enrollments
-         SET paid_fee = GREATEST(0, paid_fee + $1),
-             due_fee = due_fee + ABS($1),
-             status = 'Fee Pending'
-         WHERE id = $2
-         RETURNING paid_fee, due_fee`,
-        [reversalAmount, orig.enrollment_id]
-      );
-      if (revUpdRes.rows[0]) {
-        updatedPaidAfterReversal = Number(revUpdRes.rows[0].paid_fee);
-        updatedRemainingAfterReversal = Number(revUpdRes.rows[0].due_fee);
-      }
-    }
-
-    const revRes = await dbQuery(
-      req,
-      `UPDATE fee_payments
-       SET fees_paid = $1,
-           remaining_fees = $2,
-           notes = $3,
-           payment_date = now()
-       WHERE id = $4
-       RETURNING *`,
-      [
-        updatedPaidAfterReversal,
-        updatedRemainingAfterReversal,
-        `REVERSED (${reversalReceipt}): ${String(reason).trim().slice(0, 450)}`,
-        orig.id
-      ]
-    );
-
-    if (orig.enrollment_id) {
-      await syncEnrollmentFeeNotificationsById(orig.enrollment_id);
-    }
-
-    try {
-      const stuLookup = orig.enrollment_id
-        ? await dbQuery(
-            req,
-            `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-                    COALESCE(NULLIF(s.email, ''), a.email) AS email,
-                    COALESCE(NULLIF(s.course, ''), a.course) AS course
-             FROM enrollments e
-             JOIN students s ON e.student_id = s.id
-             LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
-             WHERE e.id = $1 LIMIT 1`,
-            [orig.enrollment_id]
-          )
-        : orig.student_id_code_snapshot
-          ? await dbQuery(
-              req,
-              `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-                      COALESCE(NULLIF(s.email, ''), a.email) AS email,
-                      COALESCE(NULLIF(s.course, ''), a.course) AS course
-               FROM students s
-               LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
-               WHERE s.student_id_code = $1 LIMIT 1`,
-              [orig.student_id_code_snapshot]
-            )
-          : { rows: [] };
-      const st = stuLookup.rows[0];
-      const targetEmail = st?.email || '';
-      if (isDeliverableEmail(targetEmail)) {
-        await sendStudentFeeReversalEmail({
-          toEmail: targetEmail,
-          studentName: st?.name || orig.student_name_snapshot || 'Student',
-          studentIdCode: st?.student_id_code || orig.student_id_code_snapshot || '',
-          receiptNo: orig.receipt_no,
-          reversedAmount: reversalAmount,
-          remainingDue: updatedRemainingAfterReversal,
-          reason,
-          course: st?.course || orig.course_snapshot || '',
-          studentId: st?.id || orig.student_id_code_snapshot,
-        });
-      }
-    } catch (emailErr) {
-      console.warn('Fee reversal email warning:', emailErr.message);
-    }
-
-    await recordAudit(pool, {
-      actor: req.user,
-      action: 'fee_payment_reversed',
-      entityType: 'fee_payments',
-      entityId: revRes.rows[0]?.id,
-      changes: { referencePaymentId: orig.id, reversalReceipt, amount: reversalAmount, reason },
-      req,
-    });
-
-    return res.status(201).json({ success: true, reversal: revRes.rows[0] });
-  } catch (err) {
-    console.error('Fee reversal error:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to reverse fee payment' });
   }
 });
 
@@ -4572,7 +4130,6 @@ app.delete('/api/notifications/:id', async (req, res) => {
     res.status(500).json({ success: false, error: 'Failed to delete notification' });
   }
 });
-// ----- End Notification Router -----
 
 app.use((err, req, res, _next) => {
   if (err?.message === 'Origin not allowed by CORS') {

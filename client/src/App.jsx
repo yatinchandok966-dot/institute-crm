@@ -463,7 +463,7 @@ export default function App() {
     }
   }, [authState.user]);
 
-  // Handlers for Leads
+  // Handlers for Leads (WhatsApp welcome is sent automatically by backend server.js)
   const handleLeadCreated = async (newLead) => {
     const res = await apiFetch('/api/leads', {
       method: 'POST',
@@ -475,17 +475,6 @@ export default function App() {
       throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
     const leadToAdd = data.lead || newLead;
-
-    if (leadToAdd?.phone) {
-      const msg =
-        `Hello ${leadToAdd.name || 'Student'}, welcome to Progressive Careers! ` +
-        `We have reserved your seat for the upcoming practical demo session for the ${leadToAdd.course || 'selected'} program. Please confirm if this time suits you.`;
-      apiFetch('/api/whatsapp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: leadToAdd.phone, message: msg })
-      }).catch(() => null);
-    }
 
     setInstituteData((prev) => {
       const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
@@ -602,45 +591,31 @@ export default function App() {
       .catch(() => null);
   };
 
-  // const handleUpdateLeadPriority = (leadId, priority) => {
-  //   setInstituteData(prev => ({
-  //     ...prev,
-  //     recentLeads: prev.recentLeads.map(l => (l.id === leadId ? { ...l, priority } : l))
-  //   }));
-  //   apiFetch(`/api/leads/${leadId}`, {
-  //     method: 'PUT',
-  //     headers: { 'Content-Type': 'application/json' },
-  //     body: JSON.stringify({ priority })
-  //   }).catch(() => null);
-  // };
-
   const handleUpdateLeadPriority = (leadId, newPriority, nextFollowUpDate) => {
-  // 1. Optimistic update — use instituteData, not setLeads
-  setInstituteData((prev) => ({
-    ...prev,
-    recentLeads: (prev.recentLeads || []).map((l) =>
-      l.id === leadId
-        ? {
-            ...l,
-            priority: newPriority,
-            ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
-          }
-        : l
-    ),
-  }));
+    setInstituteData((prev) => ({
+      ...prev,
+      recentLeads: (prev.recentLeads || []).map((l) =>
+        l.id === leadId
+          ? {
+              ...l,
+              priority: newPriority,
+              ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+            }
+          : l
+      ),
+    }));
 
-  // 2. Persist to Postgres (this is what makes the follow-up survive reload)
-  apiFetch(`/api/leads/${leadId}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      priority: newPriority,
-      ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
-    }),
-  })
-    .then(() => triggerNotificationsRefresh())
-    .catch(() => null);
-};
+    apiFetch(`/api/leads/${leadId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        priority: newPriority,
+        ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+      }),
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch(() => null);
+  };
 
   const handleAddLeadNote = (leadId, note) => {
     setInstituteData(prev => ({
@@ -772,6 +747,7 @@ export default function App() {
       feeTotal: safeTotal,
       feePaid: safePaid,
       feeDue: safeDue,
+      paymentPlan: safeAdmission.paymentPlan || '',
       feeStatus: safeDue === 0 ? 'Paid' : 'Partial',
       attendance: 100,
       status: 'Active'
@@ -1055,13 +1031,13 @@ export default function App() {
     }
   };
 
-  // Fees Module: Sends ONLY Pending Fee Reminder when balance is due
+  // Fees Module: Sends Pending Fee Reminder WITH Monthly Installment breakdown when balance is due
   const handlePaymentRecorded = (newReceipt) => {
     const rName = (newReceipt.studentName || newReceipt.student_name || newReceipt.name || '').trim();
     const rStuId = newReceipt.studentId || newReceipt.student_id || '';
     const paidNow = Number(newReceipt.amount || 0);
 
-    // Find student in students OR admissions list to get exact phone & pending fee
+    // Find student in students OR admissions list to get exact phone, fee & payment plan
     const matchedStu = (instituteData.students || []).find(
       (s) =>
         (rStuId && (s.studentId === rStuId || s.admissionNo === rStuId)) ||
@@ -1075,6 +1051,7 @@ export default function App() {
 
     const receiptPhone = newReceipt.phone || matchedStu?.phone || matchedAdm?.phone || '';
     const courseName = newReceipt.course || matchedStu?.course || matchedAdm?.course || '';
+    const paymentPlan = matchedAdm?.paymentPlan || matchedStu?.paymentPlan || newReceipt.paymentPlan || '';
 
     const totalFee = Number(
       matchedStu?.totalFee ?? matchedStu?.feeTotal ?? matchedAdm?.totalFee ?? matchedAdm?.totalCourseFee ?? 0
@@ -1082,8 +1059,9 @@ export default function App() {
     const prevPaid = Number(
       matchedStu?.feePaid ?? matchedAdm?.paidFee ?? matchedAdm?.admissionFeePaid ?? 0
     );
+    const newPaidTotal = prevPaid + paidNow;
     const updatedDue = totalFee > 0
-      ? Math.max(0, totalFee - (prevPaid + paidNow))
+      ? Math.max(0, totalFee - newPaidTotal)
       : Math.max(0, Number(matchedStu?.feeDue ?? matchedAdm?.dueFee ?? matchedAdm?.feeDue ?? 0) - paidNow);
 
     setInstituteData((prev) => {
@@ -1154,19 +1132,20 @@ export default function App() {
       };
     });
 
-    // Send Pending Fee Reminder WhatsApp whenever balance > 0
+    // Send Pending Fee Reminder with Monthly Installment breakdown via backend route
     if (receiptPhone && updatedDue > 0) {
-      const pendingMsg =
-        `Fee Reminder 📌\n\n` +
-        `Dear *${rName || 'Student'}*,\n` +
-        `This is a gentle reminder from *Progressive Careers* regarding your pending fee balance of *₹${updatedDue.toLocaleString('en-IN')}*` +
-        `${courseName ? ` for *${courseName}*` : ''}.\n\n` +
-        `Please clear the remaining balance at your earliest convenience. Thank you!`;
-
-      apiFetch('/api/whatsapp/send', {
+      apiFetch('/api/whatsapp/remind-fee', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: receiptPhone, message: pendingMsg })
+        body: JSON.stringify({
+          phone: receiptPhone,
+          studentName: rName || 'Student',
+          course: courseName,
+          dueFee: updatedDue,
+          totalFee,
+          paidFee: newPaidTotal,
+          paymentPlan
+        })
       }).catch(() => null);
     }
 
@@ -1792,6 +1771,7 @@ export default function App() {
       case "whatsapp":
         return (
           <WhatsAppHubModule
+            data={instituteData}
             leads={instituteData.recentLeads}
             students={instituteData.students}
           />
