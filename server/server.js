@@ -41,7 +41,8 @@ import {
   isConvertedLeadStatus,
   isTerminalLeadStatus,
   formatINR,
-  toISTDateStr
+  toISTDateStr,
+  getAutoFollowUpDateTime
 } from './notificationHelper.js';
 
 dotenv.config();
@@ -1135,7 +1136,12 @@ app.post('/api/leads', async (req, res) => {
   const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
   const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
   const priority = isStaff ? String(req.body?.priority || 'Warm').slice(0, 20) : 'Warm';
-  const nextFollowUpDate = isStaff ? req.body?.nextFollowUpDate || null : null;
+  const rawFollowUpDate = typeof req.body?.nextFollowUpDate === 'string'
+    ? req.body.nextFollowUpDate.trim()
+    : req.body?.nextFollowUpDate;
+  const nextFollowUpDate = isStaff
+    ? (rawFollowUpDate || getAutoFollowUpDateTime(priority))
+    : getAutoFollowUpDateTime('Warm');
 
   if (!name || !phone) {
     return res.status(400).json({ success: false, error: 'Name and Phone are required' });
