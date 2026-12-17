@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { COUNTRY_CODES, splitPhoneAndCountryCode, formatPhoneWithCountryCode } from '../utils/phone';
+import { getAutoFollowUpDateTime } from '../utils/followUp';
 import {
   X,
   UserPlus,
@@ -25,28 +26,6 @@ import {
   LEAD_PIPELINE_STAGES,
   LEAD_PRIORITIES
 } from '../data/constants';
-
-// Auto follow-up scheduler: Hot = 2 days, Warm = 4 days, Cold = 14 days
-// Preserves the time from `existingDate` if valid, otherwise defaults to 11:00 AM.
-// Returns a local `YYYY-MM-DDTHH:MM` string suitable for <input type="datetime-local">.
-const getAutoFollowUpDateTime = (priority, existingDate) => {
-  const days = priority === 'Hot' ? 2 : priority === 'Warm' ? 4 : 14;
-  const base = new Date();
-  base.setDate(base.getDate() + days);
-
-  let hour = 11, minute = 0;
-  if (existingDate) {
-    const parsed = new Date(existingDate);
-    if (!isNaN(parsed.getTime())) {
-      hour = parsed.getHours();
-      minute = parsed.getMinutes();
-    }
-  }
-  base.setHours(hour, minute, 0, 0);
-
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}T${pad(base.getHours())}:${pad(base.getMinutes())}`;
-};
 
 export default function NewLeadModal({
   isOpen,

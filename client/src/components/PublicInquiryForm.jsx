@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { School, CheckCircle2, Send, Check, ChevronDown } from 'lucide-react';
 import { COUNTRY_CODES, formatPhoneWithCountryCode } from '../utils/phone';
+import { getAutoFollowUpDateTime } from '../utils/followUp';
 
 const TIMING_OPTIONS = [
   { value: 'Morning (09:00 AM - 11:30 AM)', label: 'Morning (09:00 AM - 11:30 AM)' },
@@ -162,6 +163,8 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       source: 'QR Code (Campus Reception)',
       status: 'New Inquiry',
       counselor: 'Admissions Desk',
+      priority: 'Warm',
+      nextFollowUpDate: getAutoFollowUpDateTime('Warm'),
       followUp: 'Pending Counselor Call',
       notes: `Timing: ${formData.timing} | Background: ${formData.qualification} ${formData.notes ? '| Message: ' + formData.notes : ''}`
     };

@@ -17,6 +17,7 @@ import {
 import {
   getLeadPriorityCourseDelayDays,
   evaluateLeadPriorityCourseEligibility,
+  getAutoFollowUpDateTime,
 } from '../notificationHelper.js';
 import {
   DEFAULT_CRM_EMAIL_TEMPLATES,
@@ -305,4 +306,13 @@ test('Bulk email CRM templates and placeholder interpolation work cleanly', () =
   assert.ok(renderedBody.includes('Hi Arshika,'));
   assert.ok(renderedBody.includes('MERN Stack'));
   assert.ok(renderedBody.includes('Admission Desk'));
+});
+
+test('getAutoFollowUpDateTime schedules Hot=+2d, Warm=+4d, Cold=+14d at 11:00 IST', () => {
+  // 2026-12-17T10:00:00+05:30 -> IST date is 2026-12-17
+  const now = new Date('2026-12-17T04:30:00.000Z');
+  assert.equal(getAutoFollowUpDateTime('Hot', now), '2026-12-19T11:00');
+  assert.equal(getAutoFollowUpDateTime('Warm', now), '2026-12-21T11:00');
+  assert.equal(getAutoFollowUpDateTime('Cold', now), '2026-12-31T11:00');
+  assert.equal(getAutoFollowUpDateTime(undefined, now), '2026-12-21T11:00');
 });
