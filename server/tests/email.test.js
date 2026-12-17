@@ -18,6 +18,8 @@ import {
   getLeadPriorityCourseDelayDays,
   evaluateLeadPriorityCourseEligibility,
   getAutoFollowUpDateTime,
+  isConvertedLeadStatus,
+  isTerminalLeadStatus,
 } from '../notificationHelper.js';
 import {
   DEFAULT_CRM_EMAIL_TEMPLATES,
@@ -315,4 +317,12 @@ test('getAutoFollowUpDateTime schedules Hot=+2d, Warm=+4d, Cold=+14d at 11:00 IS
   assert.equal(getAutoFollowUpDateTime('Warm', now), '2026-12-21T11:00');
   assert.equal(getAutoFollowUpDateTime('Cold', now), '2026-12-31T11:00');
   assert.equal(getAutoFollowUpDateTime(undefined, now), '2026-12-21T11:00');
+});
+
+test('Converted vs Converted / Lost status helpers behave accurately', () => {
+  assert.equal(isConvertedLeadStatus('Lead Confirmed (Admitted)'), true);
+  assert.equal(isConvertedLeadStatus('Converted / Lost'), false);
+  assert.equal(isTerminalLeadStatus('Lead Confirmed (Admitted)'), true);
+  assert.equal(isTerminalLeadStatus('Converted / Lost'), true);
+  assert.equal(isTerminalLeadStatus('Follow-up Required'), false);
 });

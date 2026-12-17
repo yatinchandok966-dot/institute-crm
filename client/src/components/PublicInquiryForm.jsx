@@ -161,7 +161,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       email: cleanEmail,
       course: formData.course,
       source: 'QR Code (Campus Reception)',
-      status: 'New Inquiry',
+      status: 'New',
       counselor: 'Admissions Desk',
       priority: 'Warm',
       nextFollowUpDate: getAutoFollowUpDateTime('Warm'),

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
-export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadRestored }) {
+export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadRestored, onLeadPermanentlyDeleted }) {
   const isDirector = userRole === 'director';
   const [deletedLeads, setDeletedLeads] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -119,6 +119,9 @@ export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadR
         return;
       }
       setDeletedLeads((prev) => prev.filter((item) => item.id !== target.id));
+      if (onLeadPermanentlyDeleted) {
+        onLeadPermanentlyDeleted(target);
+      }
     } catch {
       setError('Network error while deleting lead permanently');
     } finally {

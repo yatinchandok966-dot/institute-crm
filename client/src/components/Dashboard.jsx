@@ -1,4 +1,5 @@
 import React from 'react';
+import { isConvertedLeadStatus } from '../data/constants';
 import {
   GraduationCap,
   UserPlus,
@@ -81,8 +82,9 @@ export default function Dashboard({
     ? admissionsList.length
     : Number(stats.confirmedAdmissions || 0);
 
-  const conversionPct = (totalLeadsCount + confirmedAdmissionsCount) > 0
-    ? `${Math.round((confirmedAdmissionsCount / (totalLeadsCount + confirmedAdmissionsCount)) * 100)}% conv.`
+  const unconvertedLeadsList = leadsList.filter(l => !isConvertedLeadStatus(l?.status));
+  const conversionPct = (unconvertedLeadsList.length + confirmedAdmissionsCount) > 0
+    ? `${Math.round((confirmedAdmissionsCount / (unconvertedLeadsList.length + confirmedAdmissionsCount)) * 100)}% conv.`
     : '0% conv.';
 
   // Real-time Fee Calculations from active students & stats
@@ -926,10 +928,10 @@ export default function Dashboard({
             </div>
 
             <div className="divide-y divide-slate-100 text-xs">
-              {leadsList.length === 0 ? (
+              {unconvertedLeadsList.length === 0 ? (
                 <p className="p-6 text-center text-slate-400">No leads found.</p>
               ) : (
-                leadsList.slice(0, 4).map((lead, idx) => (
+                unconvertedLeadsList.slice(0, 4).map((lead, idx) => (
                   <div key={lead.id || lead._id || idx} className="p-4 hover:bg-indigo-50/30 transition-colors flex items-center justify-between gap-3">
                     <div className="flex items-start gap-3">
                       <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${avatarGradients[(idx + 1) % avatarGradients.length]} text-white font-extrabold text-xs flex items-center justify-center shrink-0 shadow-sm mt-0.5`}>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { formatWhatsAppPhone } from '../utils/phone';
 import { apiFetch } from '../utils/api';
-import { LEAD_PIPELINE_STAGES } from '../data/constants';
+import { LEAD_PIPELINE_STAGES, isConvertedLeadStatus, isLostLeadStatus } from '../data/constants';
 import {
   ArrowLeft,
   Mail,
@@ -438,6 +438,7 @@ export default function LeadTimelinePage({
       if (onLeadTimelineSaved) {
         onLeadTimelineSaved(lead.id, {
           name: data?.lead?.name || payload.name,
+          status: data?.lead?.status,
           priority: data?.lead?.priority || mappedPriority,
           urgency: data?.lead?.urgency || payload.urgency,
           category: data?.lead?.category || payload.category,
@@ -581,6 +582,7 @@ export default function LeadTimelinePage({
       if (onLeadTimelineSaved) {
         onLeadTimelineSaved(lead.id, {
           ...(data?.profile ? { timelineProfile: data.profile } : {}),
+          ...(data?.lead?.status ? { status: data.lead.status } : {}),
           newCommunication: newComm,
           nextFollowUpDate: autoNextFollowUpMail || data?.lead?.nextFollowUpDate,
         });
@@ -728,25 +730,36 @@ export default function LeadTimelinePage({
 
           {/* Quick Lead Actions */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <select
-              value={lead.status || 'New'}
-              onChange={(e) => onUpdateLeadStatus && onUpdateLeadStatus(lead.id, e.target.value)}
-              className="px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-            >
-              {LEAD_PIPELINE_STAGES.map(stage => (
-                <option key={stage} value={stage}>{stage}</option>
-              ))}
-            </select>
+            {isConvertedLeadStatus(lead.status) ? (
+              <>
+                <span className="px-3 py-2 text-xs font-bold bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-800 flex items-center gap-1.5 shadow-xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>Lead Confirmed (Admitted)</span>
+                </span>
+              </>
+            ) : (
+              <>
+                <select
+                  value={LEAD_PIPELINE_STAGES.includes(lead.status) ? lead.status : (isLostLeadStatus(lead.status) ? 'Lost' : 'New')}
+                  onChange={(e) => onUpdateLeadStatus && onUpdateLeadStatus(lead.id, e.target.value)}
+                  className="px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+                >
+                  {LEAD_PIPELINE_STAGES.map(stage => (
+                    <option key={stage} value={stage}>{stage}</option>
+                  ))}
+                </select>
 
-            {onConvertToAdmission && (
-              <button
-                type="button"
-                onClick={() => onConvertToAdmission(lead)}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-              >
-                <UserCheck className="w-4 h-4" />
-                <span>Convert to Admission</span>
-              </button>
+                {onConvertToAdmission && (
+                  <button
+                    type="button"
+                    onClick={() => onConvertToAdmission(lead)}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>Convert to Admission</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

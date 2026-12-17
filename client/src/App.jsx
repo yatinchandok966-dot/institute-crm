@@ -37,7 +37,8 @@ import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./co
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
 
 // Deepak : Change mock data to original data
-import { initialInstituteData } from "./data/constants";
+import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from "./data/constants";
+import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
 const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
@@ -358,21 +359,23 @@ export default function App() {
         if (result.success) {
           setInstituteData(prev => {
             const serverLeads = Array.isArray(result.recentLeads) ? result.recentLeads : [];
-            const allAdmissions = Array.isArray(result.admissions) ? result.admissions : [];
-            const admittedPhones = new Set(allAdmissions.map(a => String(a.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean));
-            const admittedNames = new Set(allAdmissions.map(a => (a.studentName || a.student_name || '').trim().toLowerCase()).filter(Boolean));
             const leadMap = new Map();
             serverLeads.forEach(l => {
               if (!l) return;
-              if (l.status === 'Lead Confirmed (Admitted)' || l.status === 'Admitted' || l.status === 'Converted') return;
               const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-              if (cleanPhone && admittedPhones.has(cleanPhone)) return;
-              const cleanName = (l.name || '').trim().toLowerCase();
-              if (cleanName && admittedNames.has(cleanName)) return;
-
               const key = cleanPhone ? `phone_${cleanPhone}` : `id_${l.id}`;
               if (!leadMap.has(key)) {
-                leadMap.set(key, l);
+                const normalizedStatus = isLostLeadStatus(l.status) ? 'Lost' : l.status;
+                const normalizedPriority = isConvertedLeadStatus(normalizedStatus) ? 'Admitted' : l.priority;
+                const autoFollowUpRequired =
+                  !isConvertedLeadStatus(normalizedStatus) &&
+                  !isLostLeadStatus(normalizedStatus) &&
+                  isFollowUpDue(l.nextFollowUpDate);
+                leadMap.set(key, {
+                  ...l,
+                  status: autoFollowUpRequired ? 'Follow-up Required' : normalizedStatus,
+                  priority: normalizedPriority,
+                });
               }
             });
             const mergedLeads = Array.from(leadMap.values()).map(l => {
@@ -411,7 +414,8 @@ export default function App() {
             const totalStuds = mergedStudents.length;
             const totalAdms = mergedAdmissions.length;
             const totalLds = mergedLeads.length;
-            const convRate = (totalLds + totalAdms) > 0 ? `${Math.round((totalAdms / (totalLds + totalAdms)) * 100)}%` : '0%';
+            const unconvertedLds = mergedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            const convRate = (unconvertedLds + totalAdms) > 0 ? `${Math.round((totalAdms / (unconvertedLds + totalAdms)) * 100)}%` : '0%';
             const collRate = (totalRev + totalPend > 0)
               ? `${Math.round((totalRev / (totalRev + totalPend)) * 100)}%`
               : '100%';
@@ -474,7 +478,13 @@ export default function App() {
     if (!res.ok || !data?.success) {
       throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
-    const leadToAdd = data.lead || newLead;
+    const rawLeadToAdd = data.lead || newLead;
+    const leadToAdd =
+      !isConvertedLeadStatus(rawLeadToAdd.status) &&
+      !isLostLeadStatus(rawLeadToAdd.status) &&
+      isFollowUpDue(rawLeadToAdd.nextFollowUpDate)
+        ? { ...rawLeadToAdd, status: 'Follow-up Required' }
+        : rawLeadToAdd;
 
     setInstituteData((prev) => {
       const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
@@ -497,14 +507,22 @@ export default function App() {
   };
 
   const handleLeadUpdated = (updatedLead) => {
+    const existingLead = (instituteData.recentLeads || []).find(l => l.id === updatedLead.id);
+    const wasConverted = existingLead && isConvertedLeadStatus(existingLead.status);
+    const safeUpdatedLead = wasConverted
+      ? { ...updatedLead, status: existingLead.status, priority: 'Admitted', nextFollowUpDate: '' }
+      : (!isConvertedLeadStatus(updatedLead.status) && !isLostLeadStatus(updatedLead.status) && isFollowUpDue(updatedLead.nextFollowUpDate)
+          ? { ...updatedLead, status: 'Follow-up Required' }
+          : updatedLead);
+
     setInstituteData(prev => ({
       ...prev,
-      recentLeads: prev.recentLeads.map(l => (l.id === updatedLead.id ? updatedLead : l))
+      recentLeads: prev.recentLeads.map(l => (l.id === safeUpdatedLead.id ? safeUpdatedLead : l))
     }));
-    apiFetch(`/api/leads/${updatedLead.id}`, {
+    apiFetch(`/api/leads/${safeUpdatedLead.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updatedLead)
+      body: JSON.stringify(safeUpdatedLead)
     })
       .then(() => triggerNotificationsRefresh())
       .catch(() => null);
@@ -512,7 +530,7 @@ export default function App() {
 
   const handleLeadDeleted = (leadId) => {
     setInstituteData(prev => {
-      const updatedLeads = prev.recentLeads.filter(l => l.id !== leadId);
+      const updatedLeads = prev.recentLeads.filter(l => String(l.id) !== String(leadId));
       return {
         ...prev,
         recentLeads: updatedLeads,
@@ -525,6 +543,28 @@ export default function App() {
     apiFetch(`/api/leads/${leadId}`, {
       method: 'DELETE'
     }).catch(() => null);
+  };
+
+  const handleLeadPermanentlyDeleted = (deletedLead) => {
+    if (!deletedLead) return;
+    const delPhone = String(deletedLead.phone || '').replace(/\D/g, '').slice(-10);
+    setInstituteData(prev => {
+      const updatedLeads = (prev.recentLeads || []).filter(l => {
+        if (!l) return false;
+        if (String(l.id) === String(deletedLead.id)) return false;
+        const lPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
+        if (delPhone && lPhone && lPhone === delPhone) return false;
+        return true;
+      });
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length
+        }
+      };
+    });
   };
 
   const handleBatchLeadsImported = async (newLeads) => {
@@ -562,10 +602,21 @@ export default function App() {
   };
 
   const handleUpdateLeadStatus = (leadId, newStatus) => {
+    const targetLead = (instituteData.recentLeads || []).find(l => l.id === leadId);
+    if (targetLead && isConvertedLeadStatus(targetLead.status)) {
+      return;
+    }
+    const clearFollowUp = isConvertedLeadStatus(newStatus);
     setInstituteData((prev) => ({
       ...prev,
       recentLeads: prev.recentLeads.map((l) =>
-        l.id === leadId ? { ...l, status: newStatus } : l,
+        l.id === leadId
+          ? {
+              ...l,
+              status: newStatus,
+              ...(clearFollowUp ? { nextFollowUpDate: '' } : {}),
+            }
+          : l,
       ),
     }));
     apiFetch(`/api/leads/${leadId}`, {
@@ -636,14 +687,21 @@ export default function App() {
   };
 
   const handleLogLeadCall = (leadId, call, nextFollowUp) => {
+    const nextIsDue = Boolean(nextFollowUp && isFollowUpDue(nextFollowUp));
     setInstituteData(prev => ({
       ...prev,
       recentLeads: prev.recentLeads.map(l => {
         if (l.id === leadId) {
           const callHistory = [call, ...(l.callHistory || [])];
+          const canAutoChangeStatus = !isConvertedLeadStatus(l.status) && !isLostLeadStatus(l.status);
+          const shouldPromoteToContacted = !l.status || l.status === 'New' || l.status === 'New Inquiry';
+          const nextStatus = canAutoChangeStatus
+            ? (nextIsDue ? 'Follow-up Required' : (shouldPromoteToContacted ? 'Contacted' : l.status))
+            : l.status;
           return {
             ...l,
             callHistory,
+            status: nextStatus,
             ...(nextFollowUp ? { nextFollowUpDate: nextFollowUp } : {})
           };
         }
@@ -670,6 +728,7 @@ export default function App() {
         return {
           ...l,
           name: updates.name || l.name,
+          status: updates.status || l.status,
           priority: updates.priority || l.priority,
           urgency: updates.urgency || l.urgency,
           category: updates.category || l.category,
@@ -687,6 +746,7 @@ export default function App() {
       return {
         ...prev,
         name: updates.name || prev.name,
+        status: updates.status || prev.status,
         priority: updates.priority || prev.priority,
         urgency: updates.urgency || prev.urgency,
         category: updates.category || prev.category,
@@ -758,14 +818,18 @@ export default function App() {
       const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
       const targetLeadName = (safeAdmission.studentName || leadForConversion?.name || '').trim().toLowerCase();
 
-      const updatedLeads = (prev.recentLeads || []).filter((l) => {
-        if (!l) return false;
-        if (targetLeadId && l.id === targetLeadId) return false;
-        if (leadForConversion && (l.id === leadForConversion.id || l.name === leadForConversion.name)) return false;
+      const updatedLeads = (prev.recentLeads || []).map((l) => {
+        if (!l) return l;
         const lCleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-        if (leadPhone && lCleanPhone && leadPhone === lCleanPhone) return false;
-        if (l.name && targetLeadName && l.name.trim().toLowerCase() === targetLeadName) return false;
-        return true;
+        const isMatched = Boolean(
+          (targetLeadId && String(l.id) === String(targetLeadId)) ||
+          (leadForConversion?.id && String(l.id) === String(leadForConversion.id)) ||
+          (leadPhone && lCleanPhone && leadPhone === lCleanPhone) ||
+          (!targetLeadId && !leadPhone && l.name && targetLeadName && l.name.trim().toLowerCase() === targetLeadName)
+        );
+        return isMatched
+          ? { ...l, status: 'Lead Confirmed (Admitted)', priority: 'Admitted', nextFollowUpDate: '' }
+          : l;
       });
 
       const existingStudents = prev.students || [];
@@ -822,27 +886,28 @@ export default function App() {
           totalStudents: updatedStudents.length,
           monthlyRevenue: totalRevenue,
           pendingFees: totalPending,
-          leadConversionRate:
-            updatedLeads.length + updatedAdmissions.length > 0 ?
-              `${Math.round((updatedAdmissions.length / (updatedLeads.length + updatedAdmissions.length)) * 100)}%`
-            : "0%",
+          leadConversionRate: (() => {
+            const unconvertedCount = updatedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            return unconvertedCount + updatedAdmissions.length > 0
+              ? `${Math.round((updatedAdmissions.length / (unconvertedCount + updatedAdmissions.length)) * 100)}%`
+              : "0%";
+          })(),
         },
       };
     });
 
-    const leadIdToDelete = safeAdmission.leadId || leadForConversion?.id;
-    if (leadIdToDelete) {
-      apiFetch(`/api/leads/${leadIdToDelete}`, { method: 'DELETE' }).catch(() => null);
-    }
-    const leadPhoneToDelete = String(safeAdmission.phone || leadForConversion?.phone || '').replace(/\D/g, '').slice(-10);
-    if (leadPhoneToDelete) {
-      apiFetch(`/api/leads/by-phone/${leadPhoneToDelete}`, { method: 'DELETE' }).catch(() => null);
+    const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
+    if (!safeAdmission._persisted && targetLeadId) {
+      apiFetch(`/api/leads/${targetLeadId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Lead Confirmed (Admitted)' })
+      }).catch(() => null);
     }
 
     setLeadForConversion(null);
     setIsAdmissionModalOpen(false);
     handleTabChange('admissions');
-    setConfirmedAdmissionLetter(safeAdmission);
 
     // Send ONLY Admission Confirmation WhatsApp from Admissions Pipeline
     if (safeAdmission.phone) {
@@ -896,6 +961,8 @@ export default function App() {
   const handleDeleteAdmission = (admissionId) => {
     if (!admissionId) return;
 
+    const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
+
     setInstituteData((prev) => {
       const targetAdm = (prev.admissions || []).find(
         (a) =>
@@ -907,6 +974,27 @@ export default function App() {
       const targetPhone = targetAdm?.phone
         ? String(targetAdm.phone).replace(/\D/g, '').slice(-10)
         : '';
+      const targetName = (targetAdm?.studentName || targetAdm?.student_name || '').trim().toLowerCase();
+
+      const updatedLeads = (prev.recentLeads || []).map((l) => {
+        if (!l || !isConvertedLeadStatus(l.status)) return l;
+        const lPhone = l.phone ? String(l.phone).replace(/\D/g, '').slice(-10) : '';
+        const lName = (l.name || '').trim().toLowerCase();
+        const matchesAdm = Boolean(
+          (targetAdm?.leadId && String(l.id) === String(targetAdm.leadId)) ||
+          (targetPhone && lPhone && lPhone === targetPhone) ||
+          (!targetPhone && targetName && lName && lName === targetName)
+        );
+        return matchesAdm
+          ? {
+              ...l,
+              status: 'Lost',
+              priority: 'Cold',
+              urgency: 'Low',
+              nextFollowUpDate: coldFollowUpDate,
+            }
+          : l;
+      });
 
       const updatedAdmissions = (prev.admissions || []).filter(
         (a) =>
@@ -939,16 +1027,19 @@ export default function App() {
       return {
         ...prev,
         admissions: updatedAdmissions,
+        recentLeads: updatedLeads,
         students: updatedStudents,
         stats: {
           ...prev.stats,
           confirmedAdmissions: updatedAdmissions.length,
           totalRevenue,
           pendingFees: totalPending,
-          conversionRate:
-            (prev.recentLeads || []).length + updatedAdmissions.length > 0
-              ? `${Math.round((updatedAdmissions.length / ((prev.recentLeads || []).length + updatedAdmissions.length)) * 100)}%`
-              : "0%",
+          conversionRate: (() => {
+            const unconvertedCount = updatedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            return unconvertedCount + updatedAdmissions.length > 0
+              ? `${Math.round((updatedAdmissions.length / (unconvertedCount + updatedAdmissions.length)) * 100)}%`
+              : "0%";
+          })(),
           collectionRate:
             totalRevenue + totalPending > 0
               ? `${Math.round((totalRevenue / (totalRevenue + totalPending)) * 100)}%`
@@ -959,7 +1050,9 @@ export default function App() {
 
     apiFetch(`/api/admissions/${admissionId}`, {
       method: "DELETE",
-    }).catch((err) => console.warn("Failed to delete admission from server:", err));
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch((err) => console.warn("Failed to delete admission from server:", err));
   };
 
   const handleDeleteStudent = async (student) => {
@@ -1706,6 +1799,7 @@ export default function App() {
               userRole={authState.user?.role}
               onBack={closeLeadsRecycleBin}
               onLeadRestored={handleLeadRestored}
+              onLeadPermanentlyDeleted={handleLeadPermanentlyDeleted}
             />
           );
         }

@@ -24,7 +24,8 @@ import {
 import {
   LEAD_SOURCES,
   LEAD_PIPELINE_STAGES,
-  LEAD_PRIORITIES
+  LEAD_PRIORITIES,
+  isConvertedLeadStatus
 } from '../data/constants';
 
 export default function NewLeadModal({
@@ -240,9 +241,10 @@ export default function NewLeadModal({
       email: cleanEmail,
       course: formData.course.trim() || 'General Inquiry',
       counselor: formData.counselor.trim() || 'Unassigned',
-      // Fallback if user cleared the datetime field
-      nextFollowUpDate:
-        formData.nextFollowUpDate || getAutoFollowUpDateTime(formData.priority),
+      // Fallback if user cleared the datetime field (admitted leads stay unscheduled)
+      nextFollowUpDate: (isEditMode && isConvertedLeadStatus(formData.status))
+        ? ''
+        : (formData.nextFollowUpDate || getAutoFollowUpDateTime(formData.priority)),
       createdAt: isEditMode && leadToEdit?.createdAt ? leadToEdit.createdAt : new Date().toISOString().split('T')[0]
     };
 
@@ -574,17 +576,23 @@ export default function NewLeadModal({
                 <label className="block font-semibold text-slate-700 mb-1">
                   Lead Status (Pipeline)
                 </label>
-                <select
-                  value={formData.status}
-                  onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-                >
-                  {LEAD_PIPELINE_STAGES.map((stg) => (
-                    <option key={stg} value={stg}>
-                      {stg}
-                    </option>
-                  ))}
-                </select>
+                {isEditMode && isConvertedLeadStatus(formData.status) ? (
+                  <div className="w-full px-3 py-2 bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-800 font-bold truncate" title="Locked while admission is active">
+                    Lead Confirmed (Admitted)
+                  </div>
+                ) : (
+                  <select
+                    value={LEAD_PIPELINE_STAGES.includes(formData.status) ? formData.status : 'New'}
+                    onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+                  >
+                    {LEAD_PIPELINE_STAGES.map((stg) => (
+                      <option key={stg} value={stg}>
+                        {stg}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div>
