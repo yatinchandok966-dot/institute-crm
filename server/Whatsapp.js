@@ -76,7 +76,7 @@ export async function initWhatsApp() {
   }
 }
 
-// Always extract exact last 10 digits for Indian mobile numbers so it NEVER goes to an unknown number
+// Extract exact last 10 digits for Indian mobile numbers
 function formatJid(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 10) return null;
@@ -94,13 +94,11 @@ export async function sendWhatsAppMessage(phone, message) {
   }
 
   try {
-    // Verify if number is on WhatsApp first (avoids unknown/invalid chat creation)
-    const [exists] = await sock.onWhatsApp(jid).catch(() => [{ exists: true, jid }]);
-    const targetJid = exists?.jid || jid;
-    const result = await sock.sendMessage(targetJid, { text: message });
-    console.log(`📩 WhatsApp sent to ${targetJid}`);
-    return { success: true, messageId: result?.key?.id || 'sent', to: targetJid };
+    const result = await sock.sendMessage(jid, { text: message });
+    console.log(`📩 WhatsApp sent to ${jid}`);
+    return { success: true, messageId: result?.key?.id || 'sent', to: jid };
   } catch (err) {
+    console.error(`❌ Failed to send WhatsApp to ${jid}:`, err.message);
     return { success: false, error: err.message };
   }
 }

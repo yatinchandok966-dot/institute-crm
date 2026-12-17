@@ -1081,67 +1081,67 @@ app.get('/api/leads', async (req, res) => {
 });
 
 app.post('/api/leads', async (req, res) => {
-  try {
-    let isStaff = false;
-    if (req.cookies?.crm_sid) {
-      await new Promise((resolve) => {
-        requireAuth(
-          req,
-          { status: () => ({ json: () => resolve() }) },
-          () =>
-            requireCsrf(
-              req,
-              { status: () => ({ json: () => resolve() }) },
-              () => {
-                if (req.user && ['director', 'counselor'].includes(req.user.role)) {
-                  isStaff = true;
-                }
-                resolve();
+  let isStaff = false;
+  if (req.cookies?.crm_sid) {
+    await new Promise((resolve) => {
+      requireAuth(
+        req,
+        { status: () => ({ json: () => resolve() }) },
+        () =>
+          requireCsrf(
+            req,
+            { status: () => ({ json: () => resolve() }) },
+            () => {
+              if (req.user && ['director', 'counselor'].includes(req.user.role)) {
+                isStaff = true;
               }
-            )
-        );
-      });
+              resolve();
+            }
+          )
+      );
+    });
+  }
+
+  if (!isStaff && process.env.ENABLE_CAPTCHA === 'true') {
+    const turnstileToken = req.body?.turnstileToken;
+    if (!turnstileToken || typeof turnstileToken !== 'string') {
+      return res.status(400).json({ success: false, error: 'CAPTCHA verification is required' });
     }
-
-    if (!isStaff && process.env.ENABLE_CAPTCHA === 'true') {
-      const turnstileToken = req.body?.turnstileToken;
-      if (!turnstileToken || typeof turnstileToken !== 'string') {
-        return res.status(400).json({ success: false, error: 'CAPTCHA verification is required' });
-      }
-      const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          secret: process.env.TURNSTILE_SECRET_KEY || '',
-          response: turnstileToken,
-          remoteip: req.ip || '',
-        }),
-      });
-      const verifyData = await verifyRes.json();
-      if (!verifyData?.success) {
-        return res.status(400).json({ success: false, error: 'CAPTCHA verification failed' });
-      }
+    const verifyRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        secret: process.env.TURNSTILE_SECRET_KEY || '',
+        response: turnstileToken,
+        remoteip: req.ip || '',
+      }),
+    });
+    const verifyData = await verifyRes.json();
+    if (!verifyData?.success) {
+      return res.status(400).json({ success: false, error: 'CAPTCHA verification failed' });
     }
+  }
 
-    const name = String(req.body?.name || '').trim().slice(0, 120);
-    const phone = String(req.body?.phone || '').trim().slice(0, 25);
-    const email = String(req.body?.email || '').trim().slice(0, 150);
-    const city = String(req.body?.city || '').trim().slice(0, 100);
-    const qualification = String(req.body?.qualification || '').trim().slice(0, 100);
-    const college = String(req.body?.college || '').trim().slice(0, 150);
-    const course = String(req.body?.course || '').trim().slice(0, 150);
-    const notes = String(req.body?.notes || '').trim().slice(0, 2000);
+  const name = String(req.body?.name || '').trim().slice(0, 120);
+  const phone = String(req.body?.phone || '').trim().slice(0, 25);
+  const email = String(req.body?.email || '').trim().slice(0, 150);
+  const city = String(req.body?.city || '').trim().slice(0, 100);
+  const qualification = String(req.body?.qualification || '').trim().slice(0, 100);
+  const college = String(req.body?.college || '').trim().slice(0, 150);
+  const course = String(req.body?.course || '').trim().slice(0, 150);
+  const notes = String(req.body?.notes || '').trim().slice(0, 2000);
 
-    const source = isStaff ? String(req.body?.source || 'Website').slice(0, 50) : 'QR Code (Campus Reception)';
-    const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
-    const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
-    const priority = isStaff ? String(req.body?.priority || 'Warm').slice(0, 20) : 'Warm';
-    const nextFollowUpDate = isStaff ? req.body?.nextFollowUpDate || null : null;
+  const source = isStaff ? String(req.body?.source || 'Website').slice(0, 50) : 'QR Code (Campus Reception)';
+  const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
+  const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
+  const priority = isStaff ? String(req.body?.priority || 'Warm').slice(0, 20) : 'Warm';
+  const nextFollowUpDate = isStaff ? req.body?.nextFollowUpDate || null : null;
 
-    if (!name || !phone) {
-      return res.status(400).json({ success: false, error: 'Name and Phone are required' });
-    }
+  if (!name || !phone) {
+    return res.status(400).json({ success: false, error: 'Name and Phone are required' });
+  }
 
+  try {
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
     const cleanEmail = email.toLowerCase();
 
@@ -1281,6 +1281,11 @@ app.post('/api/leads', async (req, res) => {
       }
     }
 
+    // Auto-send WhatsApp welcome message immediately when a new lead is added
+    getWhatsAppModule()
+      .then((wa) => wa?.sendNewLeadWelcome?.(r.phone, r.full_name, r.interested_course))
+      .catch(() => null);
+
     if (!isStaff) {
       return res.status(201).json({ success: true, message: 'Inquiry submitted successfully' });
     }
@@ -1306,8 +1311,39 @@ app.post('/api/leads', async (req, res) => {
       },
     });
   } catch (err) {
-    console.warn('PostgreSQL unavailable for POST /api/leads:', err.message);
-    return res.status(500).json({ success: false, error: 'Failed to submit inquiry' });
+    console.warn('PostgreSQL unavailable for POST /api/leads (using local fallback):', err.message);
+    const fallbackLead = {
+      id: Date.now(),
+      name,
+      phone,
+      email,
+      city,
+      qualification,
+      college,
+      course,
+      source,
+      status,
+      priority,
+      counselor,
+      nextFollowUpDate: nextFollowUpDate || '',
+      notes,
+      createdAt: new Date().toISOString().split('T')[0],
+    };
+
+    // Still send WhatsApp welcome message even if PostgreSQL is offline
+    getWhatsAppModule()
+      .then((wa) => wa?.sendNewLeadWelcome?.(phone, name, course))
+      .catch(() => null);
+
+    if (!isStaff) {
+      return res.status(201).json({ success: true, fallback: true, message: 'Inquiry submitted successfully' });
+    }
+
+    return res.status(201).json({
+      success: true,
+      fallback: true,
+      lead: fallbackLead,
+    });
   }
 });
 
@@ -2841,6 +2877,11 @@ app.post('/api/admissions', async (req, res) => {
       }
     }
 
+    // Auto-send WhatsApp Admission Confirmation
+    getWhatsAppModule()
+      .then((wa) => wa?.sendAdmissionConfirmation?.(phone, studentName, admissionNo, course, batch, numPaid, numDue))
+      .catch(() => null);
+
     const formattedAdm = {
       id: admRow.id,
       admissionNo: admRow.admission_no,
@@ -2881,15 +2922,21 @@ app.post('/api/admissions', async (req, res) => {
     const studentName = req.body.studentName || req.body.student_name || req.body.name || 'Student';
     const phone = req.body.phone || '';
     const course = req.body.course || 'Full Stack Web Development (MERN)';
+    const batch = req.body.batch || 'General Cohort';
     const numTotalFee = Number(req.body.totalCourseFee) || 45000;
     const numDiscount = Number(req.body.discount) || 0;
     const numNetFee = Math.max(0, numTotalFee - numDiscount);
     const numPaid = Number(req.body.admissionFeePaid) || 0;
     const numDue = Math.max(0, numNetFee - numPaid);
+    const admissionNo = req.body.admissionNo || `ADM-2026-${nextSeq}`;
+
+    getWhatsAppModule()
+      .then((wa) => wa?.sendAdmissionConfirmation?.(phone, studentName, admissionNo, course, batch, numPaid, numDue))
+      .catch(() => null);
 
     const fallbackAdm = {
       id: Date.now(),
-      admissionNo: req.body.admissionNo || `ADM-2026-${nextSeq}`,
+      admissionNo,
       applicationNo: req.body.applicationNo || `APP-2026-${nextSeq + 20}`,
       studentName,
       phone,
@@ -2898,7 +2945,7 @@ app.post('/api/admissions', async (req, res) => {
       guardianPhone: req.body.guardianPhone || '',
       address: req.body.address || '',
       course,
-      batch: req.body.batch || 'General Cohort',
+      batch,
       duration: req.body.duration || '16 Weeks',
       admissionDate: req.body.admissionDate || new Date().toISOString().split('T')[0],
       totalCourseFee: numTotalFee,
@@ -2912,7 +2959,7 @@ app.post('/api/admissions', async (req, res) => {
       counselor: req.body.counselor || 'Admissions Desk',
       notes: req.body.notes || '',
       student_name: studentName,
-      admission_no: req.body.admissionNo || `ADM-2026-${nextSeq}`,
+      admission_no: admissionNo,
       application_no: req.body.applicationNo || `APP-2026-${nextSeq + 20}`
     };
 
