@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { CreditCard, Search, Plus, Printer, AlertCircle, Eye, X, FileText, CheckCircle2 } from 'lucide-react';
 
-export default function FeesModule({ feeTransactions, stats, students, onOpenPayment, onOpenReceipt, focusedRecord = null }) {
+export default function FeesModule({ feeTransactions, financialAdjustments = [], stats, students, currentUser = null, onOpenPayment, onOpenReceipt, focusedRecord = null }) {
+  const isDirector = (currentUser?.role || '').toLowerCase() === 'director';
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState(null);
 
@@ -12,8 +13,10 @@ export default function FeesModule({ feeTransactions, stats, students, onOpenPay
     setSearchQuery(focusedRecord.query || '');
   }, [focusedRecord]);
 
-  // Overdue Students Logic
+  // Overdue Students Logic (exclude approved Dropped and Completed enrollments from future fee reminders)
   const overdueStudents = students.filter(s => {
+    const lifecycle = s.lifecycleStatus || 'Active';
+    if (lifecycle === 'Dropped' || lifecycle === 'Completed') return false;
     const hasOverdueInstallment = s.installments && s.installments.some(
       i => i.status === 'Pending' && new Date(i.dueDate) < new Date()
     );
@@ -47,6 +50,16 @@ export default function FeesModule({ feeTransactions, stats, students, onOpenPay
         );
       });
 
+      const adjustments = (financialAdjustments || []).filter(adj => {
+        if (student.enrollmentId && adj.enrollmentId) {
+          return Number(adj.enrollmentId) === Number(student.enrollmentId);
+        }
+        if (student.studentId && adj.studentId && adj.studentId !== 'STU') {
+          return student.studentId.toLowerCase() === adj.studentId.toLowerCase();
+        }
+        return false;
+      });
+
       const latestTx = payments[0] || null;
       const calculatedPaid =
         student.feePaid !== undefined && student.feePaid !== null
@@ -65,12 +78,13 @@ export default function FeesModule({ feeTransactions, stats, students, onOpenPay
       return {
         student,
         payments,
+        adjustments,
         totalPaid: calculatedPaid,
         remaining: calculatedDue,
         totalFees: calculatedTotal
       };
     })
-    .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0)
+    .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0 || row.adjustments.length > 0)
     .filter(row =>
       (row.student.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       (row.student.studentId || '').toLowerCase().includes(searchQuery.toLowerCase())
@@ -369,6 +383,39 @@ export default function FeesModule({ feeTransactions, stats, students, onOpenPay
                   </table>
                 </div>
               </div>
+
+              {/* Cancelled Dues & Financial Adjustments Ledger (Director only) */}
+              {isDirector && Array.isArray(selectedStudentForDetails.adjustments) && selectedStudentForDetails.adjustments.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
+                    Cancelled Dues & Adjustments ({selectedStudentForDetails.adjustments.length})
+                  </h4>
+                  <div className="border border-amber-200 rounded-xl overflow-hidden bg-amber-50/30">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-amber-50 text-amber-800 font-bold uppercase text-[10px] border-b border-amber-200">
+                        <tr>
+                          <th className="px-3.5 py-2">Reference #</th>
+                          <th className="px-3 py-2">Type</th>
+                          <th className="px-3 py-2">Reason</th>
+                          <th className="px-3.5 py-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100 font-medium">
+                        {selectedStudentForDetails.adjustments.map((adj) => (
+                          <tr key={adj.id}>
+                            <td className="px-3.5 py-2 font-mono text-[11px] text-slate-700">{adj.referenceNo || `ADJ-${adj.id}`}</td>
+                            <td className="px-3 py-2 font-bold text-amber-800">{adj.entryType}</td>
+                            <td className="px-3 py-2 text-slate-600">{adj.reason || '-'}</td>
+                            <td className="px-3.5 py-2 text-right font-bold text-slate-900 font-mono">
+                              ₹{Number(adj.amount || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer */}

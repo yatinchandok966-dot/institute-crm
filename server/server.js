@@ -11,6 +11,7 @@ import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import emailCampaignsRouter from './routes/emailCampaigns.js';
+import enrollmentsRouter from './routes/enrollments.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
@@ -178,6 +179,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use('/api/email', emailCampaignsRouter);
+app.use('/api', enrollmentsRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
 let whatsappModuleCache = null;
@@ -723,24 +725,123 @@ function parseLeadActivityByLeadId(noteRows = [], callRows = [], timelineMsgRows
 }
 
 // Comprehensive Dashboard stats endpoint (100% Direct from PostgreSQL)
+let cachedHasLifecycleCols = null;
+async function hasLifecycleColumns(client) {
+  if (cachedHasLifecycleCols === true) return true;
+  try {
+    const r = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'enrollments' AND column_name = 'lifecycle_status'
+       LIMIT 1`
+    );
+    cachedHasLifecycleCols = r.rows.length > 0;
+  } catch {
+    cachedHasLifecycleCols = false;
+  }
+  return cachedHasLifecycleCols;
+}
+
+let cachedHasFeesPaidCol = null;
+async function hasFeesPaidColumn(client) {
+  if (cachedHasFeesPaidCol !== null) return cachedHasFeesPaidCol;
+  try {
+    const r = await client.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'fee_payments' AND column_name = 'fees_paid'
+       LIMIT 1`
+    );
+    cachedHasFeesPaidCol = r.rows.length > 0;
+  } catch {
+    cachedHasFeesPaidCol = false;
+  }
+  return cachedHasFeesPaidCol;
+}
+
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
     const runDashboardQueries = async (client) => {
       await ensureTimelineTables().catch(() => false);
-      return Promise.all([
-        client.query('SELECT * FROM courses ORDER BY id ASC'),
-        client.query(`
-          SELECT b.*, t.name as trainer_name, c.name as course_name
+      const [hasLifecycle, hasFeesPaid] = await Promise.all([
+        hasLifecycleColumns(client),
+        hasFeesPaidColumn(client),
+      ]);
+      const batchQuery = hasLifecycle
+        ? `
+          SELECT b.*, t.name as trainer_name, c.name as course_name,
+            COALESCE((
+              SELECT COUNT(*)::int FROM enrollments e
+              WHERE e.batch_id = b.id
+                AND e.deleted_at IS NULL
+                AND COALESCE(e.lifecycle_status, 'Active') IN ('Active', 'On Hold')
+            ), b.current_enrolled, 0) AS active_enrolled_count
           FROM batches b
           LEFT JOIN trainers t ON b.trainer_id = t.id
           LEFT JOIN courses c ON b.course_id = c.id
           ORDER BY b.id ASC
-        `),
-        client.query('SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC'),
-        client.query('SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC'),
-        client.query(`
+        `
+        : `
+          SELECT b.*, t.name as trainer_name, c.name as course_name, b.current_enrolled AS active_enrolled_count
+          FROM batches b
+          LEFT JOIN trainers t ON b.trainer_id = t.id
+          LEFT JOIN courses c ON b.course_id = c.id
+          ORDER BY b.id ASC
+        `;
+      const admissionsQuery = hasLifecycle
+        ? `
+          SELECT a.*,
+            e.id AS enrollment_id,
+            COALESCE(e.lifecycle_status, 'Active') AS lifecycle_status,
+            e.withdrawal_approval_status,
+            TO_CHAR(e.withdrawal_date, 'YYYY-MM-DD') AS withdrawal_date,
+            e.withdrawal_reason,
+            e.withdrawal_remarks,
+            COALESCE(e.refund_amount, 0) AS refund_amount,
+            COALESCE(e.fee_waiver_amount, 0) AS fee_waiver_amount,
+            e.policy_adjusted_due
+          FROM admissions a
+          LEFT JOIN LATERAL (
+            SELECT enr.*
+            FROM enrollments enr
+            LEFT JOIN students st ON st.id = enr.student_id
+            LEFT JOIN courses cr ON cr.id = enr.course_id
+            WHERE enr.deleted_at IS NULL
+              AND (
+                enr.admission_id = a.id
+                OR (a.admission_no IS NOT NULL AND st.admission_no = a.admission_no)
+                OR (
+                  enr.admission_id IS NULL
+                  AND (st.admission_no IS NULL OR st.admission_no = '' OR st.admission_no = a.admission_no)
+                  AND a.phone IS NOT NULL AND a.phone <> ''
+                  AND st.phone IS NOT NULL AND st.phone <> ''
+                  AND RIGHT(REGEXP_REPLACE(st.phone, '[^0-9]', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(a.phone, '[^0-9]', '', 'g'), 10)
+                  AND (cr.name IS NULL OR LOWER(TRIM(cr.name)) = LOWER(TRIM(a.course)))
+                )
+              )
+            ORDER BY
+              (enr.admission_id = a.id) DESC,
+              (st.admission_no = a.admission_no) DESC,
+              ABS(COALESCE(enr.enrollment_date, a.admission_date) - a.admission_date) ASC,
+              enr.id DESC
+            LIMIT 1
+          ) e ON true
+          WHERE a.student_deleted IS NOT TRUE
+          ORDER BY a.id DESC
+        `
+        : `SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC`;
+      const studentsQuery = hasLifecycle
+        ? `
           SELECT
             s.id,
+            e.id AS "enrollmentId",
+            e.batch_id AS "batchId",
+            COALESCE(e.lifecycle_status, 'Active') AS "lifecycleStatus",
+            e.withdrawal_approval_status AS "withdrawalApprovalStatus",
+            TO_CHAR(e.withdrawal_date, 'YYYY-MM-DD') AS "withdrawalDate",
+            e.withdrawal_reason AS "withdrawalReason",
+            e.withdrawal_remarks AS "withdrawalRemarks",
+            COALESCE(e.refund_amount, 0) AS "refundAmount",
+            COALESCE(e.fee_waiver_amount, 0) AS "feeWaiverAmount",
+            e.policy_adjusted_due AS "policyAdjustedDue",
             s.student_id_code AS "studentId",
             CONCAT_WS(' ', s.first_name, s.last_name) AS name,
             s.first_name AS "firstName",
@@ -787,17 +888,76 @@ app.get('/api/dashboard/stats', async (req, res) => {
             LIMIT 1
           ) ac ON true
           ORDER BY s.id DESC
-        `),
+        `
+        : `
+          SELECT
+            s.id,
+            e.id AS "enrollmentId",
+            e.batch_id AS "batchId",
+            'Active'::text AS "lifecycleStatus",
+            s.student_id_code AS "studentId",
+            CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+            s.first_name AS "firstName",
+            s.last_name AS "lastName",
+            s.email,
+            s.phone,
+            s.guardian_name AS guardian,
+            s.guardian_phone AS "guardianPhone",
+            s.address,
+            TO_CHAR(s.date_of_birth, 'YYYY-MM-DD') AS "dob",
+            s.gender,
+            s.qualification,
+            s.college,
+            s.passing_year AS "passingYear",
+            COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
+            s.enrollment_status AS status,
+            COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
+            COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
+            COALESCE(
+              e.due_fee,
+              a.fee_due,
+              GREATEST(0, COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) - COALESCE(e.paid_fee, a.admission_fee_paid, 0)),
+              0
+            ) AS "feeDue",
+            COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
+            COALESCE(b.batch_name, a.batch) AS batch,
+            TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
+          FROM students s
+          LEFT JOIN enrollments e ON s.id = e.student_id
+          LEFT JOIN courses c ON e.course_id = c.id
+          LEFT JOIN batches b ON e.batch_id = b.id
+          LEFT JOIN LATERAL (
+            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
+            FROM admissions
+            WHERE admission_no = s.admission_no
+               OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
+            ORDER BY (admission_no = s.admission_no) DESC, id DESC
+            LIMIT 1
+          ) a ON true
+          LEFT JOIN LATERAL (
+            SELECT fee_amount
+            FROM courses
+            WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
+            LIMIT 1
+          ) ac ON true
+          ORDER BY s.id DESC
+        `;
+      return Promise.all([
+        client.query('SELECT * FROM courses ORDER BY id ASC'),
+        client.query(batchQuery),
+        client.query('SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC'),
+        client.query(admissionsQuery),
+        client.query(studentsQuery),
         client.query(`
           SELECT 
             f.id, 
             f.receipt_no, 
-            f.fees_paid, 
-            f.total_fees,
+            ${hasFeesPaid ? 'f.fees_paid' : 'f.amount AS fees_paid'},
+            ${hasFeesPaid ? 'f.total_fees' : 'NULL::numeric AS total_fees'},
             f.payment_mode, 
             f.payment_date, 
             f.received_by,
-            f.remaining_fees,
+            ${hasFeesPaid ? 'f.remaining_fees' : 'NULL::numeric AS remaining_fees'},
             COALESCE(s.student_id_code, f.student_id_code_snapshot) AS "studentId", 
             COALESCE(NULLIF(CONCAT_WS(' ', s.first_name, s.last_name), ''), f.student_name_snapshot) AS "studentName",
             COALESCE(c.name, f.course_snapshot) AS "course"
@@ -812,10 +972,18 @@ app.get('/api/dashboard/stats', async (req, res) => {
         client.query('SELECT * FROM lead_call_history ORDER BY call_time DESC, id DESC').catch(() => ({ rows: [] })),
         client.query('SELECT * FROM lead_timeline_messages ORDER BY created_at DESC, id DESC').catch(() => ({ rows: [] })),
         client.query('SELECT * FROM lead_timeline_profiles').catch(() => ({ rows: [] })),
+        client.query(`
+          SELECT efa.*, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS student_name, c.name AS course_name
+          FROM enrollment_financial_adjustments efa
+          LEFT JOIN enrollments e ON e.id = efa.enrollment_id
+          LEFT JOIN students s ON s.id = COALESCE(efa.student_id, e.student_id)
+          LEFT JOIN courses c ON c.id = e.course_id
+          ORDER BY efa.created_at DESC, efa.id DESC
+        `).catch(() => ({ rows: [] })),
       ]);
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes] = req.user
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes] = req.user
       ? await withDbContext(req.user, runDashboardQueries)
       : await runDashboardQueries(pool);
 
@@ -851,7 +1019,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       workingDays: r.working_days || 'Mon-Fri',
       mode: r.mode || 'Classroom',
       capacity: r.max_capacity || 25,
-      enrolled: r.current_enrolled || 0,
+      enrolled: r.active_enrolled_count ?? r.current_enrolled ?? 0,
       status: r.status || 'Upcoming',
       room: r.room || 'Lab 1',
       rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : []
@@ -917,24 +1085,37 @@ app.get('/api/dashboard/stats', async (req, res) => {
       discountReason: r.discount_reason,
       netFee: Number(r.net_fee),
       admissionFeePaid: Number(r.admission_fee_paid),
-      feeDue: Number(r.fee_due),
+      feeDue: (r.lifecycle_status || 'Active') === 'Dropped' ? 0 : Number(r.fee_due),
       paymentPlan: r.payment_plan,
       status: r.status,
       counselor: r.counselor,
-      notes: r.notes
+      notes: r.notes,
+      enrollmentId: r.enrollment_id || null,
+      lifecycleStatus: r.lifecycle_status || 'Active',
+      withdrawalDate: r.withdrawal_date || null,
+      withdrawalReason: r.withdrawal_reason || null,
+      withdrawalRemarks: r.withdrawal_remarks || null,
+      policyAdjustedDue: r.policy_adjusted_due != null ? Number(r.policy_adjusted_due) : null
     }));
 
-    const students = studentsRes.rows.map(s => ({
-      ...s,
-      feeStatus:
-        Number(s.feeTotal) === 0
-          ? 'Not Enrolled'
-          : Number(s.feeDue) === 0
-            ? 'Paid'
-            : Number(s.feePaid) > 0
-              ? 'Partial'
-              : 'Overdue'
-    }));
+    const students = studentsRes.rows.map(s => {
+      const isDropped = (s.lifecycleStatus || 'Active') === 'Dropped';
+      const effectiveDue = isDropped ? 0 : Number(s.feeDue || 0);
+      return {
+        ...s,
+        feeDue: effectiveDue,
+        feeStatus:
+          isDropped
+            ? 'Dropped'
+            : Number(s.feeTotal) === 0
+              ? 'Not Enrolled'
+              : effectiveDue === 0
+                ? 'Paid'
+                : Number(s.feePaid) > 0
+                  ? 'Partial'
+                  : 'Overdue'
+      };
+    });
 
     const feeTransactions = feesRes.rows.map(f => ({
       id: f.id,
@@ -971,13 +1152,35 @@ app.get('/api/dashboard/stats', async (req, res) => {
       joiningDate: t.joining_date
     }));
 
+    const financialAdjustments = (adjustmentsRes?.rows || []).map(a => ({
+      id: a.id,
+      enrollmentId: a.enrollment_id,
+      studentId: a.student_id_code || 'STU',
+      studentNumericId: a.student_id || null,
+      studentName: a.student_name || 'Registered Student',
+      course: a.course_name || 'Course',
+      entryType: a.entry_type,
+      amount: Number(a.amount || 0),
+      previousDue: Number(a.previous_due || 0),
+      adjustedDue: Number(a.adjusted_due || 0),
+      paymentMode: a.payment_mode || null,
+      referenceNo: a.reference_no || null,
+      reason: a.reason || '',
+      notes: a.notes || '',
+      createdByName: a.created_by_name || 'Director',
+      createdAt: a.created_at,
+    }));
+
     const totalRevenue = students.reduce((acc, s) => acc + Number(s.feePaid || 0), 0);
-    const totalPending = students.reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
+    const totalPending = students
+      .filter(s => !['Dropped', 'Completed'].includes(s.lifecycleStatus))
+      .reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
     const totalStudents = students.length;
     const isTrainerRole = req.user?.role === 'trainer';
     const scopedLeads = isTrainerRole ? [] : recentLeads;
     const scopedAdmissions = isTrainerRole ? [] : admissions;
     const scopedFeeTransactions = isTrainerRole ? [] : feeTransactions;
+    const scopedFinancialAdjustments = req.user?.role === 'director' ? financialAdjustments : [];
     const totalLeads = scopedLeads.length;
     const totalAdmissions = scopedAdmissions.length;
     const convRate = (totalLeads + totalAdmissions) > 0 ? `${Math.round((totalAdmissions / (totalLeads + totalAdmissions)) * 100)}%` : '0%';
@@ -1012,6 +1215,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
       admissions: scopedAdmissions,
       students,
       feeTransactions: scopedFeeTransactions,
+      financialAdjustments: scopedFinancialAdjustments,
       revenueTimeline: []
     });
   } catch (error) {
@@ -2244,7 +2448,7 @@ app.get('/api/batches', async (req, res) => {
       workingDays: r.working_days || 'Mon-Fri',
       mode: r.mode || 'Classroom',
       capacity: r.max_capacity || 25,
-      enrolled: r.current_enrolled || 0,
+      enrolled: r.active_enrolled_count ?? r.current_enrolled ?? 0,
       status: r.status || 'Upcoming',
       room: r.room || 'Lab 1',
       rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : []
@@ -2313,7 +2517,7 @@ app.post('/api/batches', async (req, res) => {
         workingDays: r.working_days,
         mode: r.mode,
         capacity: r.max_capacity,
-        enrolled: r.current_enrolled || 0,
+        enrolled: r.active_enrolled_count ?? r.current_enrolled ?? 0,
         status: r.status,
         room: r.room
       }
