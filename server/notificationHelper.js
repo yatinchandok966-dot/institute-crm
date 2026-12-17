@@ -483,10 +483,30 @@ export async function evaluateEnrollmentFeeNotifications(row, todayYmd = getToda
  * Re-fetch a single enrollment by ID and synchronize its fee notifications.
  * Called immediately after fee payments, admissions, or fee reversals.
  */
+let cachedHasLifecycleCols = null;
+async function hasLifecycleColumns() {
+  if (cachedHasLifecycleCols === true) return true;
+  try {
+    const r = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'enrollments' AND column_name = 'lifecycle_status'
+       LIMIT 1`
+    );
+    cachedHasLifecycleCols = r.rows.length > 0;
+  } catch {
+    cachedHasLifecycleCols = false;
+  }
+  return cachedHasLifecycleCols;
+}
+
 export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
   if (!enrollmentId) return;
   try {
     await ensureNotificationsTable();
+    const hasLifecycle = await hasLifecycleColumns();
+    const lifecycleFilter = hasLifecycle
+      ? `AND COALESCE(e.lifecycle_status, 'Active') NOT IN ('Dropped', 'Completed')`
+      : '';
     const res = await pool.query(
       `SELECT
          e.id AS enrollment_id,
@@ -523,6 +543,7 @@ export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
        WHERE e.id = $1
          AND e.deleted_at IS NULL
          AND s.deleted_at IS NULL
+         ${lifecycleFilter}
          AND (a.admission_no IS NULL OR (COALESCE(a.student_deleted, FALSE) = FALSE AND a.deleted_at IS NULL AND COALESCE(a.status, '') NOT IN ('Cancelled', 'Rejected')))
        LIMIT 1`,
       [enrollmentId]
@@ -694,6 +715,10 @@ export async function syncDueAndOverdueNotifications(force = false) {
       }
 
       // 2. Check all active student enrollments (sync pending, due today, overdue, and auto-resolve paid)
+      const hasLifecycle = await hasLifecycleColumns();
+      const lifecycleFilter = hasLifecycle
+        ? `AND COALESCE(e.lifecycle_status, 'Active') NOT IN ('Dropped', 'Completed')`
+        : '';
       const enrollmentsRes = await pool.query(`
         SELECT
           e.id AS enrollment_id,
@@ -729,6 +754,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
         ) a ON TRUE
         WHERE e.deleted_at IS NULL
           AND s.deleted_at IS NULL
+          ${lifecycleFilter}
           AND (a.admission_no IS NULL OR (COALESCE(a.student_deleted, FALSE) = FALSE AND a.deleted_at IS NULL AND COALESCE(a.status, '') NOT IN ('Cancelled', 'Rejected')))
       `);
 

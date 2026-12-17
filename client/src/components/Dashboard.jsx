@@ -91,11 +91,14 @@ export default function Dashboard({
     : Number(stats.monthlyRevenue || 0);
 
   const livePending = studentsList.length > 0
-    ? studentsList.reduce((sum, st) => sum + Number(st.feeDue ?? st.fee_due ?? 0), 0)
+    ? studentsList
+        .filter(st => !['Dropped', 'Completed'].includes(st.lifecycleStatus || 'Active'))
+        .reduce((sum, st) => sum + Number(st.feeDue ?? st.fee_due ?? 0), 0)
     : Number(stats.pendingFees || 0);
 
   const liveOverdue = studentsList.length > 0
     ? studentsList
+        .filter(st => !['Dropped', 'Completed'].includes(st.lifecycleStatus || 'Active'))
         .filter(st => (st.feeStatus || st.fee_status || '').toLowerCase() === 'overdue')
         .reduce((sum, st) => sum + Number(st.feeDue ?? st.fee_due ?? 0), 0)
     : Number(stats.overdueFees || 0);

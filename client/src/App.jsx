@@ -88,6 +88,7 @@ export default function App() {
     deletedCourseIds: [],
     batches: [],
     feeTransactions: [],
+    financialAdjustments: [],
     revenueTimeline: [],
   }));
 
@@ -404,7 +405,9 @@ export default function App() {
             const mergedFees = Array.isArray(result.feeTransactions) ? result.feeTransactions : [];
 
             const totalRev = mergedStudents.reduce((acc, s) => acc + Number(s.feePaid || 0), 0);
-            const totalPend = mergedStudents.reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
+            const totalPend = mergedStudents
+              .filter(s => !['Dropped', 'Completed'].includes(s.lifecycleStatus || 'Active'))
+              .reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
             const totalStuds = mergedStudents.length;
             const totalAdms = mergedAdmissions.length;
             const totalLds = mergedLeads.length;
@@ -438,6 +441,7 @@ export default function App() {
               admissions: mergedAdmissions,
               students: mergedStudents,
               feeTransactions: mergedFees,
+              financialAdjustments: Array.isArray(result.financialAdjustments) ? result.financialAdjustments : (prev.financialAdjustments || []),
               revenueTimeline: result.revenueTimeline && result.revenueTimeline.length > 0 ? result.revenueTimeline : prev.revenueTimeline,
             };
           });
@@ -1759,6 +1763,8 @@ export default function App() {
             onUpdateAdmissionStatus={handleUpdateAdmissionStatus}
             onOpenStudentProfile={handleOpenStudentProfile}
             onDeleteAdmission={handleDeleteAdmission}
+            onWithdrawalSuccess={fetchDashboardData}
+            currentUser={authState.user}
             focusedRecord={focusedAdmissionRecord}
           />
         );
@@ -1862,6 +1868,21 @@ export default function App() {
               onBack={() => setSelectedStudentForProfile(null)}
               onOpenPayment={() => setIsPaymentModalOpen(true)}
               onUpdateStudent={handleStudentUpdated}
+              onReEnrollStudent={(stu) => {
+                setLeadForConversion({
+                  name: stu.name,
+                  phone: stu.phone,
+                  email: stu.email,
+                  guardianName: stu.guardian,
+                  guardianPhone: stu.guardianPhone,
+                  address: stu.address,
+                });
+                setIsAdmissionModalOpen(true);
+              }}
+              onWithdrawalSuccess={fetchDashboardData}
+              currentUser={authState.user}
+              feeTransactions={instituteData.feeTransactions}
+              financialAdjustments={instituteData.financialAdjustments || []}
               courses={instituteData.courses}
               batches={instituteData.batches}
             />
@@ -1885,8 +1906,10 @@ export default function App() {
         return (
           <FeesModule
             feeTransactions={instituteData.feeTransactions}
+            financialAdjustments={instituteData.financialAdjustments || []}
             stats={instituteData.stats}
             students={instituteData.students}
+            currentUser={authState.user}
             onOpenPayment={() => setIsPaymentModalOpen(true)}
             onOpenReceipt={(receipt) => setSelectedReceipt(receipt)}
             focusedRecord={focusedFeeRecord}

@@ -22,24 +22,27 @@ export default function BatchesModule({
     const uniqueKeys = new Set();
     
     (admissions || []).forEach(a => {
+      const lc = a.lifecycleStatus || 'Active';
+      if (['Dropped', 'Completed', 'Transferred'].includes(lc)) return;
       const aBatch = (a.batch || '').trim().toLowerCase();
-      // Exact match use karo, includes() hatao
-      if (aBatch && aBatch === bName) { 
+      if (aBatch && aBatch === bName) {
         uniqueKeys.add(a.admissionNo || a.admission_no || a.phone || a.studentName || String(a.id));
       }
     });
-    
+
     (students || []).forEach(s => {
+      const lc = s.lifecycleStatus || 'Active';
+      if (['Dropped', 'Completed', 'Transferred'].includes(lc)) return;
       const sBatch = (s.batch || '').trim().toLowerCase();
-      // Exact match use karo, includes() hatao
       if (sBatch && sBatch === bName) {
         uniqueKeys.add(s.admissionNo || s.admission_no || s.studentId || s.phone || s.name || String(s.id));
       }
     });
-    
-    // Agar database toh 'enrolled' count aa reha hai te oh zyada hai, taan max lelo
-    // Par jekar database vich count galat aa, taan sirf uniqueKeys.size return karo
-    return Math.max(batch.enrolled || 0, uniqueKeys.size);
+
+    if (typeof batch.enrolled === 'number' && batch.enrolled >= 0 && uniqueKeys.size === 0) {
+      return batch.enrolled;
+    }
+    return uniqueKeys.size > 0 ? Math.max(batch.enrolled || 0, uniqueKeys.size) : (batch.enrolled || 0);
   };
 
   const filteredBatches = batches.filter(b => {

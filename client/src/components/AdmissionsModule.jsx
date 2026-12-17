@@ -15,8 +15,19 @@ import {
   Calendar,
   CreditCard,
   Phone,
-  Trash2
+  Trash2,
+  UserMinus,
+  History
 } from 'lucide-react';
+import DropCourseModal from './DropCourseModal';
+
+const LIFECYCLE_BADGE_STYLES = {
+  Active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  'On Hold': 'bg-amber-50 text-amber-700 border-amber-200',
+  Dropped: 'bg-rose-50 text-rose-700 border-rose-200',
+  Transferred: 'bg-sky-50 text-sky-700 border-sky-200',
+  Completed: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+};
 
 export default function AdmissionsModule({
   admissions = [],
@@ -28,12 +39,17 @@ export default function AdmissionsModule({
   onUpdateAdmissionStatus,
   onOpenStudentProfile,
   onDeleteAdmission,
+  onWithdrawalSuccess,
+  currentUser = null,
   focusedRecord = null
 }) {
+  const isDirector = (currentUser?.role || '').toLowerCase() === 'director';
   const [searchQuery, setSearchQuery] = useState('');
   const [courseFilter, setCourseFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [lifecycleFilter, setLifecycleFilter] = useState('All');
   const [admissionToDelete, setAdmissionToDelete] = useState(null);
+  const [dropModalState, setDropModalState] = useState({ open: false, record: null, mode: 'drop' });
 
   useEffect(() => {
     if (!focusedRecord || !focusedRecord.ts) return;
@@ -66,7 +82,8 @@ export default function AdmissionsModule({
     );
     const matchesCourse = courseFilter === 'All' || adm.course === courseFilter;
     const matchesStatus = statusFilter === 'All' || (adm.status || 'Admission Confirmed') === statusFilter;
-    return matchesSearch && matchesCourse && matchesStatus;
+    const matchesLifecycle = lifecycleFilter === 'All' || (adm.lifecycleStatus || 'Active') === lifecycleFilter;
+    return matchesSearch && matchesCourse && matchesStatus && matchesLifecycle;
   });
 
   const openWhatsApp = (adm) => {
@@ -153,6 +170,22 @@ export default function AdmissionsModule({
               ))}
             </select>
           </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-500 font-semibold">Enrollment:</span>
+            <select
+              value={lifecycleFilter}
+              onChange={(e) => setLifecycleFilter(e.target.value)}
+              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            >
+              <option value="All">All Enrollments</option>
+              <option value="Active">Active</option>
+              <option value="On Hold">On Hold</option>
+              <option value="Dropped">Dropped</option>
+              <option value="Transferred">Transferred</option>
+              <option value="Completed">Completed</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -167,7 +200,8 @@ export default function AdmissionsModule({
               <col className="w-[13%]" /> {/* Allotted Batch */}
               <col className="w-[9%]" />  {/* Total Fee */}
               <col className="w-[10%]" /> {/* Registration Fee */}
-              <col className="w-[12%]" /> {/* Stage Status */}
+              <col className="w-[11%]" /> {/* Stage Status */}
+              <col className="w-[11%]" /> {/* Enrollment */}
               <col className="w-[14%]" /> {/* Actions */}
             </colgroup>
             <thead className="bg-slate-50/90 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200 select-none">
@@ -181,6 +215,7 @@ export default function AdmissionsModule({
                 <th className="px-3 py-3 text-left whitespace-nowrap">Registration Fee</th>
                 {/* <th className="px-3 py-3 text-left whitespace-nowrap">Balance Due</th> */}
                 <th className="px-3 py-3 text-left whitespace-nowrap">Stage Status</th>
+                <th className="px-3 py-3 text-left whitespace-nowrap">Enrollment</th>
                 <th className="px-3.5 py-3 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
@@ -282,6 +317,15 @@ export default function AdmissionsModule({
                       </select>
                     </td>
 
+                    {/* 8b. Enrollment Lifecycle Status */}
+                    <td className="px-3 py-3 align-middle whitespace-nowrap overflow-hidden">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        LIFECYCLE_BADGE_STYLES[adm.lifecycleStatus || 'Active'] || LIFECYCLE_BADGE_STYLES.Active
+                      }`}>
+                        {adm.lifecycleStatus || 'Active'}
+                      </span>
+                    </td>
+
                     {/* 9. Actions */}
                     <td className="px-3.5 py-3 align-middle text-right whitespace-nowrap overflow-hidden">
                       <div className="inline-flex items-center gap-1.5 justify-end">
@@ -292,6 +336,24 @@ export default function AdmissionsModule({
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                         </button>
+                        {isDirector && adm.enrollmentId && (adm.lifecycleStatus || 'Active') !== 'Dropped' && (
+                          <button
+                            onClick={() => setDropModalState({ open: true, record: adm, mode: 'drop' })}
+                            className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors shadow-2xs cursor-pointer"
+                            title="Drop Course"
+                          >
+                            <UserMinus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {isDirector && adm.enrollmentId && adm.lifecycleStatus === 'Dropped' && (
+                          <button
+                            onClick={() => setDropModalState({ open: true, record: adm, mode: 'history' })}
+                            className="p-1 rounded-md bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 transition-colors shadow-2xs cursor-pointer"
+                            title="Dropout History"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           onClick={() => setAdmissionToDelete(adm)}
                           className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors shadow-2xs cursor-pointer"
@@ -350,6 +412,16 @@ export default function AdmissionsModule({
             </div>
           </div>
         </div>
+      )}
+      {isDirector && (
+        <DropCourseModal
+          isOpen={dropModalState.open}
+          onClose={() => setDropModalState({ open: false, record: null, mode: 'drop' })}
+          record={dropModalState.record}
+          mode={dropModalState.mode}
+          currentUser={currentUser}
+          onSuccess={onWithdrawalSuccess}
+        />
       )}
     </div>
   );
