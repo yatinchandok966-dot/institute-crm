@@ -4242,9 +4242,13 @@ app.get('/api/notifications', async (req, res) => {
     if (unread === 'true') {
       sql += ` AND read_at IS NULL`;
     }
-    sql += ' ORDER BY created_at DESC, id DESC LIMIT 100';
-    const { rows } = await dbQuery(req, sql, vals);
-    res.json({ success: true, data: rows });
+    sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
+    const [{ rows }, countRes] = await Promise.all([
+      dbQuery(req, sql, vals),
+      dbQuery(req, 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL'),
+    ]);
+    const unreadCount = Number(countRes.rows[0]?.count || 0);
+    res.json({ success: true, data: rows, unreadCount });
   } catch (err) {
     console.error('Notifications fetch error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to load notifications' });
