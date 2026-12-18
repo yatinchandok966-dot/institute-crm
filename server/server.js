@@ -30,6 +30,7 @@ import {
   sendStudentUpdateEmail,
   isDeliverableEmail,
   sendBatchAssignedTrainerEmail,
+  sendCourseAssignedTrainerEmail,
 } from './services/emailService.js';
 import {
   createNotification,
@@ -2323,6 +2324,104 @@ app.get('/api/courses', async (req, res) => {
   }
 });
 
+async function resolveTrainerRecipients(dbClient, trainerId, instructorName) {
+  let trainerEmail = null;
+  let trainerName = instructorName || 'Trainer';
+  if (trainerId) {
+    const tRes = await dbClient.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [trainerId]);
+    if (tRes.rows[0]) {
+      trainerEmail = tRes.rows[0].email ? String(tRes.rows[0].email).trim() : null;
+      trainerName = tRes.rows[0].name || trainerName;
+    }
+  }
+
+  let matchedUsersRes = { rows: [] };
+  if (trainerId) {
+    matchedUsersRes = await dbClient.query(
+      `SELECT id, name, email
+       FROM crm_users
+       WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+       ORDER BY id DESC`,
+      [trainerId]
+    );
+  }
+  if (matchedUsersRes.rows.length === 0) {
+    matchedUsersRes = await dbClient.query(
+      `SELECT id, name, email
+       FROM crm_users
+       WHERE LOWER(role) = 'trainer'
+         AND (
+           ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+           OR ($2::text IS NOT NULL AND (
+             LOWER(name) = LOWER($2)
+             OR LOWER(name) LIKE LOWER($2 || ' %')
+             OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+           ))
+         )
+       ORDER BY id DESC`,
+      [trainerEmail || null, trainerName || null]
+    );
+  }
+
+  const emailRecipients = new Set();
+  if (trainerEmail) emailRecipients.add(trainerEmail);
+  for (const u of matchedUsersRes.rows) {
+    if (u.email) emailRecipients.add(String(u.email).trim());
+  }
+
+  return {
+    trainerName,
+    targetIds: matchedUsersRes.rows.map((u) => u.id),
+    emailRecipients: Array.from(emailRecipients),
+  };
+}
+
+async function notifyTrainerCourseAssigned({ trainerId, trainerName, course }) {
+  if (!trainerId || !course) return;
+  try {
+    const { trainerName: resolvedName, targetIds, emailRecipients } = await resolveTrainerRecipients(
+      pool,
+      trainerId,
+      trainerName
+    );
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const courseName = course.name || course.code || 'Course';
+    for (const targetUserId of targetIds) {
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
+         VALUES ('course_assigned', 'New Course Assigned', $1, 'Courses', $2, 'course', $3::jsonb, $4)`,
+        [
+          `You have been assigned to course: ${courseName}`,
+          String(course.id || courseName),
+          JSON.stringify({ courseId: course.id || null, courseCode: course.code || '', courseName }),
+          targetUserId,
+        ]
+      );
+    }
+
+    for (const recipientEmail of emailRecipients) {
+      try {
+        await sendCourseAssignedTrainerEmail({
+          toEmail: recipientEmail,
+          trainerName: resolvedName,
+          courseName,
+          courseCode: course.code || '',
+          category: course.category || '',
+          durationWeeks: course.duration_weeks ?? course.durationWeeks ?? '',
+          courseId: course.id || null,
+        });
+      } catch (emailErr) {
+        console.warn('Course assigned trainer email warning:', emailErr.message);
+      }
+    }
+  } catch (err) {
+    console.warn('Course assigned trainer notification warning:', err.message);
+  }
+}
+
 async function syncCourseTrainerAssignment(req, courseName, previousCourseName, trainerId, trainerName) {
   const cleanName = String(courseName || '').trim();
   const cleanPrev = String(previousCourseName || '').trim();
@@ -2336,8 +2435,12 @@ async function syncCourseTrainerAssignment(req, courseName, previousCourseName, 
   const cleanTrainerName = String(trainerName || '').trim();
 
   let assignedTrainer = null;
+  let newlyAssigned = false;
   for (const t of rows) {
     const existing = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
+    const hadCourseBefore = existing.some(
+      (c) => String(c || '').trim().toLowerCase() === cleanName.toLowerCase()
+    );
     const filtered = existing.filter(c => {
       const lc = String(c || '').trim().toLowerCase();
       return lc !== cleanName.toLowerCase() && (!cleanPrev || lc !== cleanPrev.toLowerCase());
@@ -2349,7 +2452,10 @@ async function syncCourseTrainerAssignment(req, courseName, previousCourseName, 
         String(t.name || '').trim().toLowerCase() === cleanTrainerName.toLowerCase());
 
     const nextCourses = isTarget ? [...filtered, cleanName] : filtered;
-    if (isTarget) assignedTrainer = t;
+    if (isTarget) {
+      assignedTrainer = t;
+      if (!hadCourseBefore) newlyAssigned = true;
+    }
 
     const changed =
       nextCourses.length !== existing.length ||
@@ -2362,6 +2468,7 @@ async function syncCourseTrainerAssignment(req, courseName, previousCourseName, 
       );
     }
   }
+  if (assignedTrainer) assignedTrainer._newlyAssigned = newlyAssigned;
   return assignedTrainer;
 }
 
@@ -2381,6 +2488,13 @@ app.post('/api/courses', async (req, res) => {
     );
     const r = result.rows[0];
     const assignedTrainer = await syncCourseTrainerAssignment(req, r.name, null, trainerId, trainerName).catch(() => null);
+    if (assignedTrainer && assignedTrainer._newlyAssigned) {
+      await notifyTrainerCourseAssigned({
+        trainerId: assignedTrainer.id,
+        trainerName: assignedTrainer.name,
+        course: r,
+      });
+    }
     res.status(201).json({
       success: true,
       course: {
@@ -2427,6 +2541,13 @@ app.put('/api/courses/:id', async (req, res) => {
     const assignedTrainer = hasTrainerPayload
       ? await syncCourseTrainerAssignment(req, r.name, previousCourseName, trainerId, trainerName).catch(() => null)
       : null;
+    if (assignedTrainer && assignedTrainer._newlyAssigned) {
+      await notifyTrainerCourseAssigned({
+        trainerId: assignedTrainer.id,
+        trainerName: assignedTrainer.name,
+        course: r,
+      });
+    }
     res.json({
       success: true,
       course: {
@@ -2530,49 +2651,11 @@ function isAuthorizedToAssignTrainer(user) {
 
 async function prepareTrainerBatchNotification({ batch, courseName = '', dbClient = pool }) {
   if (!batch || (!batch.trainer_id && !batch.instructor_name)) return null;
-  let trainerEmail = null;
-  let trainerName = batch.instructor_name || 'Trainer';
-  if (batch.trainer_id) {
-    const tRes = await dbClient.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [batch.trainer_id]);
-    if (tRes.rows[0]) {
-      trainerEmail = tRes.rows[0].email ? String(tRes.rows[0].email).trim() : null;
-      trainerName = tRes.rows[0].name || trainerName;
-    }
-  }
-
-  let matchedUsersRes = { rows: [] };
-  if (batch.trainer_id) {
-    matchedUsersRes = await dbClient.query(
-      `SELECT id, name, email
-       FROM crm_users
-       WHERE LOWER(role) = 'trainer' AND trainer_id = $1
-       ORDER BY id DESC`,
-      [batch.trainer_id]
-    );
-  }
-  if (matchedUsersRes.rows.length === 0) {
-    matchedUsersRes = await dbClient.query(
-      `SELECT id, name, email
-       FROM crm_users
-       WHERE LOWER(role) = 'trainer'
-         AND (
-           ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
-           OR ($2::text IS NOT NULL AND (
-             LOWER(name) = LOWER($2)
-             OR LOWER(name) LIKE LOWER($2 || ' %')
-             OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
-           ))
-         )
-       ORDER BY id DESC`,
-      [trainerEmail || null, trainerName || null]
-    );
-  }
-
-  const emailRecipients = new Set();
-  if (trainerEmail) emailRecipients.add(trainerEmail);
-  for (const u of matchedUsersRes.rows) {
-    if (u.email) emailRecipients.add(String(u.email).trim());
-  }
+  const { trainerName, targetIds, emailRecipients } = await resolveTrainerRecipients(
+    dbClient,
+    batch.trainer_id,
+    batch.instructor_name
+  );
 
   let resolvedCourse = courseName;
   if (!resolvedCourse && batch.course_id) {
@@ -2584,7 +2667,6 @@ async function prepareTrainerBatchNotification({ batch, courseName = '', dbClien
     await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
   } catch {}
 
-  const targetIds = matchedUsersRes.rows.map((u) => u.id);
   for (const targetUserId of targetIds) {
     await dbClient.query(
       `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
@@ -2599,7 +2681,7 @@ async function prepareTrainerBatchNotification({ batch, courseName = '', dbClien
   }
 
   return {
-    emailRecipients: Array.from(emailRecipients),
+    emailRecipients,
     trainerName,
     resolvedCourse,
   };

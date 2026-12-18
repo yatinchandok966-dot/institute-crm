@@ -1094,3 +1094,64 @@ export async function sendDemoLifecycleEmail({
     eventKey,
   });
 }
+
+export async function sendCourseAssignedTrainerEmail({
+  toEmail,
+  trainerName,
+  courseName,
+  courseCode = '',
+  category = '',
+  durationWeeks = '',
+  courseId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeCourse = courseName || courseCode || 'New Course';
+  const subject = `New Course Assigned: ${safeCourse}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `You have been assigned to teach a new course: ${safeCourse}.`,
+    courseCode ? `Course Code: ${courseCode}` : null,
+    category ? `Category: ${category}` : null,
+    durationWeeks ? `Duration: ${durationWeeks} Weeks` : null,
+    '',
+    'Please log in to EduPulse CRM to view the course details.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    courseCode ? `<li><strong>Course Code:</strong> ${escapeHtml(courseCode)}</li>` : '',
+    category ? `<li><strong>Category:</strong> ${escapeHtml(category)}</li>` : '',
+    durationWeeks ? `<li><strong>Duration:</strong> ${escapeHtml(String(durationWeeks))} Weeks</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>You have been assigned to a course in <strong>EduPulse CRM</strong>: <strong>${escapeHtml(safeCourse)}</strong>.</p>
+    ${detailsRows ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>` : ''}
+    <p>Please log in to your Trainer portal to view your assigned course and batches.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Course Assigned',
+      bodyHtml,
+    }),
+    emailType: 'course_assigned',
+    relatedEntityType: 'course',
+    relatedEntityId: courseId || courseCode || safeCourse,
+  });
+}

@@ -1759,6 +1759,15 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
+    if (entityType === 'course' || nType === 'course_assigned') {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      handleTabChange(isTrainerUser ? 'batches' : 'courses');
+      if (meta.courseName || meta.courseCode) {
+        setGlobalSearch(meta.courseName || meta.courseCode);
+      }
+      return;
+    }
+
     if (entityType === 'batch' || nType === 'batch_assigned') {
       handleTabChange('batches');
       if (meta.batchName || meta.batchCode) {

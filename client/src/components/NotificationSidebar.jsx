@@ -14,7 +14,7 @@ const TRAINER_FILTERS = [
   { key: 'unread', label: 'Unread', icon: Bell },
   { key: 'read', label: 'Read', icon: CheckCheck },
   { key: 'classes', label: 'Classes', icon: BookOpen },
-  { key: 'batches', label: 'Batches', icon: Layers },
+  { key: 'batches', label: 'Batches/Courses', icon: Layers },
 ];
 
 export default function NotificationSidebar({
@@ -188,7 +188,15 @@ export default function NotificationSidebar({
       const t = String(n.type || '').toLowerCase();
       const e = String(n.entity_type || '').toLowerCase();
       const c = String(n.category || '').toLowerCase();
-      return !n.read_at && (t === 'batch_assigned' || e === 'batch' || c === 'batches');
+      return (
+        !n.read_at &&
+        (t === 'batch_assigned' ||
+          t === 'course_assigned' ||
+          e === 'batch' ||
+          e === 'course' ||
+          c === 'batches' ||
+          c === 'courses')
+      );
     }
     return true;
   });
