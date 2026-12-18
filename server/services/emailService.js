@@ -1116,6 +1116,7 @@ export async function sendCourseAssignedTrainerEmail({
     `Hello ${safeTrainer},`,
     '',
     `You have been assigned to teach a new course: ${safeCourse}.`,
+    `Course Name: ${safeCourse}`,
     courseCode ? `Course Code: ${courseCode}` : null,
     category ? `Category: ${category}` : null,
     durationWeeks ? `Duration: ${durationWeeks} Weeks` : null,
@@ -1126,6 +1127,7 @@ export async function sendCourseAssignedTrainerEmail({
     .join('\n');
 
   const detailsRows = [
+    `<li><strong>Course Name:</strong> ${escapeHtml(safeCourse)}</li>`,
     courseCode ? `<li><strong>Course Code:</strong> ${escapeHtml(courseCode)}</li>` : '',
     category ? `<li><strong>Category:</strong> ${escapeHtml(category)}</li>` : '',
     durationWeeks ? `<li><strong>Duration:</strong> ${escapeHtml(String(durationWeeks))} Weeks</li>` : '',
