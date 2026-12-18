@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, ArrowRight } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -25,6 +25,12 @@ const TYPE_CONFIG = {
     color: 'text-red-600 bg-red-50',
     chip: 'bg-red-100 text-red-700',
     label: 'Overdue',
+  },
+  batch_assigned: {
+    icon: Layers,
+    color: 'text-violet-600 bg-violet-50',
+    chip: 'bg-violet-100 text-violet-700',
+    label: 'Batch',
   },
 };
 
@@ -99,6 +105,19 @@ export default function NotificationItem({
             <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
               {config.label}
             </span>
+            {type === 'batch_assigned' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect && onSelect(notification);
+                }}
+                className="flex items-center gap-0.5 text-[10px] text-violet-700 hover:text-violet-900 font-semibold transition-colors"
+              >
+                <span>View Batch</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
             {isUnread && (
               <button
                 type="button"

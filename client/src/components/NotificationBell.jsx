@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
@@ -9,6 +9,7 @@ const TOAST_ICON_CONFIG = {
   admission: { icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50' },
   payment: { icon: CreditCard, color: 'text-indigo-600 bg-indigo-50' },
   overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
+  batch_assigned: { icon: Layers, color: 'text-violet-600 bg-violet-50' },
 };
 
 function playNotificationSound() {

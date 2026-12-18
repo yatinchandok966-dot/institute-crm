@@ -1759,6 +1759,14 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
+    if (entityType === 'batch' || nType === 'batch_assigned') {
+      handleTabChange('batches');
+      if (meta.batchName || meta.batchCode) {
+        setGlobalSearch(meta.batchName || meta.batchCode);
+      }
+      return;
+    }
+
     if (entityType === 'lead' || nType === 'lead') {
       const matchedLead = (instituteData.recentLeads || []).find((l) => {
         if (!l) return false;

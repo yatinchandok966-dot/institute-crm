@@ -2523,80 +2523,95 @@ app.get('/api/batches', async (req, res) => {
   }
 });
 
-async function notifyTrainerBatchAssigned({ batch, courseName = '' }) {
-  if (!batch || (!batch.trainer_id && !batch.instructor_name)) return;
+function isAuthorizedToAssignTrainer(user) {
+  const role = String(user?.role || '').toLowerCase();
+  return ['director', 'superadmin', 'admin'].includes(role);
+}
+
+async function prepareTrainerBatchNotification({ batch, courseName = '', dbClient = pool }) {
+  if (!batch || (!batch.trainer_id && !batch.instructor_name)) return null;
+  let trainerEmail = null;
+  let trainerName = batch.instructor_name || 'Trainer';
+  if (batch.trainer_id) {
+    const tRes = await dbClient.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [batch.trainer_id]);
+    if (tRes.rows[0]) {
+      trainerEmail = tRes.rows[0].email ? String(tRes.rows[0].email).trim() : null;
+      trainerName = tRes.rows[0].name || trainerName;
+    }
+  }
+
+  const matchedUsersRes = await dbClient.query(
+    `SELECT id, name, email
+     FROM crm_users
+     WHERE LOWER(role) = 'trainer'
+       AND (
+         ($1::int IS NOT NULL AND trainer_id = $1)
+         OR ($2::text IS NOT NULL AND LOWER(email) = LOWER($2))
+         OR ($3::text IS NOT NULL AND (
+           LOWER(name) = LOWER($3)
+           OR LOWER(name) LIKE LOWER($3 || ' %')
+           OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($3)
+         ))
+       )
+     ORDER BY id DESC`,
+    [batch.trainer_id || null, trainerEmail || null, trainerName || null]
+  );
+
+  const emailRecipients = new Set();
+  if (trainerEmail) emailRecipients.add(trainerEmail);
+  for (const u of matchedUsersRes.rows) {
+    if (u.email) emailRecipients.add(String(u.email).trim());
+  }
+
+  let resolvedCourse = courseName;
+  if (!resolvedCourse && batch.course_id) {
+    const cRes = await dbClient.query('SELECT name FROM courses WHERE id = $1 LIMIT 1', [batch.course_id]);
+    resolvedCourse = cRes.rows[0]?.name || '';
+  }
+
   try {
-    let trainerEmail = null;
-    let trainerName = batch.instructor_name || 'Trainer';
-    if (batch.trainer_id) {
-      const tRes = await pool.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [batch.trainer_id]);
-      if (tRes.rows[0]) {
-        trainerEmail = tRes.rows[0].email ? String(tRes.rows[0].email).trim() : null;
-        trainerName = tRes.rows[0].name || trainerName;
-      }
-    }
+    await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+  } catch {}
 
-    const matchedUsersRes = await pool.query(
-      `SELECT id, name, email
-       FROM crm_users
-       WHERE LOWER(role) = 'trainer'
-         AND (
-           ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
-           OR ($2::text IS NOT NULL AND (
-             LOWER(name) = LOWER($2)
-             OR LOWER(name) LIKE LOWER($2 || ' %')
-             OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
-           ))
-         )
-       ORDER BY id DESC`,
-      [trainerEmail || null, trainerName || null]
+  const targetIds = matchedUsersRes.rows.map((u) => u.id);
+  for (const targetUserId of targetIds) {
+    await dbClient.query(
+      `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
+       VALUES ('batch_assigned', 'New Batch Assigned', $1, 'Batches', $2, 'batch', $3::jsonb, $4)`,
+      [
+        `You have been assigned to batch: ${batch.batch_name}${resolvedCourse ? ` (${resolvedCourse})` : ''}`,
+        String(batch.id),
+        JSON.stringify({ batchId: batch.id, batchCode: batch.batch_code, batchName: batch.batch_name }),
+        targetUserId,
+      ]
     );
+  }
 
-    const emailRecipients = new Set();
-    if (trainerEmail) emailRecipients.add(trainerEmail);
-    for (const u of matchedUsersRes.rows) {
-      if (u.email) emailRecipients.add(String(u.email).trim());
-    }
+  return {
+    emailRecipients: Array.from(emailRecipients),
+    trainerName,
+    resolvedCourse,
+  };
+}
 
-    let resolvedCourse = courseName;
-    if (!resolvedCourse && batch.course_id) {
-      const cRes = await pool.query('SELECT name FROM courses WHERE id = $1 LIMIT 1', [batch.course_id]);
-      resolvedCourse = cRes.rows[0]?.name || '';
-    }
-
-    for (const recipientEmail of emailRecipients) {
+async function sendPreparedTrainerBatchEmails(batch, prep) {
+  if (!prep || !Array.isArray(prep.emailRecipients) || prep.emailRecipients.length === 0) return;
+  for (const recipientEmail of prep.emailRecipients) {
+    try {
       await sendBatchAssignedTrainerEmail({
         toEmail: recipientEmail,
-        trainerName,
+        trainerName: prep.trainerName,
         batchName: batch.batch_name,
         batchCode: batch.batch_code,
-        course: resolvedCourse,
+        course: prep.resolvedCourse,
         startDate: batch.start_date ? String(batch.start_date).slice(0, 10) : '',
         schedule: [batch.working_days, batch.schedule_time].filter(Boolean).join(' • '),
         mode: batch.mode || '',
         batchId: batch.id,
       });
+    } catch (err) {
+      console.warn('Batch assigned trainer email warning:', err.message);
     }
-
-    try {
-      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
-    } catch {}
-
-    const targetIds = matchedUsersRes.rows.map((u) => u.id);
-    for (const targetUserId of targetIds) {
-      await pool.query(
-        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
-         VALUES ('batch_assigned', 'New Batch Assigned', $1, 'Batches', $2, 'batch', $3::jsonb, $4)`,
-        [
-          `You have been assigned to batch: ${batch.batch_name}${resolvedCourse ? ` (${resolvedCourse})` : ''}`,
-          String(batch.id),
-          JSON.stringify({ batchId: batch.id, batchCode: batch.batch_code, batchName: batch.batch_name }),
-          targetUserId,
-        ]
-      );
-    }
-  } catch (err) {
-    console.warn('Batch assigned trainer notification/email warning:', err.message);
   }
 }
 
@@ -2607,44 +2622,59 @@ app.post('/api/batches', async (req, res) => {
       startDate, endDate, timing, workingDays, capacity, mode, status, room
     } = req.body;
     if (!name) return res.status(400).json({ success: false, message: 'Batch name is required' });
-
-    let finalCourseId = courseId || null;
-    if (!finalCourseId && req.body.course) {
-      const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
-      finalCourseId = cRes.rows[0]?.id || null;
+    if (String(req.user?.role || '').toLowerCase() === 'trainer') {
+      return res.status(403).json({ success: false, error: 'Trainers cannot create batches or assign trainers' });
+    }
+    if ((trainerId || (instructor && instructor !== 'Faculty')) && !isAuthorizedToAssignTrainer(req.user)) {
+      return res.status(403).json({ success: false, error: 'Only authorized Director or Admin users can assign trainers' });
     }
 
-    const code = batchCode || `BATCH-${Date.now().toString().slice(-4)}`;
-    const result = await dbQuery(
-      req,
-      `INSERT INTO batches (
-        batch_code, batch_name, course_id, trainer_id, instructor_name,
-        start_date, end_date, schedule_time, working_days, mode, max_capacity, status, room
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       RETURNING *`,
-      [
-        code, name, finalCourseId, trainerId || null, instructor || 'Faculty',
-        startDate || new Date().toISOString().split('T')[0], endDate || null,
-        timing || 'Morning', workingDays || 'Mon-Fri', mode || 'Classroom',
-        Number(capacity) || 25, status || 'Upcoming', room || 'Classroom'
-      ]
-    );
-    const r = result.rows[0];
+    const txRunner = (fn) => (req?.user ? withDbContext(req.user, fn) : fn(pool));
+    const { r, notifPrep } = await txRunner(async (client) => {
+      let finalCourseId = courseId || null;
+      if (!finalCourseId && req.body.course) {
+        const cRes = await client.query('SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
+        finalCourseId = cRes.rows[0]?.id || null;
+      }
 
-    if (trainerId) {
-      await dbQuery(
-        req,
-        `UPDATE trainers
-         SET assigned_batches = COALESCE(assigned_batches, '[]'::jsonb) || to_jsonb($1::text)
-         WHERE id = $2`,
-        [name, trainerId]
-      ).catch(err => console.warn('Trainer batch sync error:', err.message));
-    }
+      const code = batchCode || `BATCH-${Date.now().toString().slice(-4)}`;
+      const result = await client.query(
+        `INSERT INTO batches (
+          batch_code, batch_name, course_id, trainer_id, instructor_name,
+          start_date, end_date, schedule_time, working_days, mode, max_capacity, status, room
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING *`,
+        [
+          code, name, finalCourseId, trainerId || null, instructor || 'Faculty',
+          startDate || new Date().toISOString().split('T')[0], endDate || null,
+          timing || 'Morning', workingDays || 'Mon-Fri', mode || 'Classroom',
+          Number(capacity) || 25, status || 'Upcoming', room || 'Classroom'
+        ]
+      );
+      const inserted = result.rows[0];
 
-    if (r.trainer_id || r.instructor_name) {
-      await notifyTrainerBatchAssigned({ batch: r, courseName: req.body.course || '' });
-    }
+      if (trainerId) {
+        await client.query(
+          `UPDATE trainers
+           SET assigned_batches = COALESCE(assigned_batches, '[]'::jsonb) || to_jsonb($1::text)
+           WHERE id = $2`,
+          [name, trainerId]
+        );
+      }
+
+      let prep = null;
+      if (inserted.trainer_id || (inserted.instructor_name && inserted.instructor_name !== 'Faculty')) {
+        prep = await prepareTrainerBatchNotification({
+          batch: inserted,
+          courseName: req.body.course || '',
+          dbClient: client,
+        });
+      }
+      return { r: inserted, notifPrep: prep };
+    });
+
+    await sendPreparedTrainerBatchEmails(r, notifPrep);
 
     res.status(201).json({
       success: true,
@@ -2679,50 +2709,74 @@ app.put('/api/batches/:id', async (req, res) => {
       name, courseId, trainerId, instructor, startDate, endDate,
       timing, workingDays, mode, capacity, status, room
     } = req.body;
-
-    const prevRes = await dbQuery(req, 'SELECT trainer_id, instructor_name FROM batches WHERE id = $1 LIMIT 1', [batchId]);
-    const prevBatch = prevRes.rows[0] || null;
-
-    let finalCourseId = courseId || null;
-    if (!finalCourseId && req.body.course) {
-      const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
-      finalCourseId = cRes.rows[0]?.id || null;
+    if (String(req.user?.role || '').toLowerCase() === 'trainer') {
+      return res.status(403).json({ success: false, error: 'Trainers cannot edit batches or assign trainers' });
     }
 
-    const result = await dbQuery(
-      req,
-      `UPDATE batches SET
-        batch_name = COALESCE($1, batch_name),
-        course_id = COALESCE($2, course_id),
-        trainer_id = COALESCE($3, trainer_id),
-        instructor_name = COALESCE($4, instructor_name),
-        start_date = COALESCE($5::date, start_date),
-        end_date = COALESCE($6::date, end_date),
-        schedule_time = COALESCE($7, schedule_time),
-        working_days = COALESCE($8, working_days),
-        mode = COALESCE($9, mode),
-        max_capacity = COALESCE($10, max_capacity),
-        status = COALESCE($11, status),
-        room = COALESCE($12, room)
-       WHERE id = $13
-       RETURNING *`,
-      [
-        name, finalCourseId, trainerId || null, instructor, startDate || null, endDate || null,
-        timing, workingDays, mode, capacity ? Number(capacity) : null, status, room, batchId
-      ]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
-    const updatedBatch = result.rows[0];
+    const txRunner = (fn) => (req?.user ? withDbContext(req.user, fn) : fn(pool));
+    const txOut = await txRunner(async (client) => {
+      const prevRes = await client.query('SELECT trainer_id, instructor_name FROM batches WHERE id = $1 LIMIT 1', [batchId]);
+      const prevBatch = prevRes.rows[0] || null;
+      if (!prevBatch) return { notFound: true };
 
-    const trainerChanged =
-      !prevBatch ||
-      String(prevBatch.trainer_id || '') !== String(updatedBatch.trainer_id || '') ||
-      (updatedBatch.instructor_name && prevBatch.instructor_name !== updatedBatch.instructor_name);
-    if (trainerChanged && (updatedBatch.trainer_id || updatedBatch.instructor_name)) {
-      await notifyTrainerBatchAssigned({ batch: updatedBatch, courseName: req.body.course || '' });
+      const trainerWillChange =
+        (trainerId !== undefined && String(prevBatch.trainer_id || '') !== String(trainerId || '')) ||
+        (instructor !== undefined && instructor !== prevBatch.instructor_name);
+      if (trainerWillChange && !isAuthorizedToAssignTrainer(req.user)) {
+        return { forbidden: true };
+      }
+
+      let finalCourseId = courseId || null;
+      if (!finalCourseId && req.body.course) {
+        const cRes = await client.query('SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
+        finalCourseId = cRes.rows[0]?.id || null;
+      }
+
+      const result = await client.query(
+        `UPDATE batches SET
+          batch_name = COALESCE($1, batch_name),
+          course_id = COALESCE($2, course_id),
+          trainer_id = COALESCE($3, trainer_id),
+          instructor_name = COALESCE($4, instructor_name),
+          start_date = COALESCE($5::date, start_date),
+          end_date = COALESCE($6::date, end_date),
+          schedule_time = COALESCE($7, schedule_time),
+          working_days = COALESCE($8, working_days),
+          mode = COALESCE($9, mode),
+          max_capacity = COALESCE($10, max_capacity),
+          status = COALESCE($11, status),
+          room = COALESCE($12, room)
+         WHERE id = $13
+         RETURNING *`,
+        [
+          name, finalCourseId, trainerId || null, instructor, startDate || null, endDate || null,
+          timing, workingDays, mode, capacity ? Number(capacity) : null, status, room, batchId
+        ]
+      );
+      if (result.rows.length === 0) return { notFound: true };
+      const updatedBatch = result.rows[0];
+
+      const trainerChanged =
+        String(prevBatch.trainer_id || '') !== String(updatedBatch.trainer_id || '') ||
+        (updatedBatch.instructor_name && prevBatch.instructor_name !== updatedBatch.instructor_name);
+      let notifPrep = null;
+      if (trainerChanged && (updatedBatch.trainer_id || updatedBatch.instructor_name)) {
+        notifPrep = await prepareTrainerBatchNotification({
+          batch: updatedBatch,
+          courseName: req.body.course || '',
+          dbClient: client,
+        });
+      }
+      return { updatedBatch, notifPrep };
+    });
+
+    if (txOut.notFound) return res.status(404).json({ success: false, message: 'Batch not found' });
+    if (txOut.forbidden) {
+      return res.status(403).json({ success: false, error: 'Only authorized Director or Admin users can assign trainers' });
     }
 
-    res.json({ success: true, batch: updatedBatch });
+    await sendPreparedTrainerBatchEmails(txOut.updatedBatch, txOut.notifPrep);
+    res.json({ success: true, batch: txOut.updatedBatch });
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -4529,11 +4583,13 @@ app.get('/api/notifications', async (req, res) => {
     try {
       await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
     } catch {}
-    await syncDueAndOverdueNotifications(sync === 'true');
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    if (!isTrainer) {
+      await syncDueAndOverdueNotifications(sync === 'true');
+    }
 
     let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
     const vals = [];
-    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
     if (isTrainer) {
       vals.push(req.user.id);
       sql += ` AND target_user_id = $${vals.length}`;
@@ -4567,7 +4623,18 @@ app.get('/api/notifications', async (req, res) => {
 
 app.patch('/api/notifications/read-all', async (req, res) => {
   try {
-    const updated = await markAllAsRead();
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    const updated = isTrainer
+      ? (
+          await dbQuery(
+            req,
+            `UPDATE notifications SET read_at = NOW()
+             WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1
+             RETURNING *`,
+            [req.user.id]
+          )
+        ).rows
+      : await markAllAsRead();
     res.json({ success: true, notifications: updated });
   } catch (err) {
     console.error('Notifications read-all error:', err.message);
@@ -4577,7 +4644,18 @@ app.patch('/api/notifications/read-all', async (req, res) => {
 
 app.patch('/api/notifications/:id/read', async (req, res) => {
   try {
-    const updated = await markAsRead(req.params.id);
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    const updated = isTrainer
+      ? (
+          await dbQuery(
+            req,
+            `UPDATE notifications SET read_at = COALESCE(read_at, NOW())
+             WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $2
+             RETURNING *`,
+            [Number(req.params.id), req.user.id]
+          )
+        ).rows[0] || null
+      : await markAsRead(req.params.id);
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }
@@ -4590,7 +4668,18 @@ app.patch('/api/notifications/:id/read', async (req, res) => {
 
 app.delete('/api/notifications/read', async (req, res) => {
   try {
-    const cleared = await clearReadNotifications();
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    const cleared = isTrainer
+      ? (
+          await dbQuery(
+            req,
+            `UPDATE notifications SET deleted = TRUE
+             WHERE read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $1
+             RETURNING *`,
+            [req.user.id]
+          )
+        ).rows
+      : await clearReadNotifications();
     res.json({ success: true, deletedCount: cleared.length });
   } catch (err) {
     console.error('Clear read notifications error:', err.message);
@@ -4600,7 +4689,18 @@ app.delete('/api/notifications/read', async (req, res) => {
 
 app.delete('/api/notifications/:id', async (req, res) => {
   try {
-    const deleted = await deleteNotification(req.params.id);
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    const deleted = isTrainer
+      ? (
+          await dbQuery(
+            req,
+            `UPDATE notifications SET deleted = TRUE
+             WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $2
+             RETURNING *`,
+            [Number(req.params.id), req.user.id]
+          )
+        ).rows[0] || null
+      : await deleteNotification(req.params.id);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }
