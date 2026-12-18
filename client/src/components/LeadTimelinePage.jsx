@@ -24,7 +24,9 @@ import {
   PhoneCall,
   FileText,
   Sparkles,
-  Share2
+  Share2,
+  QrCode,
+  Globe
 } from 'lucide-react';
 
 const WhatsAppBrandIcon = ({ className = 'w-3.5 h-3.5' }) => (
@@ -89,6 +91,12 @@ function getChannelMeta(channelName) {
   if (normalized.includes('twitter') || normalized === 'x') return COMMUNICATION_CHANNELS[3];
   if (normalized.includes('instagram')) return COMMUNICATION_CHANNELS[4];
   if (normalized.includes('call') || normalized.includes('phone')) return COMMUNICATION_CHANNELS[5];
+  if (normalized.includes('qr') || normalized.includes('link')) {
+    return { id: 'Link / QR Code', label: 'Link / QR Code', short: 'Link / QR Code', badgeClass: 'bg-purple-50 text-purple-700 border-purple-200', activeClass: 'bg-purple-600 text-white border-purple-600' };
+  }
+  if (normalized.includes('website') || normalized.includes('form')) {
+    return { id: 'Website', label: 'Website Form', short: 'Website', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200', activeClass: 'bg-blue-600 text-white border-blue-600' };
+  }
   return COMMUNICATION_CHANNELS[6];
 }
 
@@ -100,6 +108,8 @@ function ChannelIcon({ channel, className = 'w-3.5 h-3.5' }) {
   if (n.includes('twitter') || n === 'x') return <TwitterBrandIcon className={className} />;
   if (n.includes('instagram')) return <InstagramBrandIcon className={className} />;
   if (n.includes('call') || n.includes('phone')) return <PhoneCall className={className} />;
+  if (n.includes('qr') || n.includes('link')) return <QrCode className={className} />;
+  if (n.includes('website') || n.includes('form')) return <Globe className={className} />;
   return <Share2 className={className} />;
 }
 
@@ -353,8 +363,8 @@ export default function LeadTimelinePage({
       list.push({
         id: `init-inquiry-${lead.id}`,
         direction: 'received',
-        channel: lead.source?.toLowerCase().includes('qr')
-          ? 'QR Form'
+        channel: (lead.source?.toLowerCase().includes('qr') || lead.source?.toLowerCase().includes('link'))
+          ? 'Link / QR Code'
           : lead.source?.toLowerCase().includes('instagram')
             ? 'Instagram'
             : lead.source?.toLowerCase().includes('linkedin')
@@ -771,7 +781,7 @@ export default function LeadTimelinePage({
         {/* ============================================================
             STYLE 1 (FIRST): MAIL-STRUCTURED TEMPLATE & COMPOSE
            ============================================================ */}
-        <div className="xl:col-span-5 bg-white rounded-xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden h-full">
+        <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden h-full">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shadow-2xs shrink-0">
@@ -945,7 +955,7 @@ export default function LeadTimelinePage({
         {/* ============================================================
             STYLE 2 (SECOND): SENT & RECEIVED MESSAGES COUNT & LOG
            ============================================================ */}
-        <div className="xl:col-span-4 bg-white rounded-xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden h-full">
+        <div className="xl:col-span-6 bg-white rounded-xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden h-full">
           <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shadow-2xs">
@@ -993,7 +1003,7 @@ export default function LeadTimelinePage({
             ) : filteredMessages.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center py-8 text-center text-xs text-slate-400 px-4">
                 <MessageSquare className="w-7 h-7 text-slate-300 mx-auto mb-1.5" />
-                No messages recorded yet. Send a mail on the left or log a communication on the right.
+                No messages recorded yet. Send a mail on the left to start the conversation log.
               </div>
             ) : (
               filteredMessages.map(msg => {
@@ -1090,157 +1100,6 @@ export default function LeadTimelinePage({
               })
             )}
           </div>
-        </div>
-
-        {/* ============================================================
-            STYLE 3 (THIRD SIDE): LITTLE FORM — NAME, URGENCY, CATEGORY & COMMUNICATION PROCESS
-           ============================================================ */}
-        <div className="xl:col-span-3 bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden h-full flex flex-col">
-          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 flex items-center gap-2.5 shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shadow-2xs shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 leading-tight">
-                Lead &amp; Communication Form
-              </h2>
-              <p className="text-[10.5px] text-slate-500">
-                Name, urgency, category &amp; channel
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleFormSubmit} className="p-3.5 space-y-3 text-xs flex-1 flex flex-col">
-            {saveToast?.text && (
-              <div className={`p-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${saveToast.type === 'error'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                }`}>
-                <CheckCircle2 className={`w-4 h-4 shrink-0 ${saveToast.type === 'error' ? 'text-rose-600' : 'text-emerald-600'}`} />
-                <span>{saveToast.text}</span>
-              </div>
-            )}
-
-            {/* 1. Name */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Lead Name <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                required
-                value={formState.name}
-                onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-                placeholder="Enter student name"
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-
-            {/* 2. Urgency */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Urgency Level
-              </label>
-              <div className="grid grid-cols-4 gap-1.5">
-                {URGENCY_OPTIONS.map(u => {
-                  const isActive = formState.urgency === u.value;
-                  return (
-                    <button
-                      key={u.value}
-                      type="button"
-                      onClick={() => setFormState({ ...formState, urgency: u.value })}
-                      className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer text-center ${isActive ? u.activeClass : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                    >
-                      {u.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 3. Category */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Category
-              </label>
-              <select
-                value={formState.category}
-                onChange={(e) => setFormState({ ...formState, category: e.target.value })}
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-              >
-                {CATEGORY_OPTIONS.map(cat => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* 4. Communication Process (Normal Dropdown) */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Communication Process (Platform)
-              </label>
-              <select
-                value={formState.channel}
-                onChange={(e) => setFormState({ ...formState, channel: e.target.value })}
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-              >
-                {COMMUNICATION_CHANNELS.map(ch => (
-                  <option key={ch.id} value={ch.id}>{ch.label}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* 5. Subject & Message */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Subject / Topic
-              </label>
-              <input
-                type="text"
-                value={formState.subject}
-                onChange={(e) => setFormState({ ...formState, subject: e.target.value })}
-                placeholder={`e.g. ${formState.category} via ${formState.channel}`}
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-
-            <div className="flex-1 flex flex-col">
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Message Content
-              </label>
-              <textarea
-                rows={2}
-                value={formState.message}
-                onChange={(e) => setFormState({ ...formState, message: e.target.value })}
-                placeholder={`Write your ${formState.channel} message or remarks...`}
-                className="w-full flex-1 px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 min-h-[60px]"
-              />
-            </div>
-
-            {/* Submit & Launch Actions */}
-            <div className="space-y-1.5 pt-1 shrink-0">
-              <button
-                type="submit"
-                disabled={saving}
-                className="w-full py-2 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{saving ? 'Saving...' : 'Save & Log to Timeline'}</span>
-              </button>
-
-              {['WhatsApp', 'Email', 'LinkedIn', 'Twitter', 'Instagram', 'Phone Call'].includes(formState.channel) && (
-                <button
-                  type="button"
-                  onClick={handleLaunchChannel}
-                  className="w-full py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-lg text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Open in {formState.channel}</span>
-                </button>
-              )}
-            </div>
-          </form>
         </div>
 
       </div>
