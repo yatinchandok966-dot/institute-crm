@@ -87,10 +87,29 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
       };
     })
     .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0 || row.adjustments.length > 0)
-    .filter(row =>
-      (row.student.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (row.student.studentId || '').toLowerCase().includes(searchQuery.toLowerCase())
-    );
+    .filter(row => {
+      const q = (searchQuery || '').trim().toLowerCase();
+      if (!q) return true;
+      const nameMatch = (row.student.name || '').toLowerCase().includes(q);
+      const idMatch = (row.student.studentId || '').toLowerCase().includes(q);
+      const receiptMatch = (row.payments || []).some(p => (p.receiptNo || '').toLowerCase().includes(q));
+      let dateMatch = false;
+      if (row.paymentDate) {
+        const d = new Date(row.paymentDate);
+        const rawStr = String(row.paymentDate).toLowerCase();
+        if (!isNaN(d.getTime())) {
+          const disp = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toLowerCase();
+          const pad = (n) => String(n).padStart(2, '0');
+          const dmy = `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
+          const dmySlash = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+          const ymd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          dateMatch = disp.includes(q) || dmy.includes(q) || dmySlash.includes(q) || ymd.includes(q) || rawStr.includes(q);
+        } else {
+          dateMatch = rawStr.includes(q);
+        }
+      }
+      return nameMatch || idMatch || receiptMatch || dateMatch;
+    });
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
@@ -148,7 +167,7 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
         <div className="p-4 border-b flex justify-between items-center bg-slate-50">
            <div className="relative w-full max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input type="text" placeholder="Search receipts..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-3 py-1.5 border rounded-lg text-xs" />
+            <input type="text" placeholder="Search by student, ID, receipt, or date (e.g. 18 Dec)..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-3 py-1.5 border rounded-lg text-xs" />
           </div>
         </div>
         <table className="w-full text-left text-xs">
