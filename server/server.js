@@ -128,6 +128,22 @@ app.get('/api/public/courses', publicReadLimiter, async (req, res) => {
   }
 });
 
+app.get('/api/public/colleges', publicReadLimiter, async (req, res) => {
+  try {
+    await ensureCollegeTables().catch(() => false);
+    const result = await dbQuery(req,
+      `SELECT id, name, city
+       FROM partner_colleges
+       WHERE COALESCE(partnership_status, 'Active') <> 'Inactive'
+       ORDER BY name ASC`
+    );
+    return res.json(result.rows);
+  } catch (err) {
+    console.error('Public colleges error:', err.message);
+    return res.status(500).json({ error: 'Failed to load partner colleges' });
+  }
+});
+
 // Rate limiter for public inquiry submission
 const publicLeadLimiter = createRateLimiter({
   keyPrefix: 'public_lead_ip',
@@ -150,7 +166,7 @@ app.use('/api', (req, res, next) => {
   const method = req.method.toUpperCase();
 
   if (reqPath === '/health' && method === 'GET') return next();
-  if (reqPath === '/public/courses' && method === 'GET') return next();
+  if ((reqPath === '/public/courses' || reqPath === '/public/colleges') && method === 'GET') return next();
   if (reqPath === '/leads' && method === 'POST') return publicLeadLimiter(req, res, next);
   if (reqPath.startsWith('/auth/') || reqPath === '/auth') return next();
   if (reqPath.startsWith('/admin/') || reqPath === '/admin') return next();

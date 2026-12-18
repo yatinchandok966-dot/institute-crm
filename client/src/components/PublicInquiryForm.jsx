@@ -58,31 +58,59 @@ function CustomSelect({ id, value, options, placeholder = 'Select an option', is
   );
 }
 
+function getInitialCollegeFromUrl() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const searchCollege = new URLSearchParams(window.location.search).get('college');
+    if (searchCollege) return searchCollege.trim();
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx !== -1) {
+      const hashCollege = new URLSearchParams(hash.slice(qIdx + 1)).get('college');
+      if (hashCollege) return hashCollege.trim();
+    }
+  } catch {
+    // ignore URL parse issues
+  }
+  return '';
+}
+
 export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCRM }) {
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState(() => ({
     name: '',
     countryCode: '+91',
     phone: '',
     email: '',
+    college: getInitialCollegeFromUrl(),
     course: '',
     timing: '',
     qualification: '',
     notes: ''
-  });
+  }));
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [openDropdown, setOpenDropdown] = useState(null);
   const [publicCourses, setPublicCourses] = useState([]);
+  const [publicColleges, setPublicColleges] = useState([]);
   const formContainerRef = useRef(null);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/public/colleges', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (active && Array.isArray(list)) setPublicColleges(list);
+      })
+      .catch(() => null);
+
     if (Array.isArray(courses) && courses.length > 0) {
       setPublicCourses(courses);
-      return;
+      return () => {
+        active = false;
+      };
     }
-    let active = true;
     fetch('/api/public/courses', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : []))
       .then((list) => {
@@ -159,6 +187,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       name: formData.name.trim(),
       phone: formatPhoneWithCountryCode(formData.countryCode, cleanPhone),
       email: cleanEmail,
+      college: (formData.college || '').trim(),
       course: formData.course,
       source: 'QR Code (Campus Reception)',
       status: 'New',
@@ -240,6 +269,12 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
               <span className="text-slate-400">Contact Number:</span>
               <strong className="text-slate-800 font-mono">{formData.phone}</strong>
             </div>
+            {formData.college && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">College Name:</span>
+                <span className="font-semibold text-slate-800 truncate max-w-[200px]">{formData.college}</span>
+              </div>
+            )}
             {formData.course && (
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Course Selected:</span>
@@ -268,6 +303,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
                   countryCode: '+91',
                   phone: '',
                   email: '',
+                  college: getInitialCollegeFromUrl(),
                   course: '',
                   timing: '',
                   qualification: '',
@@ -394,6 +430,30 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all font-medium lowercase"
               />
             </div>
+          </div>
+
+          {/* College Name */}
+          <div className="space-y-1.5">
+            <label className="block font-bold text-slate-800 text-xs">
+              College Name
+            </label>
+            <input
+              type="text"
+              list="public-college-suggestions"
+              value={formData.college}
+              onChange={(e) => setFormData({ ...formData, college: e.target.value })}
+              placeholder="Enter your college name (e.g. Xavier Institute, Hindu College...)"
+              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all font-medium"
+            />
+            {publicColleges.length > 0 && (
+              <datalist id="public-college-suggestions">
+                {publicColleges.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.city ? `${c.name} (${c.city})` : c.name}
+                  </option>
+                ))}
+              </datalist>
+            )}
           </div>
 
           {/* Program of Interest */}
