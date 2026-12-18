@@ -2547,7 +2547,9 @@ app.post('/api/batches', async (req, res) => {
           }
 
           // Create in-app CRM notification targeted to this trainer's crm_users.id
-          await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          try {
+            await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          } catch {}
           let targetUserId = null;
           if (trainerEmail) {
             const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(email) = LOWER($1) LIMIT 1', [trainerEmail]);
@@ -4379,7 +4381,9 @@ app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
     await ensureNotificationsTable();
-    await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
     await syncDueAndOverdueNotifications(sync === 'true');
 
     let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
