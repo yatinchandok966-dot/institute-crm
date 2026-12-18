@@ -2642,6 +2642,10 @@ app.post('/api/batches', async (req, res) => {
       ).catch(err => console.warn('Trainer batch sync error:', err.message));
     }
 
+    if (r.trainer_id || r.instructor_name) {
+      await notifyTrainerBatchAssigned({ batch: r, courseName: req.body.course || '' });
+    }
+
     res.status(201).json({
       success: true,
       batch: {
@@ -2662,10 +2666,6 @@ app.post('/api/batches', async (req, res) => {
         room: r.room
       }
     });
-
-    if (r.trainer_id || r.instructor_name) {
-      notifyTrainerBatchAssigned({ batch: r, courseName: req.body.course || '' });
-    }
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -2713,15 +2713,16 @@ app.put('/api/batches/:id', async (req, res) => {
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
     const updatedBatch = result.rows[0];
-    res.json({ success: true, batch: updatedBatch });
 
     const trainerChanged =
       !prevBatch ||
       String(prevBatch.trainer_id || '') !== String(updatedBatch.trainer_id || '') ||
       (updatedBatch.instructor_name && prevBatch.instructor_name !== updatedBatch.instructor_name);
     if (trainerChanged && (updatedBatch.trainer_id || updatedBatch.instructor_name)) {
-      notifyTrainerBatchAssigned({ batch: updatedBatch, courseName: req.body.course || '' });
+      await notifyTrainerBatchAssigned({ batch: updatedBatch, courseName: req.body.course || '' });
     }
+
+    res.json({ success: true, batch: updatedBatch });
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
