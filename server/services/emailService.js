@@ -981,3 +981,116 @@ export async function sendBatchAssignedTrainerEmail({
     relatedEntityId: batchId || batchCode || safeBatch,
   });
 }
+
+export async function sendDemoLifecycleEmail({
+  kind = 'confirmation', // 'confirmation' | 'rescheduled' | 'cancelled' | 'reminder_24h' | 'reminder_1h'
+  eventKey = null,
+  toEmail,
+  studentName = 'Student',
+  demoCode = '',
+  course = '',
+  demoTopic = '',
+  trainerName = '',
+  demoDate = '',
+  startTime = '',
+  endTime = '',
+  demoMode = 'Online',
+  meetingLocation = '',
+  classroom = '',
+  branch = '',
+  instructions = '',
+  reason = '',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+  if (eventKey && (await hasSentEmailForEvent(eventKey))) {
+    return { sent: false, skipped: true, reason: 'Demo email already sent for this eventKey' };
+  }
+
+  const safeName = studentName || 'Student';
+  const program = course || 'Demo Class';
+  const codeTag = demoCode ? ` (${demoCode})` : '';
+  const timeRange = endTime ? `${startTime} – ${endTime}` : startTime;
+
+  const subjectMap = {
+    confirmation: `Demo Class Confirmed${codeTag} — ${program}`,
+    rescheduled: `Demo Class Rescheduled${codeTag} — ${program}`,
+    cancelled: `Demo Class Cancelled${codeTag} — ${program}`,
+    reminder_24h: `Reminder: Your Demo Class is Tomorrow${codeTag} — ${program}`,
+    reminder_1h: `Reminder: Your Demo Class Starts in ~1 Hour${codeTag} — ${program}`,
+  };
+  const headingMap = {
+    confirmation: 'Demo Class Confirmed',
+    rescheduled: 'Demo Class Rescheduled',
+    cancelled: 'Demo Class Cancelled',
+    reminder_24h: '24-Hour Demo Reminder',
+    reminder_1h: '1-Hour Demo Reminder',
+  };
+  const introMap = {
+    confirmation: `Your ${demoMode} demo session for ${program} has been scheduled! Here are your session details:`,
+    rescheduled: `Your demo session for ${program} has been rescheduled. Please note the updated date and time below:`,
+    cancelled: `We regret to inform you that your demo session for ${program}${demoDate ? ` scheduled on ${demoDate}` : ''} has been cancelled.${reason ? ` Reason: ${reason}` : ''}`,
+    reminder_24h: `Friendly reminder that your demo class for ${program} is scheduled for tomorrow (${demoDate}).`,
+    reminder_1h: `Your demo class for ${program} is starting shortly (${demoDate}${timeRange ? ` at ${timeRange}` : ''}).`,
+  };
+
+  const subject = subjectMap[kind] || subjectMap.confirmation;
+  const heading = headingMap[kind] || headingMap.confirmation;
+  const intro = introMap[kind] || introMap.confirmation;
+
+  const detailLines = [
+    demoCode ? `Demo ID: ${demoCode}` : null,
+    `Course: ${program}`,
+    demoTopic ? `Topic: ${demoTopic}` : null,
+    trainerName ? `Trainer: ${trainerName}` : null,
+    kind !== 'cancelled' && demoDate ? `Date: ${demoDate}` : null,
+    kind !== 'cancelled' && timeRange ? `Time: ${timeRange}` : null,
+    kind !== 'cancelled' ? `Mode: ${demoMode}` : null,
+    kind !== 'cancelled' && demoMode === 'Online' && meetingLocation ? `Meeting Link: ${meetingLocation}` : null,
+    kind !== 'cancelled' && demoMode === 'Offline' && (classroom || branch)
+      ? `Location: ${[classroom, branch].filter(Boolean).join(', ')}`
+      : null,
+    kind !== 'cancelled' && instructions ? `Instructions: ${instructions}` : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    intro,
+    '',
+    ...detailLines,
+    '',
+    'Warm regards,',
+    process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+  ].join('\n');
+
+  const detailsHtml = detailLines
+    .map((line) => {
+      const idx = line.indexOf(':');
+      const k = line.slice(0, idx);
+      const v = line.slice(idx + 1).trim();
+      return `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</li>`;
+    })
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>${escapeHtml(intro)}</p>
+    ${detailsHtml ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>` : ''}
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading, bodyHtml }),
+    emailType: `demo_${kind}`,
+    relatedEntityType: 'demo_class',
+    relatedEntityId: demoId || demoCode,
+    eventKey,
+  });
+}

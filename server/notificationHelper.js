@@ -2,10 +2,12 @@ import { pool } from './db.js';
 import {
   sendFeeInstallmentAlertEmail,
   sendLeadCourseReminderEmail,
+  sendDemoLifecycleEmail,
   isDeliverableEmail,
 } from './services/emailService.js';
 import { ensureEmailTables } from './utils/emailTables.js';
 import { ensureTimelineTables } from './utils/timelineTables.js';
+import { ensureDemoTables } from './utils/demoTables.js';
 
 const IST_TIMEZONE = 'Asia/Kolkata';
 
@@ -787,6 +789,9 @@ export async function syncDueAndOverdueNotifications(force = false) {
       // 3. Automated priority-based course follow-up emails (Hot=2d, Warm=4d, Cold=14d)
       await syncLeadPriorityCourseFollowUps(nowMs);
 
+      // 4. Automated Demo Class 24h & 1h reminders
+      await syncDemoClassReminders(nowMs);
+
       lastSyncAt = Date.now();
     } catch (err) {
       console.warn('Due & overdue notification sync warning:', err.message);
@@ -975,5 +980,97 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
     }
   } catch (err) {
     console.warn('Priority course follow-up sync warning:', err.message);
+  }
+}
+
+function parseDemoStartTimeHHMM(timeStr) {
+  const raw = String(timeStr || '').trim();
+  const m12 = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let hh = Number(m12[1]);
+    const mm = Number(m12[2]);
+    const ap = m12[3].toUpperCase();
+    if (ap === 'PM' && hh < 12) hh += 12;
+    if (ap === 'AM' && hh === 12) hh = 0;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+  const m24 = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (m24) {
+    return `${String(Number(m24[1])).padStart(2, '0')}:${m24[2]}`;
+  }
+  return '11:00';
+}
+
+export async function syncDemoClassReminders(nowMs = Date.now()) {
+  try {
+    await ensureDemoTables().catch(() => false);
+    const res = await pool.query(`
+      SELECT *
+      FROM demo_classes
+      WHERE demo_status IN ('Scheduled', 'Rescheduled')
+        AND demo_date >= CURRENT_DATE - 1
+        AND demo_date <= CURRENT_DATE + 2
+        AND lead_email IS NOT NULL
+        AND TRIM(lead_email) <> ''
+    `);
+
+    for (const demo of res.rows) {
+      if (!isDeliverableEmail(demo.lead_email)) continue;
+      const dateStr = toISTDateStr(demo.demo_date);
+      if (!dateStr) continue;
+      const hhmm = parseDemoStartTimeHHMM(demo.start_time || demo.demo_time);
+      const demoMs = new Date(`${dateStr}T${hhmm}:00+05:30`).getTime();
+      if (Number.isNaN(demoMs)) continue;
+
+      const diffHours = (demoMs - nowMs) / (60 * 60 * 1000);
+      if (diffHours <= 0) continue;
+
+      let kind = null;
+      let eventKey = null;
+      if (diffHours <= 1.25) {
+        kind = 'reminder_1h';
+        eventKey = `demo_rem_1h:${demo.id}:${dateStr}:${hhmm}`;
+      } else if (diffHours <= 24.5) {
+        kind = 'reminder_24h';
+        eventKey = `demo_rem_24h:${demo.id}:${dateStr}`;
+      }
+      if (!kind) continue;
+
+      const mailRes = await sendDemoLifecycleEmail({
+        kind,
+        eventKey,
+        toEmail: demo.lead_email,
+        studentName: demo.lead_name,
+        demoCode: demo.demo_code || `DEMO-${demo.id}`,
+        course: demo.interested_course || '',
+        demoTopic: demo.demo_topic || '',
+        trainerName: demo.trainer_name || '',
+        demoDate: dateStr,
+        startTime: demo.demo_time || hhmm,
+        endTime: demo.end_time || '',
+        demoMode: demo.demo_mode || 'Online',
+        meetingLocation: demo.meeting_location || '',
+        classroom: demo.classroom || '',
+        branch: demo.branch || '',
+        instructions: demo.instructions || '',
+        demoId: demo.id,
+      }).catch(() => null);
+
+      if (mailRes?.sent) {
+        await pool
+          .query(
+            `INSERT INTO demo_activity_logs (demo_id, action_type, actor_name, actor_role, details)
+             VALUES ($1, $2, 'System Automation', 'system', $3)`,
+            [
+              demo.id,
+              kind,
+              `Automatic ${kind === 'reminder_1h' ? '1-hour' : '24-hour'} Brevo reminder email sent to ${demo.lead_email}.`,
+            ]
+          )
+          .catch(() => null);
+      }
+    }
+  } catch (err) {
+    console.warn('Demo reminder sync warning:', err.message);
   }
 }

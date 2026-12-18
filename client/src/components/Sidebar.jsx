@@ -91,15 +91,9 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         {sections
           .map((section) => ({
             ...section,
-<<<<<<< HEAD
             visibleItems: section.items.filter((item) => !item.roles || item.roles.includes(role))
           }))
           .filter((section) => section.visibleItems.length > 0)
-=======
-            items: section.items.filter((item) => !item.roles || item.roles.includes(role)),
-          }))
-          .filter((section) => section.items.length > 0)
->>>>>>> 9483aaf7e2e32f95c91fd315adc2c0b7dec24395
           .map((section, idx) => (
           <div key={idx}>
             <div className="px-3 mb-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
