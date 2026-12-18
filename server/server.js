@@ -40,9 +40,12 @@ import {
   syncEnrollmentFeeNotificationsById,
   isValidEmployeeAssignee,
   isConvertedLeadStatus,
+  isLostLeadStatus,
   isTerminalLeadStatus,
   formatINR,
-  toISTDateStr
+  toISTDateStr,
+  getTodayISTDateStr,
+  getAutoFollowUpDateTime
 } from './notificationHelper.js';
 
 dotenv.config();
@@ -296,6 +299,27 @@ app.get('/api/health', async (req, res) => {
 // ==========================================
 // Admissions & Students Synchronization
 // ==========================================
+const syncDueFollowUpLeadStatuses = async (req = null) => {
+  try {
+    const todayYmd = getTodayISTDateStr();
+    await dbQuery(
+      req,
+      `UPDATE leads
+       SET lead_status = 'Follow-up Required'
+       WHERE deleted_at IS NULL
+         AND converted_at IS NULL
+         AND next_follow_up_date IS NOT NULL
+         AND TO_CHAR(next_follow_up_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= $1
+         AND LOWER(TRIM(COALESCE(lead_status, ''))) NOT IN (
+           'follow-up required', 'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
+         )`,
+      [todayYmd]
+    );
+  } catch (err) {
+    console.warn('Due follow-up status sync warning:', err.message);
+  }
+};
+
 const cleanupDuplicateLeads = async (req = null) => {
   try {
     await dbQuery(req, `
@@ -310,22 +334,6 @@ const cleanupDuplicateLeads = async (req = null) => {
       AND phone IS NOT NULL
       AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
     `);
-
-    await dbQuery(req, `
-      DELETE FROM leads
-      WHERE deleted_at IS NULL
-      AND (
-        (
-          phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10 AND
-          RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN (
-            SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10)
-            FROM admissions
-            WHERE phone IS NOT NULL AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) >= 10
-          )
-        )
-        OR lead_status IN ('Lead Confirmed (Admitted)', 'Admitted', 'Converted')
-      )
-    `).catch(() => null);
   } catch (err) {
     console.warn('Cleanup duplicate leads warning:', err.message);
   }
@@ -565,6 +573,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
   try {
     const runDashboardQueries = async (client) => {
       await ensureTimelineTables().catch(() => false);
+      await syncDueFollowUpLeadStatuses(req);
       const [hasLifecycle, hasFeesPaid] = await Promise.all([
         hasLifecycleColumns(client),
         hasFeesPaidColumn(client),
@@ -853,8 +862,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
           college: r.college_university || '',
           course: r.interested_course || '',
           source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
+          status: isLostLeadStatus(r.lead_status) ? 'Lost' : (r.lead_status || 'New'),
+          priority: isConvertedLeadStatus(r.lead_status) ? 'Admitted' : (r.priority || 'Warm'),
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
@@ -1034,6 +1043,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
 app.get('/api/leads', async (req, res) => {
   try {
     await cleanupDuplicateLeads(req);
+    await syncDueFollowUpLeadStatuses(req);
     await ensureTimelineTables().catch(() => false);
     const [result, notesRes, callsRes, timelineMsgsRes, timelineProfilesRes] = await Promise.all([
       dbQuery(req, 'SELECT * FROM leads WHERE deleted_at IS NULL ORDER BY id DESC'),
@@ -1066,8 +1076,8 @@ app.get('/api/leads', async (req, res) => {
           college: r.college_university || '',
           course: r.interested_course || '',
           source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
+          status: isLostLeadStatus(r.lead_status) ? 'Lost' : (r.lead_status || 'New'),
+          priority: isConvertedLeadStatus(r.lead_status) ? 'Admitted' : (r.priority || 'Warm'),
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
@@ -1141,9 +1151,18 @@ app.post('/api/leads', async (req, res) => {
 
   const source = isStaff ? String(req.body?.source || 'Website').slice(0, 50) : 'QR Code (Campus Reception)';
   const counselor = isStaff ? String(req.body?.counselor || 'Admissions Desk').slice(0, 100) : 'Admissions Desk';
-  const status = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
+  const rawStatus = isStaff ? String(req.body?.status || 'New').slice(0, 50) : 'New';
   const priority = isStaff ? String(req.body?.priority || 'Warm').slice(0, 20) : 'Warm';
-  const nextFollowUpDate = isStaff ? req.body?.nextFollowUpDate || null : null;
+  const rawFollowUpDate = typeof req.body?.nextFollowUpDate === 'string'
+    ? req.body.nextFollowUpDate.trim()
+    : req.body?.nextFollowUpDate;
+  const nextFollowUpDate = isStaff
+    ? (rawFollowUpDate || getAutoFollowUpDateTime(priority))
+    : getAutoFollowUpDateTime('Warm');
+  const createFollowUpYmd = toISTDateStr(nextFollowUpDate);
+  const status = (!isConvertedLeadStatus(rawStatus) && !isTerminalLeadStatus(rawStatus) && createFollowUpYmd && createFollowUpYmd <= getTodayISTDateStr())
+    ? 'Follow-up Required'
+    : rawStatus;
 
   if (!name || !phone) {
     return res.status(400).json({ success: false, error: 'Name and Phone are required' });
@@ -1366,6 +1385,29 @@ app.put('/api/leads/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Lead not found' });
     }
 
+    const oldWasConverted = isConvertedLeadStatus(oldLead.lead_status);
+    if (oldWasConverted && status !== undefined && status !== null && !isConvertedLeadStatus(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status of a confirmed admission lead cannot be changed manually. Delete the admission to mark it as Lost.'
+      });
+    }
+
+    const effectiveIncomingFollowUp = nextFollowUpDate !== undefined ? nextFollowUpDate : oldLead.next_follow_up_date;
+    const incomingFollowUpYmd = toISTDateStr(effectiveIncomingFollowUp);
+    const todayYmd = getTodayISTDateStr();
+    const effectiveIncomingStatus = status !== undefined && status !== null ? status : oldLead.lead_status;
+    const shouldAutoRequireFollowUp =
+      !oldWasConverted &&
+      !isConvertedLeadStatus(effectiveIncomingStatus) &&
+      !isTerminalLeadStatus(effectiveIncomingStatus) &&
+      Boolean(incomingFollowUpYmd && incomingFollowUpYmd <= todayYmd);
+
+    const statusToSave = shouldAutoRequireFollowUp
+      ? 'Follow-up Required'
+      : (oldWasConverted ? oldLead.lead_status : (status ?? null));
+    const priorityToSave = oldWasConverted ? 'Admitted' : priority;
+
     const result = await dbQuery(req, 
       `UPDATE leads SET
         full_name = COALESCE($1, full_name),
@@ -1383,11 +1425,14 @@ app.put('/api/leads/:id', async (req, res) => {
           WHEN $11 IS NOT NULL AND LOWER(TRIM($11)) <> LOWER(TRIM(COALESCE(priority, ''))) THEN NOW()
           ELSE priority_updated_at
         END,
-        next_follow_up_date = COALESCE($12, next_follow_up_date),
+        next_follow_up_date = CASE
+          WHEN $10 IS NOT NULL AND LOWER(TRIM($10)) IN ('lead confirmed (admitted)', 'admitted', 'converted') THEN NULL
+          ELSE COALESCE($12, next_follow_up_date)
+        END,
         notes = COALESCE($13, notes)
        WHERE id = $14
        RETURNING *`,
-      [name, phone, email, city, qualification, college, course, source, counselor, status, priority, nextFollowUpDate || null, notes, leadId]
+      [name, phone, email, city, qualification, college, course, source, counselor, statusToSave, priorityToSave, nextFollowUpDate || null, notes, leadId]
     );
 
     if (result.rows.length === 0) {
@@ -1763,8 +1808,8 @@ app.post('/api/leads/bulk', async (req, res) => {
           college: r.college_university || '',
           course: r.interested_course || '',
           source: r.lead_source || 'Website',
-          status: r.lead_status || 'New',
-          priority: r.priority || 'Warm',
+          status: isLostLeadStatus(r.lead_status) ? 'Lost' : (r.lead_status || 'New'),
+          priority: isConvertedLeadStatus(r.lead_status) ? 'Admitted' : (r.priority || 'Warm'),
           counselor: r.assigned_counsellor || 'Admissions Desk',
           nextFollowUpDate: r.next_follow_up_date || '',
           notes: r.notes || '',
@@ -1805,21 +1850,28 @@ app.post('/api/leads/:id/calls', async (req, res) => {
       'INSERT INTO lead_call_history (lead_id, call_outcome, duration, remarks, counselor) VALUES ($1, $2, $3, $4, $5) RETURNING *',
       [leadId, outcome || 'Connected', duration || '2m 00s', notes || '', counselor || 'Counselor']
     );
-    if (nextFollowUpDate) {
-      const parsedNext = parseSafeFollowUpDate(nextFollowUpDate);
-      if (parsedNext) {
-        const updatedLeadRes = await dbQuery(
-          req,
-          'UPDATE leads SET next_follow_up_date = $1 WHERE id = $2 RETURNING *',
-          [parsedNext, leadId]
-        );
-        const leadRow = updatedLeadRes.rows[0];
-        if (leadRow && !isTerminalLeadStatus(leadRow.lead_status)) {
-          await checkLeadFollowUpNotification(leadRow).catch(() => null);
-        }
-      }
+    const parsedNext = nextFollowUpDate ? parseSafeFollowUpDate(nextFollowUpDate) : null;
+    const nextYmd = parsedNext ? toISTDateStr(parsedNext) : null;
+    const nextIsDue = Boolean(nextYmd && nextYmd <= getTodayISTDateStr());
+    const updatedLeadRes = await dbQuery(
+      req,
+      `UPDATE leads
+       SET next_follow_up_date = COALESCE($1, next_follow_up_date),
+           lead_status = CASE
+             WHEN LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead') THEN lead_status
+             WHEN $3::boolean THEN 'Follow-up Required'
+             WHEN lead_status IS NULL OR LOWER(TRIM(lead_status)) IN ('', 'new', 'new inquiry') THEN 'Contacted'
+             ELSE lead_status
+           END
+       WHERE id = $2
+       RETURNING *`,
+      [parsedNext, leadId, nextIsDue]
+    );
+    const leadRow = updatedLeadRes.rows[0];
+    if (parsedNext && leadRow && !isTerminalLeadStatus(leadRow.lead_status)) {
+      await checkLeadFollowUpNotification(leadRow).catch(() => null);
     }
-    res.status(201).json({ success: true, call: result.rows[0] });
+    res.status(201).json({ success: true, call: result.rows[0], leadStatus: leadRow?.lead_status });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
@@ -1930,26 +1982,44 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
       }
     }
 
+    const isSendingComm = Boolean(cleanMsg || cleanSubj) && direction !== 'received';
+    const tlFollowUpYmd = nextFollowUpDate ? toISTDateStr(nextFollowUpDate) : null;
+    const tlFollowUpDue = Boolean(tlFollowUpYmd && tlFollowUpYmd <= getTodayISTDateStr());
     let updatedLeadRow = null;
-    if (nextFollowUpDate || (updateLeadFields !== false && (cleanName || cleanUrgency))) {
+    if (nextFollowUpDate || isSendingComm || (updateLeadFields !== false && (cleanName || cleanUrgency))) {
       const mappedPriority = cleanUrgency ? mapPriorityFromUrgency(cleanUrgency) : null;
       const upd = await dbQuery(
         req,
         `UPDATE leads
         SET full_name = COALESCE($1, full_name),
-            priority = COALESCE($2, priority),
+            priority = CASE
+              WHEN LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted') THEN 'Admitted'
+              ELSE COALESCE($2, priority)
+            END,
             priority_updated_at = CASE
+              WHEN LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted') THEN priority_updated_at
               WHEN $2 IS NOT NULL AND LOWER(TRIM($2)) <> LOWER(TRIM(COALESCE(priority, ''))) THEN NOW()
               ELSE priority_updated_at
             END,
-            next_follow_up_date = COALESCE($3, next_follow_up_date)
+            next_follow_up_date = CASE
+              WHEN LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted') THEN NULL
+              ELSE COALESCE($3, next_follow_up_date)
+            END,
+            lead_status = CASE
+              WHEN LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead') THEN lead_status
+              WHEN $6::boolean THEN 'Follow-up Required'
+              WHEN $5::boolean AND (lead_status IS NULL OR LOWER(TRIM(lead_status)) IN ('', 'new', 'new inquiry')) THEN 'Contacted'
+              ELSE lead_status
+            END
         WHERE id = $4
         RETURNING *`,
         [
           updateLeadFields !== false ? cleanName : null,
           updateLeadFields !== false ? mappedPriority : null,
           nextFollowUpDate || null,
-          leadId
+          leadId,
+          isSendingComm,
+          tlFollowUpDue
         ]
       );
       if (upd?.rows?.[0]) updatedLeadRow = upd.rows[0];
@@ -2072,6 +2142,7 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
         ? {
             id: updatedLeadRow.id,
             name: updatedLeadRow.full_name,
+            status: updatedLeadRow.lead_status,
             priority: updatedLeadRow.priority,
             urgency: cleanUrgency || mapUrgencyFromPriority(updatedLeadRow.priority),
             category: cleanCategory || 'Course Inquiry',
@@ -2774,13 +2845,29 @@ app.post('/api/admissions', async (req, res) => {
       );
     }
 
-    if (cleanLast10 || studentName) {
-      await dbQuery(req, 
-        `DELETE FROM leads
-         WHERE ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
-            OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))`,
-        [cleanLast10 || '', studentName || '']
-      ).catch(e => console.warn('Lead removal error upon admission:', e.message));
+    const leadIdParam = Number.isInteger(Number(req.body.leadId)) && Number(req.body.leadId) > 0
+      ? Number(req.body.leadId)
+      : null;
+    if (leadIdParam || cleanLast10 || studentName) {
+      await dbQuery(
+        req,
+        `UPDATE leads
+         SET lead_status = 'Lead Confirmed (Admitted)',
+             priority = 'Admitted',
+             priority_updated_at = CASE
+               WHEN LOWER(TRIM(COALESCE(priority, ''))) <> 'admitted' THEN NOW()
+               ELSE priority_updated_at
+             END,
+             next_follow_up_date = NULL,
+             converted_at = COALESCE(converted_at, now())
+         WHERE deleted_at IS NULL
+           AND (
+             ($1::int IS NOT NULL AND id = $1)
+             OR ($2 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
+             OR ($1::int IS NULL AND $2 = '' AND $3 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($3)))
+           )`,
+        [leadIdParam, cleanLast10 || '', studentName || '']
+      ).catch(e => console.warn('Lead status update error upon admission:', e.message));
     }
 
     const admRow = admResult.rows[0];
@@ -2984,12 +3071,12 @@ app.delete('/api/admissions/:id', async (req, res) => {
       let delAdmRes;
       if (isNum) {
         delAdmRes = await dbQuery(req, 
-          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone',
+          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone, student_name',
           [Number(id), String(id)]
         );
       } else {
         delAdmRes = await dbQuery(req, 
-          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone',
+          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone, student_name',
           [String(id)]
         );
       }
@@ -2997,6 +3084,7 @@ app.delete('/api/admissions/:id', async (req, res) => {
 
       for (const stu of deletedAdmissions) {
         const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
+        const cleanAdmName = stu.student_name ? String(stu.student_name).trim() : '';
         const stuRes = await dbQuery(req, 
           `SELECT id FROM students
            WHERE ($1::text IS NOT NULL AND admission_no = $1)
@@ -3006,6 +3094,31 @@ app.delete('/api/admissions/:id', async (req, res) => {
         for (const sRow of stuRes.rows) {
           await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [sRow.id]);
           await dbQuery(req, 'DELETE FROM students WHERE id = $1', [sRow.id]);
+        }
+
+        // Automatically move the associated confirmed lead back to 'Lost'
+        // with Cold priority and Cold follow-up date (+14 days)
+        if (cleanAdmPhone || cleanAdmName) {
+          const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
+          await dbQuery(
+            req,
+            `UPDATE leads
+             SET lead_status = 'Lost',
+                 converted_at = NULL,
+                 priority = 'Cold',
+                 priority_updated_at = CASE
+                   WHEN LOWER(TRIM(COALESCE(priority, ''))) <> 'cold' THEN NOW()
+                   ELSE priority_updated_at
+                 END,
+                 next_follow_up_date = $3
+             WHERE deleted_at IS NULL
+               AND LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted')
+               AND (
+                 ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
+                 OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))
+               )`,
+            [cleanAdmPhone, cleanAdmName, coldFollowUpDate]
+          ).catch((e) => console.warn('Lead status update on admission delete warning:', e.message));
         }
         await recordAudit(pool, {
           actor: req.user,

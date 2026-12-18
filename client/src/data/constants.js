@@ -16,10 +16,26 @@ export const LEAD_PIPELINE_STAGES = [
   'Counselling Scheduled',
   'Interested',
   'Follow-up Required',
-  'Converted / Lost'
+  'Lost'
 ];
 
 export const LEAD_PRIORITIES = ['Hot', 'Warm', 'Cold'];
+
+/**
+ * Returns true when a lead status represents a confirmed admission.
+ */
+export function isConvertedLeadStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'lead confirmed (admitted)' || s === 'admitted' || s === 'converted';
+}
+
+/**
+ * Returns true when a lead status represents a closed/lost outcome.
+ */
+export function isLostLeadStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return s === 'converted / lost' || s === 'lost';
+}
 
 export const OFFICIAL_TRAINERS = [
   {

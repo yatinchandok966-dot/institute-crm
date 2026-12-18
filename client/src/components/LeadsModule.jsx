@@ -45,8 +45,11 @@ import {
 import {
   LEAD_SOURCES,
   LEAD_PIPELINE_STAGES,
-  LEAD_PRIORITIES
+  LEAD_PRIORITIES,
+  isConvertedLeadStatus,
+  isLostLeadStatus
 } from '../data/constants';
+import { toLocalDateYMD, extractFollowUpYMD } from '../utils/followUp';
 
 import NewLeadModal from './NewLeadModal';
 import LeadNotesModal from './LeadNotesModal';
@@ -109,25 +112,25 @@ export default function LeadsModule({
     }
   }, [focusedRecord]);
 
-  // Today reference (YYYY-MM-DD)
-  const todayStr = useMemo(() => {
-    const now = new Date();
-    return now.toISOString().split('T')[0];
-  }, []);
+  // Today reference (local YYYY-MM-DD)
+  const todayStr = useMemo(() => toLocalDateYMD(), []);
 
   // Auto follow-up scheduler: Hot = 2 days, Warm = 4 days, Cold = 14 days (2 weeks)
   const getAutoFollowUpDate = (priority) => {
     const days = priority === 'Hot' ? 2 : priority === 'Warm' ? 4 : 14;
     const d = new Date();
     d.setDate(d.getDate() + days);
-    return d.toISOString().split('T')[0]; // YYYY-MM-DD (matches formatFollowUpDate)
+    return toLocalDateYMD(d); // YYYY-MM-DD (matches formatFollowUpDate)
   };
 
   // Helper to determine follow-up urgency status
-  const getFollowUpStatus = (dateStr) => {
+  const getFollowUpStatus = (dateStr, leadStatus = '') => {
+    if (isConvertedLeadStatus(leadStatus)) {
+      return { type: 'converted', label: 'Admitted', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold' };
+    }
     if (!dateStr) return { type: 'none', label: 'Unscheduled', badgeClass: 'bg-slate-100 text-slate-500 border-slate-200' };
 
-    const cleanDate = dateStr.slice(0, 10);
+    const cleanDate = extractFollowUpYMD(dateStr);
     if (cleanDate < todayStr) {
       return { type: 'overdue', label: 'Overdue', badgeClass: 'bg-rose-50 text-rose-700 border-rose-300 font-bold' };
     }
@@ -175,61 +178,46 @@ export default function LeadsModule({
     }
   };
 
-  // Admitted student identifiers to strictly exclude confirmed admissions from Leads page
-  const admittedPhoneSet = useMemo(() => {
-    const s = new Set();
-    (admissions || []).forEach(a => {
-      const p = String(a.phone || '').replace(/\D/g, '').slice(-10);
-      if (p) s.add(p);
+  // All leads stay in the Leads table; active leads whose follow-up is due today/overdue automatically move to 'Follow-up Required'
+  const allLeadsList = useMemo(() => {
+    return (leads || []).filter(Boolean).map((l) => {
+      if (isConvertedLeadStatus(l.status)) {
+        return l.priority === 'Admitted' ? l : { ...l, priority: 'Admitted' };
+      }
+      if (isLostLeadStatus(l.status)) {
+        return l.status === 'Lost' ? l : { ...l, status: 'Lost' };
+      }
+      const fu = getFollowUpStatus(l.nextFollowUpDate, l.status);
+      if ((fu.type === 'today' || fu.type === 'overdue') && l.status !== 'Follow-up Required') {
+        return { ...l, status: 'Follow-up Required' };
+      }
+      return l;
     });
-    return s;
-  }, [admissions]);
+  }, [leads, todayStr]);
 
-  const admittedNameSet = useMemo(() => {
-    const s = new Set();
-    (admissions || []).forEach(a => {
-      const n = (a.studentName || a.student_name || '').trim().toLowerCase();
-      if (n) s.add(n);
-    });
-    return s;
-  }, [admissions]);
-
-  // Clean unadmitted leads list (confirmed admissions are never shown on the Leads page)
-  const unadmittedLeads = useMemo(() => {
-    return leads.filter((l) => {
-      if (!l) return false;
-      const cleanP = String(l.phone || '').replace(/\D/g, '').slice(-10);
-      const cleanN = (l.name || '').trim().toLowerCase();
-      if (l.status === 'Lead Confirmed (Admitted)' || l.status === 'Admitted' || l.status === 'Converted') return false;
-      if (cleanP && admittedPhoneSet.has(cleanP)) return false;
-      if (cleanN && admittedNameSet.has(cleanN)) return false;
-      return true;
-    });
-  }, [leads, admittedPhoneSet, admittedNameSet]);
-
-  // Follow-up reminder statistics
+  // Follow-up reminder statistics (only active/unconverted leads)
   const followUpStats = useMemo(() => {
     let overdue = 0;
     let today = 0;
     let upcoming = 0;
 
-    unadmittedLeads.forEach((l) => {
-      const status = getFollowUpStatus(l.nextFollowUpDate);
+    allLeadsList.forEach((l) => {
+      const status = getFollowUpStatus(l.nextFollowUpDate, l.status);
       if (status.type === 'overdue') overdue++;
       if (status.type === 'today') today++;
       if (status.type === 'upcoming') upcoming++;
     });
 
     return { overdue, today, upcoming };
-  }, [unadmittedLeads, todayStr]);
+  }, [allLeadsList, todayStr]);
 
   // Dynamic unique courses from real courses and real leads (no fake defaults)
   const uniqueCourses = useMemo(() => {
     const set = new Set();
     (courses || []).forEach(c => c.name && set.add(c.name));
-    unadmittedLeads.forEach(l => l.course && set.add(l.course));
+    allLeadsList.forEach(l => l.course && set.add(l.course));
     return Array.from(set).sort();
-  }, [courses, unadmittedLeads]);
+  }, [courses, allLeadsList]);
 
   // Dynamic unique counsellors from staff and actual leads (strictly exclude technical trainers)
   const uniqueCounselors = useMemo(() => {
@@ -254,7 +242,7 @@ export default function LeadsModule({
       }
     });
 
-    unadmittedLeads.forEach(l => {
+    allLeadsList.forEach(l => {
       if (l.counselor && l.counselor !== 'Unassigned') {
         const cTrim = l.counselor.trim();
         if (!technicalTrainerNames.has(cTrim.toLowerCase())) {
@@ -263,11 +251,11 @@ export default function LeadsModule({
       }
     });
     return Array.from(set).sort();
-  }, [unadmittedLeads, trainers]);
+  }, [allLeadsList, trainers]);
 
   // Filtered Leads (with automatic deduplication by phone number)
   const filteredLeads = useMemo(() => {
-    const rawList = unadmittedLeads.filter((lead) => {
+    const rawList = allLeadsList.filter((lead) => {
       // 1. Text Search across Name, Phone, Email, City, Qualification, College, Course, Counselor
       const q = searchQuery.toLowerCase().trim();
       let matchesSearch = true;
@@ -319,7 +307,7 @@ export default function LeadsModule({
       const matchesPriority = priorityFilter === 'All' || lead.priority === priorityFilter;
 
       // 7. Follow-up Reminder Filter
-      const fuStatus = getFollowUpStatus(lead.nextFollowUpDate);
+      const fuStatus = getFollowUpStatus(lead.nextFollowUpDate, lead.status);
       const matchesFollowUp =
         followUpFilter === 'All' ||
         (followUpFilter === 'overdue' && fuStatus.type === 'overdue') ||
@@ -348,7 +336,7 @@ export default function LeadsModule({
       return true;
     });
   }, [
-    unadmittedLeads,
+    allLeadsList,
     searchQuery,
     sourceFilter,
     statusFilter,
@@ -805,6 +793,7 @@ export default function LeadsModule({
               {LEAD_PRIORITIES.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
+              <option value="Admitted">Admitted</option>
             </select>
           </div>
         </div>
@@ -815,13 +804,13 @@ export default function LeadsModule({
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1280px] text-left text-xs border-collapse table-fixed">
             <colgroup>
-              <col style={{ width: '16%' }} className="w-[16%] min-w-[205px]" /> {/* 1. Lead Information */}
-              <col style={{ width: '11%' }} className="w-[11%] min-w-[145px]" /> {/* 2. Contact */}
-              <col style={{ width: '12%' }} className="w-[12%] min-w-[155px]" /> {/* 3. Interested Course */}
-              <col style={{ width: '9%' }} className="w-[9%] min-w-[100px]" />   {/* 4. Source */}
-              <col style={{ width: '14%' }} className="w-[14%] min-w-[165px]" /> {/* 5. Assigned Counsellor */}
-              <col style={{ width: '8%' }} className="w-[8%] min-w-[95px]" />    {/* 6. Priority */}
-              <col style={{ width: '10%' }} className="w-[10%] min-w-[135px]" /> {/* 7. Next Follow-Up */}
+              <col style={{ width: '12%' }} className="w-[12%] min-w-[120px]" /> {/* 1. Lead Information */}
+              <col style={{ width: '8%' }} className="w-[8%] min-w-[105px]" /> {/* 2. Contact */}
+              <col style={{ width: '10%' }} className="w-[10%] min-w-[115px]" /> {/* 3. Interested Course */}
+              <col style={{ width: '7%' }} className="w-[7%] min-w-[80px]" />   {/* 4. Source */}
+              <col style={{ width: '11%' }} className="w-[11%] min-w-[135px]" /> {/* 5. Assigned Counsellor */}
+              <col style={{ width: '7%' }} className="w-[7%] min-w-[85px]" />    {/* 6. Priority */}
+              <col style={{ width: '8%' }} className="w-[8%] min-w-[115px]" /> {/* 7. Next Follow-Up */}
               <col style={{ width: '9%' }} className="w-[9%] min-w-[105px]" />   {/* 8. Lead Status */}
               <col style={{ width: '11%' }} className="w-[11%] min-w-[135px]" /> {/* 9. Actions */}
             </colgroup>
@@ -896,7 +885,8 @@ export default function LeadsModule({
                 </tr>
               ) : (
                 filteredLeads.map((lead) => {
-                  const fuStatus = getFollowUpStatus(lead.nextFollowUpDate);
+                  const isConverted = isConvertedLeadStatus(lead.status);
+                  const fuStatus = getFollowUpStatus(lead.nextFollowUpDate, lead.status);
                   const notesCount = (lead.notesList?.length) || (lead.notes ? 1 : 0);
                   const callsCount = lead.callHistory?.length || 0;
                   const fuFormatted = formatFollowUpDate(lead.nextFollowUpDate);
@@ -988,33 +978,48 @@ export default function LeadsModule({
 
                       {/* 6. Lead Priority */}
                       <td className="px-3.5 py-3.5 align-middle text-left whitespace-nowrap overflow-hidden">
-                        <select
-                          value={lead.priority || 'Warm'}
-                          onChange={(e) => {
-                            const newPriority = e.target.value;
-                            const newFollowUp = getAutoFollowUpDate(newPriority); // 👈 added
-                            if (onUpdateLeadPriority) {
-                              onUpdateLeadPriority(lead.id, newPriority, newFollowUp); // 3rd arg
-                            } else if (onLeadUpdated) {
-                              onLeadUpdated({ ...lead, priority: newPriority, nextFollowUpDate: newFollowUp });
-                            }
-                          }}
-                          className={`text-[10px] font-bold rounded-md px-2 py-0.5 border cursor-pointer focus:outline-none transition-colors shadow-2xs ${lead.priority === 'Hot'
-                            ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
-                            : lead.priority === 'Warm'
-                              ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                              : 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
-                            }`}
-                        >
-                          {LEAD_PRIORITIES.map((p) => (
-                            <option key={p} value={p}>{p}</option>
-                          ))}
-                        </select>
+                        {isConverted ? (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-800 shadow-2xs"
+                            title="Admitted — priority is locked while admission is active"
+                          >
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>Admitted</span>
+                          </span>
+                        ) : (
+                          <select
+                            value={LEAD_PRIORITIES.includes(lead.priority) ? lead.priority : 'Warm'}
+                            onChange={(e) => {
+                              const newPriority = e.target.value;
+                              const newFollowUp = getAutoFollowUpDate(newPriority);
+                              if (onUpdateLeadPriority) {
+                                onUpdateLeadPriority(lead.id, newPriority, newFollowUp); // 3rd arg
+                              } else if (onLeadUpdated) {
+                                onLeadUpdated({ ...lead, priority: newPriority, nextFollowUpDate: newFollowUp });
+                              }
+                            }}
+                            className={`text-[10px] font-bold rounded-md px-2 py-0.5 border cursor-pointer focus:outline-none transition-colors shadow-2xs ${lead.priority === 'Hot'
+                              ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                              : lead.priority === 'Warm'
+                                ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                                : 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
+                              }`}
+                          >
+                            {LEAD_PRIORITIES.map((p) => (
+                              <option key={p} value={p}>{p}</option>
+                            ))}
+                          </select>
+                        )}
                       </td>
 
                       {/* 7. Next Follow-up Date */}
                       <td className="px-3.5 py-3.5 align-middle whitespace-nowrap overflow-hidden">
-                        {lead.nextFollowUpDate ? (
+                        {isConverted ? (
+                          <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border ${fuStatus.badgeClass}`}>
+                            <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                            <span>{fuStatus.label}</span>
+                          </span>
+                        ) : lead.nextFollowUpDate ? (
                           <div className="space-y-0.5">
                             <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border ${fuStatus.badgeClass}`}>
                               <Clock className="w-2.5 h-2.5 shrink-0" />
@@ -1036,15 +1041,25 @@ export default function LeadsModule({
 
                       {/* 8. Lead Status (Pipeline) */}
                       <td className="px-3.5 py-3.5 align-middle whitespace-nowrap overflow-hidden">
-                        <select
-                          value={lead.status}
-                          onChange={(e) => onUpdateLeadStatus(lead.id, e.target.value)}
-                          className="text-[10px] font-semibold bg-white border border-slate-300 rounded-md px-1.5 py-0.5 text-slate-800 shadow-2xs hover:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer w-full max-w-[95px] truncate"
-                        >
-                          {LEAD_PIPELINE_STAGES.map((s) => (
-                            <option key={s} value={s}>{s}</option>
-                          ))}
-                        </select>
+                        {isConverted ? (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-800 shadow-2xs max-w-[130px] truncate"
+                            title="Lead Confirmed (Admitted) — locked while admission is active"
+                          >
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span className="truncate">Lead Confirmed (Admitted)</span>
+                          </span>
+                        ) : (
+                          <select
+                            value={LEAD_PIPELINE_STAGES.includes(lead.status) ? lead.status : 'New'}
+                            onChange={(e) => onUpdateLeadStatus(lead.id, e.target.value)}
+                            className="text-[10px] font-semibold border rounded-md px-1.5 py-0.5 shadow-2xs focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer w-full max-w-[115px] truncate bg-white border-slate-300 text-slate-800 hover:border-indigo-400"
+                          >
+                            {LEAD_PIPELINE_STAGES.map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                        )}
                       </td>
 
                       {/* 9. Actions: Timeline, Convert to Admission, Edit, Delete */}
@@ -1061,14 +1076,23 @@ export default function LeadsModule({
                           </button>
 
                           {/* Convert to Admission */}
-                          <button
-                            type="button"
-                            onClick={() => onConvertToAdmission && onConvertToAdmission(lead)}
-                            className="p-1 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-colors shadow-2xs shrink-0 cursor-pointer"
-                            title="Convert directly to formal student admission"
-                          >
-                            <UserCheck className="w-3 h-3" />
-                          </button>
+                          {isConverted ? (
+                            <span
+                              className="p-1 rounded-md bg-emerald-100 text-emerald-700 border border-emerald-300 shadow-2xs shrink-0"
+                              title="Already converted to admission"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onConvertToAdmission && onConvertToAdmission(lead)}
+                              className="p-1 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-300 transition-colors shadow-2xs shrink-0 cursor-pointer"
+                              title="Convert directly to formal student admission"
+                            >
+                              <UserCheck className="w-3 h-3" />
+                            </button>
+                          )}
 
                           {/* Edit */}
                           <button

@@ -12,6 +12,7 @@ const TERMINAL_LEAD_STATUSES = new Set([
   'converted',
   'admitted',
   'lead confirmed (admitted)',
+  'converted / lost',
   'lost',
   'closed',
   'not interested',
@@ -81,6 +82,12 @@ export function isConvertedLeadStatus(status) {
   if (!status) return false;
   const s = String(status).trim().toLowerCase();
   return s === 'converted' || s === 'admitted' || s === 'lead confirmed (admitted)';
+}
+
+export function isLostLeadStatus(status) {
+  if (!status) return false;
+  const s = String(status).trim().toLowerCase();
+  return s === 'converted / lost' || s === 'lost';
 }
 
 export function isTerminalLeadStatus(status) {
@@ -650,6 +657,20 @@ export async function syncDueAndOverdueNotifications(force = false) {
       await ensureNotificationsTable();
       const todayYmd = getTodayISTDateStr();
 
+      // 0. Automatically mark active leads with due-today or overdue follow-up as 'Follow-up Required'
+      await pool.query(
+        `UPDATE leads
+         SET lead_status = 'Follow-up Required'
+         WHERE deleted_at IS NULL
+           AND converted_at IS NULL
+           AND next_follow_up_date IS NOT NULL
+           AND TO_CHAR(next_follow_up_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= $1
+           AND LOWER(TRIM(COALESCE(lead_status, ''))) NOT IN (
+             'follow-up required', 'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
+           )`,
+        [todayYmd]
+      ).catch(() => null);
+
       // 1. Check all active leads with a scheduled follow-up date today or earlier
       const leadsRes = await pool.query(`
         SELECT l.*
@@ -658,7 +679,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
           AND l.converted_at IS NULL
           AND l.next_follow_up_date IS NOT NULL
           AND LOWER(COALESCE(l.lead_status, '')) NOT IN (
-            'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+            'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
           )
           AND NOT EXISTS (
             SELECT 1 FROM admissions a
@@ -869,7 +890,7 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
         AND TRIM(l.email) <> ''
         AND LOWER(TRIM(COALESCE(l.priority, ''))) IN ('hot', 'warm', 'cold')
         AND LOWER(TRIM(COALESCE(l.lead_status, ''))) NOT IN (
-          'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+          'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
         )
         AND NOT EXISTS (
           SELECT 1 FROM admissions a
