@@ -1414,13 +1414,37 @@ export default function App() {
 
   const handleCourseCreated = (courseData, isEdit) => {
     setInstituteData(prev => {
+      const prevCourse = isEdit ? (prev.courses || []).find(c => c.id === courseData.id) : null;
+      const oldCourseName = String(prevCourse?.name || '').trim().toLowerCase();
+      const newCourseName = String(courseData.name || '').trim();
+      const newCourseLower = newCourseName.toLowerCase();
+
       const updatedCourses = isEdit
         ? prev.courses.map(c => (c.id === courseData.id ? courseData : c))
         : [courseData, ...prev.courses];
 
+      const updatedTrainers = (prev.trainers || []).map(t => {
+        const existing = Array.isArray(t.assignedCourses) ? t.assignedCourses : [];
+        const filtered = existing.filter(ac => {
+          const lac = String(ac || '').trim().toLowerCase();
+          return lac !== newCourseLower && (!oldCourseName || lac !== oldCourseName);
+        });
+        const isTarget =
+          (courseData.trainerId && String(t.id) === String(courseData.trainerId)) ||
+          (!courseData.trainerId &&
+            courseData.trainerName &&
+            courseData.trainerName !== 'Unassigned' &&
+            String(t.name || '').trim().toLowerCase() === String(courseData.trainerName).trim().toLowerCase());
+        return {
+          ...t,
+          assignedCourses: isTarget ? [...filtered, newCourseName] : filtered,
+        };
+      });
+
       return {
         ...prev,
         courses: updatedCourses,
+        trainers: updatedTrainers,
         stats: {
           ...prev.stats,
           activeCourses: updatedCourses.length,

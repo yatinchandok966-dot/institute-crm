@@ -857,6 +857,11 @@ app.get('/api/dashboard/stats', async (req, res) => {
       matchStu.forEach(s => uniqueKeys.add(s.admissionNo || s.phone || s.studentId || String(s.id)));
       matchAdm.forEach(a => uniqueKeys.add(a.admission_no || a.phone || a.student_name || String(a.id)));
 
+      const assignedTrainer = (trainersRes.rows || []).find(t => {
+        const assigned = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
+        return assigned.some(ac => isMatchCourse(ac, r));
+      });
+
       return {
         id: r.id,
         name: r.name,
@@ -865,6 +870,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
         description: r.description || '',
+        trainerId: assignedTrainer ? assignedTrainer.id : '',
+        trainerName: assignedTrainer ? assignedTrainer.name : 'Unassigned',
         activeStudents: uniqueKeys.size
       };
     });
@@ -2316,9 +2323,51 @@ app.get('/api/courses', async (req, res) => {
   }
 });
 
+async function syncCourseTrainerAssignment(req, courseName, previousCourseName, trainerId, trainerName) {
+  const cleanName = String(courseName || '').trim();
+  const cleanPrev = String(previousCourseName || '').trim();
+  if (!cleanName) return null;
+
+  const trainersRes = await dbQuery(req, 'SELECT id, name, assigned_courses FROM trainers ORDER BY id ASC');
+  const rows = trainersRes.rows || [];
+  const targetTrainerId = trainerId !== undefined && trainerId !== null && String(trainerId).trim() !== ''
+    ? Number(trainerId)
+    : null;
+  const cleanTrainerName = String(trainerName || '').trim();
+
+  let assignedTrainer = null;
+  for (const t of rows) {
+    const existing = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
+    const filtered = existing.filter(c => {
+      const lc = String(c || '').trim().toLowerCase();
+      return lc !== cleanName.toLowerCase() && (!cleanPrev || lc !== cleanPrev.toLowerCase());
+    });
+
+    const isTarget =
+      (targetTrainerId !== null && Number.isInteger(targetTrainerId) && Number(t.id) === targetTrainerId) ||
+      (targetTrainerId === null && cleanTrainerName && cleanTrainerName.toLowerCase() !== 'unassigned' &&
+        String(t.name || '').trim().toLowerCase() === cleanTrainerName.toLowerCase());
+
+    const nextCourses = isTarget ? [...filtered, cleanName] : filtered;
+    if (isTarget) assignedTrainer = t;
+
+    const changed =
+      nextCourses.length !== existing.length ||
+      nextCourses.some((val, idx) => val !== existing[idx]);
+    if (changed) {
+      await dbQuery(
+        req,
+        'UPDATE trainers SET assigned_courses = $1::jsonb WHERE id = $2',
+        [JSON.stringify(nextCourses), t.id]
+      );
+    }
+  }
+  return assignedTrainer;
+}
+
 app.post('/api/courses', async (req, res) => {
   try {
-    const { name, code, category, durationWeeks, fee, description } = req.body;
+    const { name, code, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
     if (!name) {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
@@ -2331,6 +2380,7 @@ app.post('/api/courses', async (req, res) => {
       [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '']
     );
     const r = result.rows[0];
+    const assignedTrainer = await syncCourseTrainerAssignment(req, r.name, null, trainerId, trainerName).catch(() => null);
     res.status(201).json({
       success: true,
       course: {
@@ -2340,7 +2390,9 @@ app.post('/api/courses', async (req, res) => {
         category: r.category,
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
-        description: r.description
+        description: r.description,
+        trainerId: assignedTrainer ? assignedTrainer.id : '',
+        trainerName: assignedTrainer ? assignedTrainer.name : 'Unassigned'
       }
     });
   } catch (err) {
@@ -2351,7 +2403,13 @@ app.post('/api/courses', async (req, res) => {
 app.put('/api/courses/:id', async (req, res) => {
   try {
     const courseId = parseInt(req.params.id, 10);
-    const { name, category, durationWeeks, fee, description } = req.body;
+    if (!Number.isInteger(courseId) || courseId <= 0 || courseId > 2147483647) {
+      return res.status(400).json({ success: false, message: 'Invalid course ID' });
+    }
+    const { name, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
+    const prevRes = await dbQuery(req, 'SELECT name FROM courses WHERE id = $1', [courseId]);
+    const previousCourseName = prevRes.rows?.[0]?.name || null;
+
     const result = await dbQuery(req, 
       `UPDATE courses SET
         name = COALESCE($1, name),
@@ -2361,10 +2419,22 @@ app.put('/api/courses/:id', async (req, res) => {
         description = COALESCE($5, description)
        WHERE id = $6
        RETURNING *`,
-      [name, category, durationWeeks ? Number(durationWeeks) : null, fee ? Number(fee) : null, description, courseId]
+      [name, category, durationWeeks ? Number(durationWeeks) : null, fee !== undefined && fee !== null ? Number(fee) : null, description, courseId]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
-    res.json({ success: true, course: result.rows[0] });
+    const r = result.rows[0];
+    const hasTrainerPayload = trainerId !== undefined || trainerName !== undefined;
+    const assignedTrainer = hasTrainerPayload
+      ? await syncCourseTrainerAssignment(req, r.name, previousCourseName, trainerId, trainerName).catch(() => null)
+      : null;
+    res.json({
+      success: true,
+      course: {
+        ...r,
+        trainerId: assignedTrainer ? assignedTrainer.id : (hasTrainerPayload ? '' : undefined),
+        trainerName: assignedTrainer ? assignedTrainer.name : (hasTrainerPayload ? 'Unassigned' : undefined)
+      }
+    });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
@@ -2554,7 +2624,9 @@ app.post('/api/batches', async (req, res) => {
           }
 
           // Create in-app CRM notification targeted to this trainer's crm_users.id
-          await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          try {
+            await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          } catch {}
           let targetUserId = null;
           if (trainerEmail) {
             const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(email) = LOWER($1) LIMIT 1', [trainerEmail]);
@@ -4424,7 +4496,9 @@ app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
     await ensureNotificationsTable();
-    await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
     await syncDueAndOverdueNotifications(sync === 'true');
 
     let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
