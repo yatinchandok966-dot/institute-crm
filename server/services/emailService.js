@@ -914,3 +914,70 @@ export async function sendPasswordChangedEmail({
     relatedEntityId: userId,
   });
 }
+
+export async function sendBatchAssignedTrainerEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  course = '',
+  startDate = '',
+  schedule = '',
+  mode = '',
+  batchId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeBatch = batchName || batchCode || 'New Batch';
+  const subject = `New Batch Assigned: ${safeBatch}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `You have been assigned a new batch: ${safeBatch}.`,
+    batchCode ? `Batch Code: ${batchCode}` : null,
+    course ? `Course: ${course}` : null,
+    startDate ? `Start Date: ${startDate}` : null,
+    schedule ? `Schedule: ${schedule}` : null,
+    mode ? `Mode: ${mode}` : null,
+    '',
+    'Please log in to EduPulse CRM to view your batch and student roster.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    batchCode ? `<li><strong>Batch Code:</strong> ${escapeHtml(batchCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    startDate ? `<li><strong>Start Date:</strong> ${escapeHtml(startDate)}</li>` : '',
+    schedule ? `<li><strong>Schedule:</strong> ${escapeHtml(schedule)}</li>` : '',
+    mode ? `<li><strong>Mode:</strong> ${escapeHtml(mode)}</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>You have been assigned a new batch in <strong>EduPulse CRM</strong>: <strong>${escapeHtml(safeBatch)}</strong>.</p>
+    ${detailsRows ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>` : ''}
+    <p>Please log in to your Trainer portal to view the batch schedule and assigned students.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Batch Assigned',
+      bodyHtml,
+    }),
+    emailType: 'batch_assigned',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId || batchCode || safeBatch,
+  });
+}

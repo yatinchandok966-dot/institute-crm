@@ -14,12 +14,14 @@ import emailCampaignsRouter from './routes/emailCampaigns.js';
 import enrollmentsRouter from './routes/enrollments.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
+import demoClassesRouter from './routes/demoClasses.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 import { ensureTimelineTables } from './utils/timelineTables.js';
 import { ensureSocialTables } from './utils/socialTables.js';
 import { ensureCollegeTables } from './utils/collegeTables.js';
 import { ensureEmailTables } from './utils/emailTables.js';
+import { ensureDemoTables } from './utils/demoTables.js';
 import {
   sendStudentWelcomeEmail,
   sendLeadAcknowledgementEmail,
@@ -27,6 +29,7 @@ import {
   sendStudentFeeReversalEmail,
   sendStudentUpdateEmail,
   isDeliverableEmail,
+  sendBatchAssignedTrainerEmail,
 } from './services/emailService.js';
 import {
   createNotification,
@@ -177,6 +180,10 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
+        if (reqPath.startsWith('/demo-classes')) {
+          if (method === 'DELETE') return requireRole('director')(req, res, next);
+          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+        }
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
@@ -196,6 +203,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use('/api/email', emailCampaignsRouter);
+app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api', enrollmentsRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
@@ -2577,6 +2585,70 @@ app.post('/api/batches', async (req, res) => {
         room: r.room
       }
     });
+
+    if (r.trainer_id || r.instructor_name) {
+      (async () => {
+        try {
+          let trainerEmail = null;
+          let trainerName = r.instructor_name || 'Trainer';
+          if (r.trainer_id) {
+            const tRes = await dbQuery(req, 'SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [r.trainer_id]);
+            if (tRes.rows[0]) {
+              trainerEmail = tRes.rows[0].email;
+              trainerName = tRes.rows[0].name || trainerName;
+            }
+          }
+          if (!trainerEmail && r.instructor_name) {
+            const uRes = await dbQuery(
+              req,
+              'SELECT name, email FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1',
+              [r.instructor_name]
+            );
+            if (uRes.rows[0]) {
+              trainerEmail = uRes.rows[0].email;
+              trainerName = uRes.rows[0].name || trainerName;
+            }
+          }
+          if (trainerEmail) {
+            await sendBatchAssignedTrainerEmail({
+              toEmail: trainerEmail,
+              trainerName,
+              batchName: r.batch_name,
+              batchCode: r.batch_code,
+              course: req.body.course || '',
+              startDate: r.start_date ? String(r.start_date).slice(0, 10) : '',
+              schedule: [r.working_days, r.schedule_time].filter(Boolean).join(' • '),
+              mode: r.mode || '',
+              batchId: r.id,
+            });
+          }
+
+          // Create in-app CRM notification targeted to this trainer's crm_users.id
+          try {
+            await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          } catch {}
+          let targetUserId = null;
+          if (trainerEmail) {
+            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(email) = LOWER($1) LIMIT 1', [trainerEmail]);
+            if (tu.rows[0]) targetUserId = tu.rows[0].id;
+          }
+          if (!targetUserId && trainerName) {
+            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1', [trainerName]);
+            if (tu.rows[0]) targetUserId = tu.rows[0].id;
+          }
+          if (targetUserId) {
+            await dbQuery(
+              req,
+              `INSERT INTO notifications (type, title, message, link_tab, entity_type, entity_id, target_user_id)
+               VALUES ('batch_assigned', 'New Batch Assigned', $1, 'batches', 'batch', $2, $3)`,
+              [`You have been assigned to batch: ${r.batch_name}`, String(r.id), targetUserId]
+            );
+          }
+        } catch (emailErr) {
+          console.warn('Batch assigned trainer email warning:', emailErr.message);
+        }
+      })();
+    }
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -4216,6 +4288,25 @@ app.post('/api/trainers', async (req, res) => {
     );
 
     const t = result.rows[0];
+    if (t && (t.email || t.name)) {
+      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
+      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `UPDATE crm_users
+           SET email = COALESCE($2, email),
+               name = COALESCE($3, name),
+               trainer_id = COALESCE(trainer_id, $1),
+               updated_at = NOW()
+           WHERE trainer_id = $1
+              OR (role = 'trainer' AND (
+                LOWER(TRIM(name)) = LOWER(TRIM($3))
+                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
+              ))`,
+          [t.id, cleanTrainerEmail, t.name || null]
+        )
+      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    }
+
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4330,6 +4421,25 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     const t = result.rows[0];
+    if (t && (t.email || t.name)) {
+      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
+      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `UPDATE crm_users
+           SET email = COALESCE($2, email),
+               name = COALESCE($3, name),
+               trainer_id = COALESCE(trainer_id, $1),
+               updated_at = NOW()
+           WHERE trainer_id = $1
+              OR (role = 'trainer' AND (
+                LOWER(TRIM(name)) = LOWER(TRIM($3))
+                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
+              ))`,
+          [t.id, cleanTrainerEmail, t.name || null]
+        )
+      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    }
+
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4386,11 +4496,18 @@ app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
     await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
     await syncDueAndOverdueNotifications(sync === 'true');
 
     let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
     const vals = [];
-    if (filter === 'leads_admissions') {
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    if (isTrainer) {
+      vals.push(req.user.id);
+      sql += ` AND target_user_id = $${vals.length}`;
+    } else if (filter === 'leads_admissions') {
       sql += ` AND type IN ('lead', 'admission')`;
     } else if (filter === 'fees_payment') {
       sql += ` AND type IN ('payment', 'overdue')`;
@@ -4402,9 +4519,13 @@ app.get('/api/notifications', async (req, res) => {
       sql += ` AND read_at IS NULL`;
     }
     sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
+    const countSql = isTrainer
+      ? 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1'
+      : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL';
+    const countVals = isTrainer ? [req.user.id] : [];
     const [{ rows }, countRes] = await Promise.all([
       dbQuery(req, sql, vals),
-      dbQuery(req, 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL'),
+      dbQuery(req, countSql, countVals),
     ]);
     const unreadCount = Number(countRes.rows[0]?.count || 0);
     res.json({ success: true, data: rows, unreadCount });
@@ -4479,6 +4600,7 @@ if (!process.env.VERCEL) {
     ensureSocialTables().catch(() => null);
     ensureCollegeTables().catch(() => null);
     ensureEmailTables().catch(() => null);
+    ensureDemoTables().catch(() => null);
     getWhatsAppModule()
       .then((wa) => wa?.initWhatsApp?.())
       .catch(() => null);
