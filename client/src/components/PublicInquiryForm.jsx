@@ -101,7 +101,15 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
     fetch('/api/public/colleges', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : []))
       .then((list) => {
-        if (active && Array.isArray(list)) setPublicColleges(list);
+        if (!active || !Array.isArray(list)) return;
+        setPublicColleges(list);
+        setFormData((prev) => {
+          if (!prev.college) return prev;
+          const match = list.find(
+            (c) => String(c.name || '').trim().toLowerCase() === String(prev.college).trim().toLowerCase()
+          );
+          return match ? { ...prev, college: match.name } : prev;
+        });
       })
       .catch(() => null);
 
@@ -437,23 +445,25 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
             <label className="block font-bold text-slate-800 text-xs">
               College Name
             </label>
-            <input
-              type="text"
-              list="public-college-suggestions"
+            <CustomSelect
+              id="college"
               value={formData.college}
-              onChange={(e) => setFormData({ ...formData, college: e.target.value })}
-              placeholder="Enter your college name (e.g. Xavier Institute, Hindu College...)"
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all font-medium"
+              options={publicColleges.map((c) => ({
+                value: c.name,
+                label: c.city ? `${c.name} (${c.city})` : c.name
+              }))}
+              placeholder={
+                publicColleges.length > 0
+                  ? 'Select College Name'
+                  : 'No partner colleges added yet'
+              }
+              isOpen={openDropdown === 'college'}
+              onToggle={toggleDropdown}
+              onSelect={(val) => {
+                setFormData({ ...formData, college: val });
+                setOpenDropdown(null);
+              }}
             />
-            {publicColleges.length > 0 && (
-              <datalist id="public-college-suggestions">
-                {publicColleges.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.city ? `${c.name} (${c.city})` : c.name}
-                  </option>
-                ))}
-              </datalist>
-            )}
           </div>
 
           {/* Program of Interest */}

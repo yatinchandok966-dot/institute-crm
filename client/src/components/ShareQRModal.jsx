@@ -913,25 +913,23 @@ EduPulse`;
 
               {/* URL & Instant Actions */}
               <div className="space-y-4">
-                {partnerColleges.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Tag College Visit (Optional)
-                    </label>
-                    <select
-                      value={selectedCollege}
-                      onChange={(e) => setSelectedCollege(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">General QR / Link (Student types College Name)</option>
-                      {partnerColleges.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.name}{c.city ? ` (${c.city})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Select College (Optional)
+                  </label>
+                  <select
+                    value={selectedCollege}
+                    onChange={(e) => setSelectedCollege(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">General QR / Link (Student selects college in form)</option>
+                    {partnerColleges.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}{c.city ? ` (${c.city})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Direct Public Inquiry URL

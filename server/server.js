@@ -134,7 +134,6 @@ app.get('/api/public/colleges', publicReadLimiter, async (req, res) => {
     const result = await dbQuery(req,
       `SELECT id, name, city
        FROM partner_colleges
-       WHERE COALESCE(partnership_status, 'Active') <> 'Inactive'
        ORDER BY name ASC`
     );
     return res.json(result.rows);
