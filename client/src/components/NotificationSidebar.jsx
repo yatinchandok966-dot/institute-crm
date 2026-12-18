@@ -1,13 +1,20 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { X, Bell, BellOff, CheckCheck, Users, CreditCard, Trash2 } from 'lucide-react';
+import { X, Bell, BellOff, CheckCheck, Users, CreditCard, Trash2, BookOpen, Layers } from 'lucide-react';
 import NotificationItem from './NotificationItem';
 import { apiFetch } from '../utils/api';
 
-const FILTERS = [
+const ADMIN_FILTERS = [
   { key: 'unread', label: 'Unread', icon: Bell },
   { key: 'read', label: 'Read', icon: CheckCheck },
   { key: 'leads_admissions', label: 'Leads & Admissions', icon: Users },
   { key: 'fees_payment', label: 'Fees & Payment', icon: CreditCard },
+];
+
+const TRAINER_FILTERS = [
+  { key: 'unread', label: 'Unread', icon: Bell },
+  { key: 'read', label: 'Read', icon: CheckCheck },
+  { key: 'classes', label: 'Classes', icon: BookOpen },
+  { key: 'batches', label: 'Batches', icon: Layers },
 ];
 
 export default function NotificationSidebar({
@@ -17,7 +24,10 @@ export default function NotificationSidebar({
   onOpenNotificationRecord,
   highlightedId = null,
   onClearHighlight,
+  currentUser,
 }) {
+  const isTrainer = String(currentUser?.role || '').toLowerCase() === 'trainer';
+  const FILTERS = isTrainer ? TRAINER_FILTERS : ADMIN_FILTERS;
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('unread');
   const [loading, setLoading] = useState(true);
@@ -169,6 +179,17 @@ export default function NotificationSidebar({
     if (filter === 'read') return Boolean(n.read_at);
     if (filter === 'leads_admissions') return !n.read_at && ['lead', 'admission'].includes(n.type);
     if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
+    if (filter === 'classes') {
+      const t = String(n.type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      return !n.read_at && (['demo', 'class', 'session', 'schedule'].includes(t) || c === 'classes');
+    }
+    if (filter === 'batches') {
+      const t = String(n.type || '').toLowerCase();
+      const e = String(n.entity_type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      return !n.read_at && (t === 'batch_assigned' || e === 'batch' || c === 'batches');
+    }
     return true;
   });
 

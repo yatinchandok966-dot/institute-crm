@@ -47,7 +47,7 @@ function playNotificationSound() {
   }
 }
 
-export default function NotificationBell({ onOpenNotificationRecord }) {
+export default function NotificationBell({ onOpenNotificationRecord, currentUser }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [open, setOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
@@ -217,6 +217,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
           onOpenNotificationRecord={onOpenNotificationRecord}
           highlightedId={highlightedId}
           onClearHighlight={() => setHighlightedId(null)}
+          currentUser={currentUser}
         />
       )}
     </>

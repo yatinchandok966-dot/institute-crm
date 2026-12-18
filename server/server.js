@@ -2540,22 +2540,33 @@ async function prepareTrainerBatchNotification({ batch, courseName = '', dbClien
     }
   }
 
-  const matchedUsersRes = await dbClient.query(
-    `SELECT id, name, email
-     FROM crm_users
-     WHERE LOWER(role) = 'trainer'
-       AND (
-         ($1::int IS NOT NULL AND trainer_id = $1)
-         OR ($2::text IS NOT NULL AND LOWER(email) = LOWER($2))
-         OR ($3::text IS NOT NULL AND (
-           LOWER(name) = LOWER($3)
-           OR LOWER(name) LIKE LOWER($3 || ' %')
-           OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($3)
-         ))
-       )
-     ORDER BY id DESC`,
-    [batch.trainer_id || null, trainerEmail || null, trainerName || null]
-  );
+  let matchedUsersRes = { rows: [] };
+  if (batch.trainer_id) {
+    matchedUsersRes = await dbClient.query(
+      `SELECT id, name, email
+       FROM crm_users
+       WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+       ORDER BY id DESC`,
+      [batch.trainer_id]
+    );
+  }
+  if (matchedUsersRes.rows.length === 0) {
+    matchedUsersRes = await dbClient.query(
+      `SELECT id, name, email
+       FROM crm_users
+       WHERE LOWER(role) = 'trainer'
+         AND (
+           ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+           OR ($2::text IS NOT NULL AND (
+             LOWER(name) = LOWER($2)
+             OR LOWER(name) LIKE LOWER($2 || ' %')
+             OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+           ))
+         )
+       ORDER BY id DESC`,
+      [trainerEmail || null, trainerName || null]
+    );
+  }
 
   const emailRecipients = new Set();
   if (trainerEmail) emailRecipients.add(trainerEmail);
@@ -4593,13 +4604,17 @@ app.get('/api/notifications', async (req, res) => {
     if (isTrainer) {
       vals.push(req.user.id);
       sql += ` AND target_user_id = $${vals.length}`;
-    } else if (filter === 'leads_admissions') {
-      sql += ` AND type IN ('lead', 'admission')`;
-    } else if (filter === 'fees_payment') {
-      sql += ` AND type IN ('payment', 'overdue')`;
-    } else if (filter && filter !== 'all') {
-      vals.push(filter);
-      sql += ` AND type = $${vals.length}`;
+    } else {
+      vals.push(req.user.id);
+      sql += ` AND (target_user_id IS NULL OR target_user_id = $${vals.length})`;
+      if (filter === 'leads_admissions') {
+        sql += ` AND type IN ('lead', 'admission')`;
+      } else if (filter === 'fees_payment') {
+        sql += ` AND type IN ('payment', 'overdue')`;
+      } else if (filter && filter !== 'all') {
+        vals.push(filter);
+        sql += ` AND type = $${vals.length}`;
+      }
     }
     if (unread === 'true') {
       sql += ` AND read_at IS NULL`;
@@ -4607,8 +4622,8 @@ app.get('/api/notifications', async (req, res) => {
     sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
     const countSql = isTrainer
       ? 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1'
-      : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL';
-    const countVals = isTrainer ? [req.user.id] : [];
+      : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND (target_user_id IS NULL OR target_user_id = $1)';
+    const countVals = [req.user.id];
     const [{ rows }, countRes] = await Promise.all([
       dbQuery(req, sql, vals),
       dbQuery(req, countSql, countVals),
@@ -4624,17 +4639,18 @@ app.get('/api/notifications', async (req, res) => {
 app.patch('/api/notifications/read-all', async (req, res) => {
   try {
     const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
-    const updated = isTrainer
-      ? (
-          await dbQuery(
-            req,
-            `UPDATE notifications SET read_at = NOW()
-             WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1
-             RETURNING *`,
-            [req.user.id]
-          )
-        ).rows
-      : await markAllAsRead();
+    const scopeSql = isTrainer
+      ? 'target_user_id = $1'
+      : '(target_user_id IS NULL OR target_user_id = $1)';
+    const updated = (
+      await dbQuery(
+        req,
+        `UPDATE notifications SET read_at = NOW()
+         WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND ${scopeSql}
+         RETURNING *`,
+        [req.user.id]
+      )
+    ).rows;
     res.json({ success: true, notifications: updated });
   } catch (err) {
     console.error('Notifications read-all error:', err.message);
@@ -4645,17 +4661,19 @@ app.patch('/api/notifications/read-all', async (req, res) => {
 app.patch('/api/notifications/:id/read', async (req, res) => {
   try {
     const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
-    const updated = isTrainer
-      ? (
-          await dbQuery(
-            req,
-            `UPDATE notifications SET read_at = COALESCE(read_at, NOW())
-             WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $2
-             RETURNING *`,
-            [Number(req.params.id), req.user.id]
-          )
-        ).rows[0] || null
-      : await markAsRead(req.params.id);
+    const scopeSql = isTrainer
+      ? 'target_user_id = $2'
+      : '(target_user_id IS NULL OR target_user_id = $2)';
+    const updated =
+      (
+        await dbQuery(
+          req,
+          `UPDATE notifications SET read_at = COALESCE(read_at, NOW())
+           WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND ${scopeSql}
+           RETURNING *`,
+          [Number(req.params.id), req.user.id]
+        )
+      ).rows[0] || null;
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }
@@ -4669,17 +4687,18 @@ app.patch('/api/notifications/:id/read', async (req, res) => {
 app.delete('/api/notifications/read', async (req, res) => {
   try {
     const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
-    const cleared = isTrainer
-      ? (
-          await dbQuery(
-            req,
-            `UPDATE notifications SET deleted = TRUE
-             WHERE read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $1
-             RETURNING *`,
-            [req.user.id]
-          )
-        ).rows
-      : await clearReadNotifications();
+    const scopeSql = isTrainer
+      ? 'target_user_id = $1'
+      : '(target_user_id IS NULL OR target_user_id = $1)';
+    const cleared = (
+      await dbQuery(
+        req,
+        `UPDATE notifications SET deleted = TRUE
+         WHERE read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE AND ${scopeSql}
+         RETURNING *`,
+        [req.user.id]
+      )
+    ).rows;
     res.json({ success: true, deletedCount: cleared.length });
   } catch (err) {
     console.error('Clear read notifications error:', err.message);
@@ -4690,17 +4709,19 @@ app.delete('/api/notifications/read', async (req, res) => {
 app.delete('/api/notifications/:id', async (req, res) => {
   try {
     const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
-    const deleted = isTrainer
-      ? (
-          await dbQuery(
-            req,
-            `UPDATE notifications SET deleted = TRUE
-             WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND target_user_id = $2
-             RETURNING *`,
-            [Number(req.params.id), req.user.id]
-          )
-        ).rows[0] || null
-      : await deleteNotification(req.params.id);
+    const scopeSql = isTrainer
+      ? 'target_user_id = $2'
+      : '(target_user_id IS NULL OR target_user_id = $2)';
+    const deleted =
+      (
+        await dbQuery(
+          req,
+          `UPDATE notifications SET deleted = TRUE
+           WHERE id = $1 AND COALESCE(deleted, FALSE) = FALSE AND ${scopeSql}
+           RETURNING *`,
+          [Number(req.params.id), req.user.id]
+        )
+      ).rows[0] || null;
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }

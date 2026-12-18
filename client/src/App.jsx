@@ -2271,6 +2271,7 @@ export default function App() {
           data={instituteData}
           onNavigate={handleTabChange}
           onOpenNotificationRecord={handleOpenNotificationRecord}
+          currentUser={authState.user}
         />
 
         <BatchAlerts
