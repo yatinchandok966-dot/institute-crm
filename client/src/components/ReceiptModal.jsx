@@ -43,7 +43,7 @@ export default function ReceiptModal({ receipt, onClose }) {
         </div>
 
         {/* Printable Area */}
-        <div className="p-6 md:p-8 space-y-6 text-slate-800 bg-white printable-area text-xs overflow-y-auto">
+        <div id="printable-receipt-modal" className="p-6 md:p-8 space-y-6 text-slate-800 bg-white printable-area text-xs overflow-y-auto print:overflow-visible">
 
           {/* Institute Header */}
           <div className="flex items-start justify-between border-b border-slate-200 pb-5">
@@ -275,14 +275,14 @@ export default function ReceiptModal({ receipt, onClose }) {
 
           <button
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 rounded-lg"
+            className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 rounded-lg print:hidden"
           >
             Close
           </button>
 
           <button
             onClick={() => window.print()}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg"
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg print:hidden"
           >
             <Printer className="w-4 h-4" />
             Print Statement
