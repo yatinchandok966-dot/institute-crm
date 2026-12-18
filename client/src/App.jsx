@@ -128,7 +128,11 @@ export default function App() {
     setOnUnauthorized(() => {
       clearCsrfToken();
       setAuthState({ checked: true, user: null });
-      if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      if (
+        typeof window !== 'undefined' &&
+        window.location.hash !== '#inquire' &&
+        window.location.pathname !== '/reset-password'
+      ) {
         window.history.replaceState({}, '', '/login');
       }
     });
@@ -171,7 +175,8 @@ export default function App() {
       }
 
       if (!authState.user) {
-        if (authState.checked && (window.location.pathname !== '/login' || window.location.search !== '')) {
+        const isResetRoute = window.location.pathname === '/reset-password';
+        if (authState.checked && !isResetRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
           window.history.replaceState({}, '', '/login');
         }
         return;
