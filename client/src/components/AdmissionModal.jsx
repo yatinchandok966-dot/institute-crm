@@ -1334,6 +1334,7 @@ export default function AdmissionModal({
                       step="0.5"
                       placeholder="e.g. 10%"
                       value={discountPercent}
+                      onWheel={(e) => e.target.blur()}
                       onKeyDown={(e) => {
                         if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
                       }}
@@ -1367,6 +1368,7 @@ export default function AdmissionModal({
                       min="0"
                       placeholder="0"
                       value={formData.discount === '' ? '' : formData.discount}
+                      onWheel={(e) => e.target.blur()}
                       onKeyDown={(e) => {
                         if (['-', '+', 'e', 'E'].includes(e.key)) {
                           e.preventDefault();
