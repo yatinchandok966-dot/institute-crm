@@ -123,7 +123,10 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
     const mouOrActive = colleges.filter(c => c.partnershipStatus === 'Active' || c.partnershipStatus === 'MoU Signed').length;
     const scheduledVisits = visits.filter(v => v.status === 'Scheduled' || v.status === 'Rescheduled').length;
     const completedVisits = visits.filter(v => v.status === 'Completed').length;
-    const totalLeadsGenerated = visits.reduce((sum, v) => sum + Number(v.leadsGenerated || 0), 0);
+    const totalLeadsGenerated = colleges.reduce(
+      (sum, c) => sum + Number(c.totalLeadsGenerated || 0),
+      0
+    );
     return { totalColleges, mouOrActive, scheduledVisits, completedVisits, totalLeadsGenerated };
   }, [colleges, visits]);
 
@@ -187,6 +190,10 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
   const openScheduleVisitModal = (collegeId = '', existingVisit = null) => {
     if (existingVisit) {
       setEditingVisitId(existingVisit.id);
+      const effectiveVisitLeads = Math.max(
+        Number(existingVisit.leadsGenerated ?? 0),
+        Number(existingVisit.autoLeadsCount ?? 0)
+      );
       setVisitForm({
         collegeId: String(existingVisit.collegeId || ''),
         visitTitle: existingVisit.visitTitle || '',
@@ -197,16 +204,20 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
         targetCourse: existingVisit.targetCourse || '',
         status: existingVisit.status || 'Scheduled',
         expectedStudents: existingVisit.expectedStudents ? String(existingVisit.expectedStudents) : '',
-        leadsGenerated: String(existingVisit.leadsGenerated ?? 0),
+        leadsGenerated: String(effectiveVisitLeads),
         outcomeNotes: existingVisit.outcomeNotes || '',
         nextFollowUpDate: existingVisit.nextFollowUpDate || '',
       });
     } else {
       setEditingVisitId(null);
+      const defaultCid = collegeId ? String(collegeId) : (colleges[0]?.id ? String(colleges[0].id) : '');
+      const matchedCollege = colleges.find((c) => String(c.id) === defaultCid);
+      const fetchedLeads = Number(matchedCollege?.autoLeadsCount ?? matchedCollege?.totalLeadsGenerated ?? 0);
       setVisitForm({
         ...EMPTY_VISIT_FORM,
-        collegeId: collegeId ? String(collegeId) : (colleges[0]?.id ? String(colleges[0].id) : ''),
+        collegeId: defaultCid,
         visitDate: new Date().toISOString().slice(0, 10),
+        leadsGenerated: String(fetchedLeads),
       });
     }
     setIsVisitModalOpen(true);
@@ -1008,11 +1019,39 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
 
               <form onSubmit={handleSaveVisit} className="p-6 space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Partner College *</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">Partner College *</label>
+                    {(() => {
+                      const selCollege = colleges.find((c) => String(c.id) === String(visitForm.collegeId));
+                      if (!selCollege) return null;
+                      const formLink = `${window.location.origin}/?college=${encodeURIComponent(selCollege.name)}#inquire`;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(formLink);
+                            showToast('success', `Copied QR / Inquiry form link for ${selCollege.name}`);
+                          }}
+                          className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700 hover:underline"
+                        >
+                          Copy College Form Link
+                        </button>
+                      );
+                    })()}
+                  </div>
                   <select
                     required
                     value={visitForm.collegeId}
-                    onChange={(e) => setVisitForm(prev => ({ ...prev, collegeId: e.target.value }))}
+                    onChange={(e) => {
+                      const nextCid = e.target.value;
+                      const matched = colleges.find((c) => String(c.id) === String(nextCid));
+                      const fetchedLeads = Number(matched?.autoLeadsCount ?? matched?.totalLeadsGenerated ?? 0);
+                      setVisitForm((prev) => ({
+                        ...prev,
+                        collegeId: nextCid,
+                        ...(!editingVisitId ? { leadsGenerated: String(fetchedLeads) } : {}),
+                      }));
+                    }}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="">Select partner college...</option>
@@ -1138,6 +1177,15 @@ export default function CollegesModule({ courses = [], trainers = [] }) {
                       placeholder="0"
                       className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
+                    {(() => {
+                      const selCollege = colleges.find((c) => String(c.id) === String(visitForm.collegeId));
+                      const autoCount = Number(selCollege?.autoLeadsCount ?? 0);
+                      return (
+                        <p className="text-[10px] text-emerald-700 font-semibold mt-1">
+                          Auto-fetched from QR / Form: {autoCount} {autoCount === 1 ? 'lead' : 'leads'}
+                        </p>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Next Follow-up Date</label>
