@@ -1545,8 +1545,28 @@ app.put('/api/leads/:id', async (req, res) => {
 });
 
 // Recycle Bin: list soft-deleted leads
+// Recycle Bin: list soft-deleted leads (auto-purge > 30 days)
 app.get('/api/leads/recycle-bin', async (req, res) => {
   try {
+    // 1) Auto-purge leads deleted more than 30 days ago
+    const purged = await dbQuery(
+      req,
+      `DELETE FROM leads
+       WHERE deleted_at IS NOT NULL
+         AND deleted_at < NOW() - INTERVAL '30 days'
+       RETURNING id`
+    );
+    if (purged.rowCount > 0) {
+      await recordAudit(pool, {
+        actor: req.user || { id: null, email: 'system', role: 'system' },
+        action: 'leads_auto_purged_after_30_days',
+        entityType: 'leads',
+        changes: { purgedCount: purged.rowCount, ids: purged.rows.map(r => r.id) },
+        req,
+      });
+    }
+
+    // 2) Return what's left
     const result = await dbQuery(
       req,
       `SELECT l.*, u.name AS deleted_by_name, u.email AS deleted_by_email
@@ -1555,26 +1575,35 @@ app.get('/api/leads/recycle-bin', async (req, res) => {
        WHERE l.deleted_at IS NOT NULL
        ORDER BY l.deleted_at DESC, l.id DESC`
     );
-    const leads = result.rows.map(r => ({
-      id: r.id,
-      name: r.full_name,
-      phone: r.phone,
-      email: r.email || '',
-      city: r.city || '',
-      qualification: r.qualification || '',
-      college: r.college_university || '',
-      course: r.interested_course || '',
-      source: r.lead_source || 'Website',
-      status: r.lead_status || 'New',
-      priority: r.priority || 'Warm',
-      counselor: r.assigned_counsellor || 'Admissions Desk',
-      nextFollowUpDate: r.next_follow_up_date || '',
-      notes: r.notes || '',
-      createdAt: r.created_date,
-      deletedAt: r.deleted_at,
-      deletedBy: r.deleted_by,
-      deletedByName: r.deleted_by_name || r.deleted_by_email || 'Staff',
-    }));
+    const leads = result.rows.map(r => {
+      // how many days until auto-purge
+      const deletedAtMs = new Date(r.deleted_at).getTime();
+      const daysRemaining = Math.max(
+        0,
+        30 - Math.floor((Date.now() - deletedAtMs) / (24 * 60 * 60 * 1000))
+      );
+      return {
+        id: r.id,
+        name: r.full_name,
+        phone: r.phone,
+        email: r.email || '',
+        city: r.city || '',
+        qualification: r.qualification || '',
+        college: r.college_university || '',
+        course: r.interested_course || '',
+        source: r.lead_source || 'Website',
+        status: r.lead_status || 'New',
+        priority: r.priority || 'Warm',
+        counselor: r.assigned_counsellor || 'Admissions Desk',
+        nextFollowUpDate: r.next_follow_up_date || '',
+        notes: r.notes || '',
+        createdAt: r.created_date,
+        deletedAt: r.deleted_at,
+        deletedBy: r.deleted_by,
+        deletedByName: r.deleted_by_name || r.deleted_by_email || 'Staff',
+        daysRemaining, // ⬅️ new field for UI
+      };
+    });
     res.json({ success: true, data: leads });
   } catch (err) {
     console.error('Recycle bin fetch error:', err.message);
@@ -4329,6 +4358,35 @@ if (!process.env.VERCEL) {
     setInterval(() => {
       syncDueAndOverdueNotifications(true).catch(() => null);
     }, 15 * 60 * 1000);
+     const purgeOldLeads = async () => {
+      try {
+        const purged = await pool.query(
+          `DELETE FROM leads
+           WHERE deleted_at IS NOT NULL
+             AND deleted_at < NOW() - INTERVAL '30 days'
+           RETURNING id`
+        );
+        if (purged.rowCount > 0) {
+          console.log(`[AutoPurge] Deleted ${purged.rowCount} leads older than 30 days`);
+          await recordAudit(pool, {
+            actor: { id: null, email: 'system', role: 'system' },
+            action: 'leads_auto_purged_after_30_days',
+            entityType: 'leads',
+            changes: { purgedCount: purged.rowCount, ids: purged.rows.map(r => r.id) },
+          });
+        }
+      } catch (err) {
+        console.error('[AutoPurge] error:', err.message);
+      }
+    };
+
+    // Daily at 02:00 AM
+    cron.schedule('0 2 * * *', purgeOldLeads);
+
+    // Optional: run once shortly after boot so stale rows don't linger
+    setTimeout(() => {
+      purgeOldLeads();
+    }, 5000);
   });
 }
 
