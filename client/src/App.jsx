@@ -1404,11 +1404,24 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
-      }).catch(() => null);
+      })
+        .then(r => r.json().catch(() => null))
+        .then(resData => {
+          const saved = resData?.data || resData?.course;
+          if (saved && saved.id) {
+            setInstituteData(prev => ({
+              ...prev,
+              courses: (prev.courses || []).map(c =>
+                c.id === courseData.id ? { ...c, id: saved.id, code: saved.code || c.code } : c
+              )
+            }));
+          }
+        })
+        .catch(() => null);
     }
   };
 
-  const handleDeleteCourse = (courseParam) => {
+  const handleDeleteCourse = async (courseParam) => {
     const courseObj = typeof courseParam === 'object' && courseParam !== null
       ? courseParam
       : (instituteData.courses || []).find(c =>
@@ -1461,9 +1474,18 @@ export default function App() {
     const qName = encodeURIComponent(courseObj.name || courseObj.title || '');
     const qCode = encodeURIComponent(courseObj.code || '');
 
-    apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
-      method: 'DELETE'
-    }).catch(() => null);
+    try {
+      const res = await apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        console.error('Failed to delete course on server:', res.status);
+        await fetchDashboardData();
+      }
+    } catch (err) {
+      console.error('Error deleting course:', err);
+      await fetchDashboardData();
+    }
   };
 
   // Handlers for Trainers / Employees

@@ -2309,20 +2309,21 @@ app.put('/api/courses/:id', async (req, res) => {
 app.delete('/api/courses/:id', async (req, res) => {
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
-    const isInt = /^\d+$/.test(rawId);
+    const isInt = /^\d{1,9}$/.test(rawId) && Number(rawId) <= 2147483647;
     const courseId = isInt ? parseInt(rawId, 10) : null;
     const qCode = req.query.code ? decodeURIComponent(String(req.query.code)).trim() : '';
+    const qName = req.query.name ? decodeURIComponent(String(req.query.name)).trim() : '';
 
-    if (!rawId && !qCode) {
+    if (!rawId && !qCode && !qName) {
       return res.status(400).json({ success: false, error: 'Course identifier required' });
     }
 
     const findRes = await dbQuery(
       req,
       isInt
-        ? 'SELECT id FROM courses WHERE id = $1 OR ($2 <> \'\' AND code = $2)'
-        : 'SELECT id FROM courses WHERE code = $1 OR ($2 <> \'\' AND code = $2)',
-      isInt ? [courseId, qCode] : [rawId, qCode]
+        ? `SELECT id FROM courses WHERE id = $1 OR ($2 <> '' AND code = $2) OR ($3 <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($3)))`
+        : `SELECT id FROM courses WHERE code = $1 OR ($2 <> '' AND code = $2) OR ($3 <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($3)))`,
+      isInt ? [courseId, qCode, qName] : [rawId, qCode, qName]
     );
 
     const idsToDelete = findRes.rows.map((r) => r.id);
