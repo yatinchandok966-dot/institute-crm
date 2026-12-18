@@ -28,7 +28,10 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
   };
 
   useEffect(() => {
-    if (isOpen) loadUsers();
+    if (isOpen) {
+      setForm({ name: '', email: '', password: '', role: 'counselor' });
+      loadUsers();
+    }
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -121,7 +124,7 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
             </div>
           )}
 
-          <form onSubmit={handleCreate} className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+          <form onSubmit={handleCreate} autoComplete="off" className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
             <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
               <UserPlus className="w-4 h-4 text-indigo-600" />
               Add New Staff Member
@@ -129,6 +132,8 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 type="text"
+                name="staff_full_name_new"
+                autoComplete="off"
                 required
                 placeholder="Full Name"
                 value={form.name}
@@ -137,6 +142,10 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
               />
               <input
                 type="email"
+                name="staff_email_new"
+                autoComplete="off"
+                readOnly
+                onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
                 required
                 placeholder="Email"
                 value={form.email}
@@ -145,6 +154,10 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
               />
               <input
                 type="password"
+                name="staff_password_new"
+                autoComplete="new-password"
+                readOnly
+                onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
                 required
                 minLength={10}
                 placeholder="Temporary Password (min 10 chars)"

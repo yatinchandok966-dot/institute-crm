@@ -14,7 +14,8 @@ import {
   UserCog,
   Building2,
   Mail,
-  MessageSquareText
+  MessageSquareText,
+  Presentation
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -25,6 +26,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       items: [
         { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
         { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
+        { id: 'demo-classes', label: role === 'trainer' ? 'My Demo Classes' : 'Demo Classes', icon: Presentation, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
         { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
       ]
@@ -89,16 +91,22 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         {sections
           .map((section) => ({
             ...section,
+<<<<<<< HEAD
+            visibleItems: section.items.filter((item) => !item.roles || item.roles.includes(role))
+          }))
+          .filter((section) => section.visibleItems.length > 0)
+=======
             items: section.items.filter((item) => !item.roles || item.roles.includes(role)),
           }))
           .filter((section) => section.items.length > 0)
+>>>>>>> 9483aaf7e2e32f95c91fd315adc2c0b7dec24395
           .map((section, idx) => (
           <div key={idx}>
             <div className="px-3 mb-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
               {section.title}
             </div>
             <nav className="space-y-1">
-              {section.items.map((item) => {
+              {section.visibleItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (
