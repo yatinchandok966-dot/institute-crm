@@ -14,12 +14,14 @@ import emailCampaignsRouter from './routes/emailCampaigns.js';
 import enrollmentsRouter from './routes/enrollments.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
+import demoClassesRouter from './routes/demoClasses.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 import { ensureTimelineTables } from './utils/timelineTables.js';
 import { ensureSocialTables } from './utils/socialTables.js';
 import { ensureCollegeTables } from './utils/collegeTables.js';
 import { ensureEmailTables } from './utils/emailTables.js';
+import { ensureDemoTables } from './utils/demoTables.js';
 import {
   sendStudentWelcomeEmail,
   sendLeadAcknowledgementEmail,
@@ -177,6 +179,10 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
+        if (reqPath.startsWith('/demo-classes')) {
+          if (method === 'DELETE') return requireRole('director')(req, res, next);
+          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+        }
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
@@ -196,6 +202,7 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use('/api/email', emailCampaignsRouter);
+app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api', enrollmentsRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
@@ -4057,6 +4064,25 @@ app.post('/api/trainers', async (req, res) => {
     );
 
     const t = result.rows[0];
+    if (t && (t.email || t.name)) {
+      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
+      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `UPDATE crm_users
+           SET email = COALESCE($2, email),
+               name = COALESCE($3, name),
+               trainer_id = COALESCE(trainer_id, $1),
+               updated_at = NOW()
+           WHERE trainer_id = $1
+              OR (role = 'trainer' AND (
+                LOWER(TRIM(name)) = LOWER(TRIM($3))
+                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
+              ))`,
+          [t.id, cleanTrainerEmail, t.name || null]
+        )
+      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    }
+
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4171,6 +4197,25 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     const t = result.rows[0];
+    if (t && (t.email || t.name)) {
+      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
+      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `UPDATE crm_users
+           SET email = COALESCE($2, email),
+               name = COALESCE($3, name),
+               trainer_id = COALESCE(trainer_id, $1),
+               updated_at = NOW()
+           WHERE trainer_id = $1
+              OR (role = 'trainer' AND (
+                LOWER(TRIM(name)) = LOWER(TRIM($3))
+                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
+              ))`,
+          [t.id, cleanTrainerEmail, t.name || null]
+        )
+      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    }
+
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4320,6 +4365,7 @@ if (!process.env.VERCEL) {
     ensureSocialTables().catch(() => null);
     ensureCollegeTables().catch(() => null);
     ensureEmailTables().catch(() => null);
+    ensureDemoTables().catch(() => null);
     getWhatsAppModule()
       .then((wa) => wa?.initWhatsApp?.())
       .catch(() => null);
