@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
-  const role = currentUser?.role || 'counselor';
+  const role = String(currentUser?.role || 'counselor').toLowerCase();
   const sections = [
     {
       title: 'RECRUITMENT & ADMISSIONS',
@@ -86,7 +86,13 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
 
       {/* Navigation Links */}
       <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        {sections.map((section, idx) => (
+        {sections
+          .map((section) => ({
+            ...section,
+            items: section.items.filter((item) => !item.roles || item.roles.includes(role)),
+          }))
+          .filter((section) => section.items.length > 0)
+          .map((section, idx) => (
           <div key={idx}>
             <div className="px-3 mb-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
               {section.title}
