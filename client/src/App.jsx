@@ -182,6 +182,14 @@ export default function App() {
         return;
       }
 
+      if (
+        authState.user.role === 'trainer' &&
+        !['batches', 'students', 'attendance', 'account-settings'].includes(activeTab)
+      ) {
+        setActiveTab('batches');
+        return;
+      }
+
       if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');

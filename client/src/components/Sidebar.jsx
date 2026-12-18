@@ -23,7 +23,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
     {
       title: 'RECRUITMENT & ADMISSIONS',
       items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
@@ -32,7 +32,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
     {
       title: 'EDUCATION & ADMISSIONS MANAGEMENT',
       items: [
-        { id: 'courses', label: 'Courses', icon: BookOpen, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'courses', label: 'Courses', icon: BookOpen, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'colleges', label: 'Colleges & Visits', icon: Building2, roles: ['director', 'superadmin', 'counselor'] }
       ]
     },
@@ -40,7 +40,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       title: 'ACADEMIC OPERATIONS',
       items: [
         { id: 'batches', label: 'Batches & Cohorts', icon: Layers, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor'] },
         { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] }
       ]
     },

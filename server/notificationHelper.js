@@ -5,6 +5,7 @@ import {
   isDeliverableEmail,
 } from './services/emailService.js';
 import { ensureEmailTables } from './utils/emailTables.js';
+import { ensureTimelineTables } from './utils/timelineTables.js';
 
 const IST_TIMEZONE = 'Asia/Kolkata';
 
@@ -940,6 +941,33 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
               messageId: mailRes.messageId || null,
             },
           });
+          await ensureTimelineTables().catch(() => false);
+          await pool
+            .query(
+              `INSERT INTO lead_timeline_messages (
+                 lead_id, direction, channel, subject, message, category, urgency,
+                 sender_name, sender_email, recipient_name, recipient_email, template_id,
+                 email_delivered, delivery_provider, delivery_message_id
+               )
+               VALUES ($1, 'sent', 'Email', $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12)`,
+              [
+                lead.id,
+                `Course Follow-up Sent (${eligibility.priorityLabel})${lead.interested_course ? ` — ${lead.interested_course}` : ''}`.slice(0, 255),
+                `Automated ${eligibility.delayDays}-day (${eligibility.priorityLabel}) course follow-up email sent to ${lead.full_name || 'Student'} (${lead.email})${
+                  lead.interested_course ? ` regarding ${lead.interested_course}` : ''
+                }.`,
+                'Course Follow-up',
+                eligibility.priorityLabel === 'Hot' ? 'Urgent' : eligibility.priorityLabel === 'Cold' ? 'Low' : 'Medium',
+                process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+                process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || '',
+                lead.full_name || '',
+                lead.email,
+                eligibility.eventKey,
+                mailRes.provider || 'brevo',
+                mailRes.messageId || null,
+              ]
+            )
+            .catch(() => null);
         }
       } catch (mailErr) {
         console.warn(`Priority course follow-up email warning for lead ${lead.id}:`, mailErr.message);
