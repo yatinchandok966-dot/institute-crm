@@ -2585,9 +2585,14 @@ async function notifyTrainerBatchAssigned({ batch, courseName = '' }) {
     const targetIds = matchedUsersRes.rows.map((u) => u.id);
     for (const targetUserId of targetIds) {
       await pool.query(
-        `INSERT INTO notifications (type, title, message, link_tab, entity_type, entity_id, target_user_id)
-         VALUES ('batch_assigned', 'New Batch Assigned', $1, 'batches', 'batch', $2, $3)`,
-        [`You have been assigned to batch: ${batch.batch_name}`, String(batch.id), targetUserId]
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
+         VALUES ('batch_assigned', 'New Batch Assigned', $1, 'Batches', $2, 'batch', $3::jsonb, $4)`,
+        [
+          `You have been assigned to batch: ${batch.batch_name}${resolvedCourse ? ` (${resolvedCourse})` : ''}`,
+          String(batch.id),
+          JSON.stringify({ batchId: batch.id, batchCode: batch.batch_code, batchName: batch.batch_name }),
+          targetUserId,
+        ]
       );
     }
   } catch (err) {
