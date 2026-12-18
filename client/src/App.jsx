@@ -953,7 +953,23 @@ export default function App() {
         admissionFeePaid: safePaid
       })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(async (res) => {
+        if (res && res.ok) {
+          const json = await res.json().catch(() => null);
+          const dbId = json?.data?.id || json?.admission?.id || json?.id;
+          if (dbId) {
+            setInstituteData((prev) => ({
+              ...prev,
+              admissions: (prev.admissions || []).map((a) =>
+                (a.admissionNo && a.admissionNo === safeAdmission.admissionNo) || a.id === safeAdmission.id
+                  ? { ...a, id: dbId }
+                  : a
+              ),
+            }));
+          }
+        }
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -975,6 +991,13 @@ export default function App() {
     if (!admissionId) return;
 
     const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
+    const existingTargetAdm = (instituteData.admissions || []).find(
+      (a) =>
+        String(a.id) === String(admissionId) ||
+        String(a.admissionNo) === String(admissionId) ||
+        String(a.admission_no) === String(admissionId)
+    );
+    const deleteAdmNo = existingTargetAdm?.admissionNo || existingTargetAdm?.admission_no || '';
 
     setInstituteData((prev) => {
       const targetAdm = (prev.admissions || []).find(
@@ -990,7 +1013,7 @@ export default function App() {
       const targetName = (targetAdm?.studentName || targetAdm?.student_name || '').trim().toLowerCase();
 
       const updatedLeads = (prev.recentLeads || []).map((l) => {
-        if (!l || !isConvertedLeadStatus(l.status)) return l;
+        if (!l) return l;
         const lPhone = l.phone ? String(l.phone).replace(/\D/g, '').slice(-10) : '';
         const lName = (l.name || '').trim().toLowerCase();
         const matchesAdm = Boolean(
@@ -998,15 +1021,16 @@ export default function App() {
           (targetPhone && lPhone && lPhone === targetPhone) ||
           (!targetPhone && targetName && lName && lName === targetName)
         );
-        return matchesAdm
-          ? {
-              ...l,
-              status: 'Lost',
-              priority: 'Cold',
-              urgency: 'Low',
-              nextFollowUpDate: coldFollowUpDate,
-            }
-          : l;
+        if (!matchesAdm || (!isConvertedLeadStatus(l.status) && !String(l.status || '').toLowerCase().includes('admi'))) {
+          return l;
+        }
+        return {
+          ...l,
+          status: 'Lost',
+          priority: 'Cold',
+          urgency: 'Low',
+          nextFollowUpDate: coldFollowUpDate,
+        };
       });
 
       const updatedAdmissions = (prev.admissions || []).filter(
@@ -1061,11 +1085,21 @@ export default function App() {
       };
     });
 
-    apiFetch(`/api/admissions/${admissionId}`, {
+    const queryStr = deleteAdmNo ? `?admissionNo=${encodeURIComponent(deleteAdmNo)}` : '';
+    apiFetch(`/api/admissions/${encodeURIComponent(admissionId)}${queryStr}`, {
       method: "DELETE",
     })
-      .then(() => triggerNotificationsRefresh())
-      .catch((err) => console.warn("Failed to delete admission from server:", err));
+      .then((res) => {
+        if (!res || !res.ok) {
+          fetchDashboardData();
+          return;
+        }
+        triggerNotificationsRefresh();
+      })
+      .catch((err) => {
+        console.warn("Failed to delete admission from server:", err);
+        fetchDashboardData();
+      });
   };
 
   const handleDeleteStudent = async (student) => {
@@ -1404,11 +1438,24 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
-      }).catch(() => null);
+      })
+        .then(r => r.json().catch(() => null))
+        .then(resData => {
+          const saved = resData?.data || resData?.course;
+          if (saved && saved.id) {
+            setInstituteData(prev => ({
+              ...prev,
+              courses: (prev.courses || []).map(c =>
+                c.id === courseData.id ? { ...c, id: saved.id, code: saved.code || c.code } : c
+              )
+            }));
+          }
+        })
+        .catch(() => null);
     }
   };
 
-  const handleDeleteCourse = (courseParam) => {
+  const handleDeleteCourse = async (courseParam) => {
     const courseObj = typeof courseParam === 'object' && courseParam !== null
       ? courseParam
       : (instituteData.courses || []).find(c =>
@@ -1461,9 +1508,18 @@ export default function App() {
     const qName = encodeURIComponent(courseObj.name || courseObj.title || '');
     const qCode = encodeURIComponent(courseObj.code || '');
 
-    apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
-      method: 'DELETE'
-    }).catch(() => null);
+    try {
+      const res = await apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        console.error('Failed to delete course on server:', res.status);
+        await fetchDashboardData();
+      }
+    } catch (err) {
+      console.error('Error deleting course:', err);
+      await fetchDashboardData();
+    }
   };
 
   // Handlers for Trainers / Employees

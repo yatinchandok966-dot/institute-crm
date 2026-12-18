@@ -124,10 +124,30 @@ export default function NewBatchModal({ isOpen, onClose, onBatchCreated, courses
 
   if (!isOpen) return null;
 
+    // Fuzzy matching helper (same as CoursesModule)
+  const isMatchCourseName = (trainerCourse, selectedCourseName) => {
+    if (!trainerCourse || !selectedCourseName) return false;
+    const target = String(trainerCourse).trim().toLowerCase();
+    const cName = String(selectedCourseName).trim().toLowerCase();
+    if (target === cName) return true;
+
+    // e.g. "Full Stack Web Development (FSWD)" vs "FSWD"
+    const parenMatch = cName.match(/\(([^)]+)\)/);
+    if (parenMatch && parenMatch[1].trim().toLowerCase() === target) return true;
+
+    if (target.length >= 3 && (cName.includes(target) || target.includes(cName))) return true;
+
+    const targetTokens = target.split(/[\s,()/-]+/).filter(t => t.length >= 3);
+    const nameTokens = cName.split(/[\s,()/-]+/).filter(t => t.length >= 3);
+    if (targetTokens.some(t => nameTokens.includes(t))) return true;
+
+    return false;
+  };
+
   const availableTrainers = trainers.filter(t => {
-    if (!formData.course) return true; 
-     const assigned = t.assignedCourses || [];
-    return assigned.some(c => c.toLowerCase() === formData.course.toLowerCase());
+    if (!formData.course) return true;
+    const assigned = Array.isArray(t.assignedCourses) ? t.assignedCourses : [];
+    return assigned.some(c => isMatchCourseName(c, formData.course));
   });
 
   const trainersToDisplay = availableTrainers.length > 0 ? availableTrainers : trainers;
