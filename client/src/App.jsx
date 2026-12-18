@@ -184,9 +184,9 @@ export default function App() {
 
       if (
         authState.user.role === 'trainer' &&
-        !['batches', 'students', 'attendance', 'account-settings'].includes(activeTab)
+        !['dashboard', 'batches', 'students', 'account-settings'].includes(activeTab)
       ) {
-        setActiveTab('batches');
+        setActiveTab('dashboard');
         return;
       }
 
