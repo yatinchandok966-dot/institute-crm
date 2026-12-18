@@ -1304,6 +1304,7 @@ app.post('/api/leads', async (req, res) => {
       console.warn('Lead creation notification warning:', notifErr.message);
     }
 
+    let initialCommunications = [];
     if (r?.email) {
       try {
         const ackRes = await sendLeadAcknowledgementEmail({
@@ -1315,6 +1316,42 @@ app.post('/api/leads', async (req, res) => {
         });
         if (ackRes?.sent) {
           console.log(`✉️ Brevo lead acknowledgement sent to ${r.email} (messageId: ${ackRes.messageId || 'n/a'})`);
+          try {
+            await ensureTimelineTables().catch(() => false);
+            const welcomeSubject = `Welcome to EduPulse Academy${r.interested_course ? ` — ${r.interested_course}` : ''}`;
+            const welcomeMsg = `Welcome email sent to ${r.full_name || 'Student'} (${r.email})${
+              r.interested_course ? ` for ${r.interested_course}` : ''
+            }.`;
+            const timelineIns = await dbQuery(
+              req,
+              `INSERT INTO lead_timeline_messages (
+                 lead_id, direction, channel, subject, message, category, urgency,
+                 sender_name, sender_email, recipient_name, recipient_email, template_id,
+                 email_delivered, delivery_provider, delivery_message_id
+               )
+               VALUES ($1, 'sent', 'Email', $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12)
+               RETURNING *`,
+              [
+                r.id,
+                welcomeSubject.slice(0, 255),
+                welcomeMsg,
+                'Welcome Email',
+                mapUrgencyFromPriority(r.priority),
+                process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+                process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || '',
+                r.full_name || '',
+                r.email,
+                'auto_welcome_email',
+                ackRes.provider || 'brevo',
+                ackRes.messageId || null,
+              ]
+            );
+            if (timelineIns?.rows?.[0]) {
+              initialCommunications.push(formatTimelineMessageRow(timelineIns.rows[0]));
+            }
+          } catch (timelineErr) {
+            console.warn('Lead welcome timeline log warning:', timelineErr.message);
+          }
         } else if (!ackRes?.skipped) {
           console.warn(`⚠️ Brevo lead acknowledgement failed for ${r.email}: ${ackRes?.error || 'unknown error'}`);
         }
@@ -1349,6 +1386,7 @@ app.post('/api/leads', async (req, res) => {
         counselor: r.assigned_counsellor,
         nextFollowUpDate: r.next_follow_up_date,
         notes: r.notes,
+        communications: initialCommunications,
         createdAt: r.created_date,
       },
     });
