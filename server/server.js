@@ -27,6 +27,7 @@ import {
   sendStudentFeeReversalEmail,
   sendStudentUpdateEmail,
   isDeliverableEmail,
+  sendBatchAssignedTrainerEmail,
 } from './services/emailService.js';
 import {
   createNotification,
@@ -2507,6 +2508,68 @@ app.post('/api/batches', async (req, res) => {
         room: r.room
       }
     });
+
+    if (r.trainer_id || r.instructor_name) {
+      (async () => {
+        try {
+          let trainerEmail = null;
+          let trainerName = r.instructor_name || 'Trainer';
+          if (r.trainer_id) {
+            const tRes = await dbQuery(req, 'SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [r.trainer_id]);
+            if (tRes.rows[0]) {
+              trainerEmail = tRes.rows[0].email;
+              trainerName = tRes.rows[0].name || trainerName;
+            }
+          }
+          if (!trainerEmail && r.instructor_name) {
+            const uRes = await dbQuery(
+              req,
+              'SELECT name, email FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1',
+              [r.instructor_name]
+            );
+            if (uRes.rows[0]) {
+              trainerEmail = uRes.rows[0].email;
+              trainerName = uRes.rows[0].name || trainerName;
+            }
+          }
+          if (trainerEmail) {
+            await sendBatchAssignedTrainerEmail({
+              toEmail: trainerEmail,
+              trainerName,
+              batchName: r.batch_name,
+              batchCode: r.batch_code,
+              course: req.body.course || '',
+              startDate: r.start_date ? String(r.start_date).slice(0, 10) : '',
+              schedule: [r.working_days, r.schedule_time].filter(Boolean).join(' • '),
+              mode: r.mode || '',
+              batchId: r.id,
+            });
+          }
+
+          // Create in-app CRM notification targeted to this trainer's crm_users.id
+          await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+          let targetUserId = null;
+          if (trainerEmail) {
+            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(email) = LOWER($1) LIMIT 1', [trainerEmail]);
+            if (tu.rows[0]) targetUserId = tu.rows[0].id;
+          }
+          if (!targetUserId && trainerName) {
+            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1', [trainerName]);
+            if (tu.rows[0]) targetUserId = tu.rows[0].id;
+          }
+          if (targetUserId) {
+            await dbQuery(
+              req,
+              `INSERT INTO notifications (type, title, message, link_tab, entity_type, entity_id, target_user_id)
+               VALUES ('batch_assigned', 'New Batch Assigned', $1, 'batches', 'batch', $2, $3)`,
+              [`You have been assigned to batch: ${r.batch_name}`, String(r.id), targetUserId]
+            );
+          }
+        } catch (emailErr) {
+          console.warn('Batch assigned trainer email warning:', emailErr.message);
+        }
+      })();
+    }
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -4316,11 +4379,16 @@ app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
     await ensureNotificationsTable();
+    await dbQuery(req, 'ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
     await syncDueAndOverdueNotifications(sync === 'true');
 
     let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
     const vals = [];
-    if (filter === 'leads_admissions') {
+    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
+    if (isTrainer) {
+      vals.push(req.user.id);
+      sql += ` AND target_user_id = $${vals.length}`;
+    } else if (filter === 'leads_admissions') {
       sql += ` AND type IN ('lead', 'admission')`;
     } else if (filter === 'fees_payment') {
       sql += ` AND type IN ('payment', 'overdue')`;
@@ -4332,9 +4400,13 @@ app.get('/api/notifications', async (req, res) => {
       sql += ` AND read_at IS NULL`;
     }
     sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
+    const countSql = isTrainer
+      ? 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1'
+      : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL';
+    const countVals = isTrainer ? [req.user.id] : [];
     const [{ rows }, countRes] = await Promise.all([
       dbQuery(req, sql, vals),
-      dbQuery(req, 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL'),
+      dbQuery(req, countSql, countVals),
     ]);
     const unreadCount = Number(countRes.rows[0]?.count || 0);
     res.json({ success: true, data: rows, unreadCount });
