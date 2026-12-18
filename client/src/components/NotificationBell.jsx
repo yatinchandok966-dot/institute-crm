@@ -85,7 +85,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
       const data = await res.json();
       if (data.success && Array.isArray(data.data)) {
         const unreadItems = data.data;
-        setUnreadCount(unreadItems.length);
+        setUnreadCount(typeof data.unreadCount === 'number' ? data.unreadCount : unreadItems.length);
 
         if (!initializedRef.current) {
           unreadItems.forEach((n) => seenUnreadIdsRef.current.add(n.id));
