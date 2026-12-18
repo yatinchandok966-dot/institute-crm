@@ -61,6 +61,7 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
       });
 
       const latestTx = payments[0] || null;
+      const paymentDate = latestTx?.date || student.date || null;
       const calculatedPaid =
         student.feePaid !== undefined && student.feePaid !== null
           ? Number(student.feePaid)
@@ -79,6 +80,7 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
         student,
         payments,
         adjustments,
+        paymentDate,
         totalPaid: calculatedPaid,
         remaining: calculatedDue,
         totalFees: calculatedTotal
@@ -165,11 +167,12 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
               <th className="px-4 py-3">Total Paid Fees</th>
               <th className="px-4 py-3">Remaining Amount</th>
               <th className="px-4 py-3">Total Fees</th>
+              <th className="px-4 py-3">Payment Date</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y">
-            {studentFeeRows.map(({ student, payments, totalPaid, remaining, totalFees }) => (
+            {studentFeeRows.map(({ student, payments, paymentDate, totalPaid, remaining, totalFees }) => (
               <tr key={student.studentId || student.id} className="hover:bg-slate-50 transition-colors">
 
                 {/* Student */}
@@ -195,6 +198,18 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
                 {/* Total Fees */}
                 <td className="px-4 py-4 font-bold text-slate-800 font-mono">
                   ₹{totalFees.toLocaleString('en-IN')}
+                </td>
+
+                {/* Payment Date */}
+                <td className="px-4 py-4 font-medium text-slate-600 whitespace-nowrap">
+                  {paymentDate
+                    ? (() => {
+                        const d = new Date(paymentDate);
+                        return isNaN(d.getTime())
+                          ? String(paymentDate)
+                          : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                      })()
+                    : '—'}
                 </td>
 
                 {/* Action */}
