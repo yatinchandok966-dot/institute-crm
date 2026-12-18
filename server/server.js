@@ -2438,9 +2438,10 @@ async function syncCourseTrainerAssignment(req, courseName, previousCourseName, 
   let newlyAssigned = false;
   for (const t of rows) {
     const existing = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
-    const hadCourseBefore = existing.some(
-      (c) => String(c || '').trim().toLowerCase() === cleanName.toLowerCase()
-    );
+    const hadCourseBefore = existing.some((c) => {
+      const lc = String(c || '').trim().toLowerCase();
+      return lc === cleanName.toLowerCase() || (cleanPrev && lc === cleanPrev.toLowerCase());
+    });
     const filtered = existing.filter(c => {
       const lc = String(c || '').trim().toLowerCase();
       return lc !== cleanName.toLowerCase() && (!cleanPrev || lc !== cleanPrev.toLowerCase());
