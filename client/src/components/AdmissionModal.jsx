@@ -1334,6 +1334,7 @@ export default function AdmissionModal({
                       step="0.5"
                       placeholder="e.g. 10%"
                       value={discountPercent}
+                      onWheel={(e) => e.target.blur()}
                       onKeyDown={(e) => {
                         if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
                       }}
@@ -1367,6 +1368,7 @@ export default function AdmissionModal({
                       min="0"
                       placeholder="0"
                       value={formData.discount === '' ? '' : formData.discount}
+                      onWheel={(e) => e.target.blur()}
                       onKeyDown={(e) => {
                         if (['-', '+', 'e', 'E'].includes(e.key)) {
                           e.preventDefault();
@@ -1422,8 +1424,9 @@ export default function AdmissionModal({
                   max={netPayable}
                   required
                   value={formData.admissionFeePaid === '' ? '' : formData.admissionFeePaid}
+                  onWheel={(e) => e.target.blur()}
                   onKeyDown={(e) => {
-                    if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                    if (['-', '+', 'e', 'E', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.preventDefault();
                   }}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -1434,8 +1437,15 @@ export default function AdmissionModal({
                     const num = Math.max(0, parseInt(val, 10));
                     setFormData({ ...formData, admissionFeePaid: isNaN(num) ? '' : num });
                   }}
-                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-emerald-700 text-xs font-black focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-emerald-700 text-xs font-black focus:outline-none focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 />
+                {Number(netPayable || 0) > 0 &&
+                  (formData.admissionFeePaid === '' ||
+                    Number(formData.admissionFeePaid || 0) < Math.ceil(Number(netPayable || 0) * 0.3)) && (
+                    <p className="text-[11px] font-semibold text-rose-600 mt-1">
+                      Minimum 30% (₹{Math.ceil(Number(netPayable || 0) * 0.3).toLocaleString('en-IN')}) must be paid now.
+                    </p>
+                  )}
               </div>
 
               <div>
@@ -1576,8 +1586,13 @@ export default function AdmissionModal({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition-all disabled:opacity-50"
+              disabled={
+                isSubmitting ||
+                (Number(netPayable || 0) > 0 &&
+                  (formData.admissionFeePaid === '' ||
+                    Number(formData.admissionFeePaid || 0) < Math.ceil(Number(netPayable || 0) * 0.3)))
+              }
+              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>{isSubmitting ? 'Processing Admission...' : 'Confirm Admission & Auto-Generate ID'}</span>
