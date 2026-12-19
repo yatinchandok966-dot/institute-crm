@@ -1778,9 +1778,23 @@ export default function App() {
     }
 
     if (entityType === 'student' || nType === 'student_enrolled' || nType === 'student_dropped') {
-      handleTabChange('students');
-      if (meta.studentName || meta.studentIdCode || inferredName) {
-        setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);
+      const matchedStu = (instituteData.students || []).find((s) => {
+        if (!s) return false;
+        if ((meta.studentId || notification.related_id) && String(s.id) === String(meta.studentId || notification.related_id)) return true;
+        if (meta.studentIdCode && s.studentId && s.studentId.toLowerCase() === String(meta.studentIdCode).toLowerCase()) return true;
+        if (meta.admissionNo && s.admissionNo && s.admissionNo.toLowerCase() === String(meta.admissionNo).toLowerCase()) return true;
+        if (inferredName && s.name && s.name.trim().toLowerCase() === inferredName.toLowerCase()) return true;
+        return false;
+      });
+      if (matchedStu) {
+        handleOpenStudentProfile(matchedStu);
+        handleTabChange('students');
+      } else {
+        setSelectedStudentForProfile(null);
+        handleTabChange('students');
+        if (meta.studentName || meta.studentIdCode || inferredName) {
+          setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);
+        }
       }
       return;
     }
@@ -1788,6 +1802,11 @@ export default function App() {
     if (entityType === 'schedule' || nType === 'schedule') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
       handleTabChange(isTrainerUser ? 'schedule' : 'trainers');
+      return;
+    }
+
+    if (entityType === 'demo' || ['demo', 'class', 'session'].includes(nType)) {
+      handleTabChange('demo-classes');
       return;
     }
 

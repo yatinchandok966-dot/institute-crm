@@ -96,24 +96,8 @@ export default function NotificationSidebar({
     }
   };
 
-  const handleSelectNotification = async (notification) => {
+  const handleSelectNotification = (notification) => {
     if (!notification) return;
-    if (!notification.read_at) {
-      const nowIso = new Date().toISOString();
-      setNotifications((prev) => {
-        const next = prev.map((n) => (n.id === notification.id ? { ...n, read_at: nowIso } : n));
-        if (onUnreadCountChange) {
-          onUnreadCountChange(next.filter((n) => !n.read_at).length);
-        }
-        return next;
-      });
-      try {
-        await apiFetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
-        if (refreshUnread) refreshUnread();
-      } catch (e) {
-        console.error('Mark read on open error', e);
-      }
-    }
     if (onClose) onClose();
     if (onOpenNotificationRecord) onOpenNotificationRecord(notification);
   };
