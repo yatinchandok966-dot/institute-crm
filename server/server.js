@@ -2288,7 +2288,12 @@ app.post('/api/leads/:id/timeline', async (req, res) => {
 app.get('/api/courses', async (req, res) => {
   try {
     const [coursesRes, studentsRes, admissionsRes] = await Promise.all([
-      dbQuery(req, 'SELECT * FROM courses ORDER BY id ASC'),
+      dbQuery(req, `
+        SELECT c.*, t.name AS trainer_name
+        FROM courses c
+        LEFT JOIN trainers t ON c.trainer_id = t.id
+        ORDER BY c.id ASC
+      `),
       dbQuery(req, `
         SELECT s.id, s.student_id_code, s.admission_no, s.phone,
                COALESCE(NULLIF(s.course, ''), c.name, a.course) as course
@@ -2315,6 +2320,8 @@ app.get('/api/courses', async (req, res) => {
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
         description: r.description || '',
+        trainerId: r.trainer_id || '',
+        trainerName: r.trainer_name || 'Unassigned',
         activeStudents: uniqueKeys.size
       };
     });
@@ -2335,9 +2342,16 @@ async function resolveTrainerRecipients(dbClient, trainerId, instructorName) {
     }
   }
 
+  const queryUsers = async (sql, params) => {
+    if (dbClient !== pool) {
+      return dbClient.query(sql, params);
+    }
+    return withDbContext({ id: 0, role: 'director' }, (client) => client.query(sql, params));
+  };
+
   let matchedUsersRes = { rows: [] };
   if (trainerId) {
-    matchedUsersRes = await dbClient.query(
+    matchedUsersRes = await queryUsers(
       `SELECT id, name, email
        FROM crm_users
        WHERE LOWER(role) = 'trainer' AND trainer_id = $1
@@ -2346,7 +2360,7 @@ async function resolveTrainerRecipients(dbClient, trainerId, instructorName) {
     );
   }
   if (matchedUsersRes.rows.length === 0) {
-    matchedUsersRes = await dbClient.query(
+    matchedUsersRes = await queryUsers(
       `SELECT id, name, email
        FROM crm_users
        WHERE LOWER(role) = 'trainer'
@@ -2473,26 +2487,43 @@ async function syncCourseTrainerAssignment(req, courseName, previousCourseName, 
   return assignedTrainer;
 }
 
+async function resolveTrainerIdFromInput(req, trainerId, trainerName) {
+  const numId = trainerId !== undefined && trainerId !== null && String(trainerId).trim() !== ''
+    ? Number(trainerId)
+    : null;
+  if (numId !== null && Number.isInteger(numId) && numId > 0) return numId;
+  const cleanName = String(trainerName || '').trim();
+  if (!cleanName || cleanName.toLowerCase() === 'unassigned') return null;
+  const tRes = await dbQuery(
+    req,
+    'SELECT id FROM trainers WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1',
+    [cleanName]
+  );
+  return tRes.rows[0]?.id || null;
+}
+
 app.post('/api/courses', async (req, res) => {
   try {
     const { name, code, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
     if (!name) {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
+    const resolvedTrainerId = await resolveTrainerIdFromInput(req, trainerId, trainerName);
     const courseCode = code || `CRS-${Date.now().toString().slice(-4)}`;
     const result = await dbQuery(req, 
-      `INSERT INTO courses (name, code, category, duration_weeks, fee_amount, description)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (code) DO UPDATE SET name = $1, category = $3, duration_weeks = $4, fee_amount = $5, description = $6
+      `INSERT INTO courses (name, code, category, duration_weeks, fee_amount, description, trainer_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (code) DO UPDATE SET name = $1, category = $3, duration_weeks = $4, fee_amount = $5, description = $6, trainer_id = $7
        RETURNING *`,
-      [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '']
+      [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '', resolvedTrainerId]
     );
     const r = result.rows[0];
-    const assignedTrainer = await syncCourseTrainerAssignment(req, r.name, null, trainerId, trainerName).catch(() => null);
-    if (assignedTrainer && assignedTrainer._newlyAssigned) {
+    const assignedTrainer = await syncCourseTrainerAssignment(req, r.name, null, r.trainer_id || trainerId, trainerName).catch(() => null);
+    const effectiveTrainerId = r.trainer_id || assignedTrainer?.id || null;
+    if (effectiveTrainerId) {
       await notifyTrainerCourseAssigned({
-        trainerId: assignedTrainer.id,
-        trainerName: assignedTrainer.name,
+        trainerId: effectiveTrainerId,
+        trainerName: assignedTrainer?.name || trainerName || 'Trainer',
         course: r,
       });
     }
@@ -2506,8 +2537,8 @@ app.post('/api/courses', async (req, res) => {
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
         description: r.description,
-        trainerId: assignedTrainer ? assignedTrainer.id : '',
-        trainerName: assignedTrainer ? assignedTrainer.name : 'Unassigned'
+        trainerId: effectiveTrainerId || '',
+        trainerName: assignedTrainer ? assignedTrainer.name : (trainerName || 'Unassigned')
       }
     });
   } catch (err) {
@@ -2522,8 +2553,13 @@ app.put('/api/courses/:id', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid course ID' });
     }
     const { name, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
-    const prevRes = await dbQuery(req, 'SELECT name FROM courses WHERE id = $1', [courseId]);
+    const prevRes = await dbQuery(req, 'SELECT name, trainer_id FROM courses WHERE id = $1', [courseId]);
     const previousCourseName = prevRes.rows?.[0]?.name || null;
+    const previousTrainerId = prevRes.rows?.[0]?.trainer_id || null;
+    const hasTrainerPayload = trainerId !== undefined || trainerName !== undefined;
+    const resolvedTrainerId = hasTrainerPayload
+      ? await resolveTrainerIdFromInput(req, trainerId, trainerName)
+      : previousTrainerId;
 
     const result = await dbQuery(req, 
       `UPDATE courses SET
@@ -2531,21 +2567,25 @@ app.put('/api/courses/:id', async (req, res) => {
         category = COALESCE($2, category),
         duration_weeks = COALESCE($3, duration_weeks),
         fee_amount = COALESCE($4, fee_amount),
-        description = COALESCE($5, description)
-       WHERE id = $6
+        description = COALESCE($5, description),
+        trainer_id = $6
+       WHERE id = $7
        RETURNING *`,
-      [name, category, durationWeeks ? Number(durationWeeks) : null, fee !== undefined && fee !== null ? Number(fee) : null, description, courseId]
+      [name, category, durationWeeks ? Number(durationWeeks) : null, fee !== undefined && fee !== null ? Number(fee) : null, description, resolvedTrainerId, courseId]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
     const r = result.rows[0];
-    const hasTrainerPayload = trainerId !== undefined || trainerName !== undefined;
     const assignedTrainer = hasTrainerPayload
-      ? await syncCourseTrainerAssignment(req, r.name, previousCourseName, trainerId, trainerName).catch(() => null)
+      ? await syncCourseTrainerAssignment(req, r.name, previousCourseName, r.trainer_id || trainerId, trainerName).catch(() => null)
       : null;
-    if (assignedTrainer && assignedTrainer._newlyAssigned) {
+    const trainerChanged =
+      hasTrainerPayload &&
+      r.trainer_id &&
+      String(previousTrainerId || '') !== String(r.trainer_id || '');
+    if (trainerChanged || (assignedTrainer && assignedTrainer._newlyAssigned)) {
       await notifyTrainerCourseAssigned({
-        trainerId: assignedTrainer.id,
-        trainerName: assignedTrainer.name,
+        trainerId: r.trainer_id || assignedTrainer.id,
+        trainerName: assignedTrainer?.name || trainerName || 'Trainer',
         course: r,
       });
     }
@@ -2553,7 +2593,7 @@ app.put('/api/courses/:id', async (req, res) => {
       success: true,
       course: {
         ...r,
-        trainerId: assignedTrainer ? assignedTrainer.id : (hasTrainerPayload ? '' : undefined),
+        trainerId: r.trainer_id || (assignedTrainer ? assignedTrainer.id : (hasTrainerPayload ? '' : undefined)),
         trainerName: assignedTrainer ? assignedTrainer.name : (hasTrainerPayload ? 'Unassigned' : undefined)
       }
     });
