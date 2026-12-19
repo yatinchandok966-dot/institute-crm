@@ -1776,7 +1776,7 @@ export default function App() {
       return;
     }
 
-    if (entityType === 'student' || nType === 'student_enrolled') {
+    if (entityType === 'student' || nType === 'student_enrolled' || nType === 'student_dropped') {
       handleTabChange('students');
       if (meta.studentName || meta.studentIdCode || inferredName) {
         setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);

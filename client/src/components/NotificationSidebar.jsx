@@ -185,7 +185,7 @@ export default function NotificationSidebar({
       const e = String(n.entity_type || '').toLowerCase();
       return (
         !n.read_at &&
-        (['demo', 'class', 'session', 'schedule', 'student_enrolled', 'student'].includes(t) ||
+        (['demo', 'class', 'session', 'schedule', 'student_enrolled', 'student_dropped', 'student'].includes(t) ||
           e === 'student' ||
           c === 'classes' ||
           c === 'classes/students')

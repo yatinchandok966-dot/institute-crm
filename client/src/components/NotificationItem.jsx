@@ -44,6 +44,12 @@ const TYPE_CONFIG = {
     chip: 'bg-emerald-100 text-emerald-700',
     label: 'Student',
   },
+  student_dropped: {
+    icon: AlertTriangle,
+    color: 'text-red-600 bg-red-50',
+    chip: 'bg-red-100 text-red-700',
+    label: 'Dropout',
+  },
 };
 
 function timeAgo(dateStr) {
@@ -117,7 +123,7 @@ export default function NotificationItem({
             <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
               {config.label}
             </span>
-            {(type === 'batch_assigned' || type === 'course_assigned' || type === 'student_enrolled') && (
+            {(type === 'batch_assigned' || type === 'course_assigned' || type === 'student_enrolled' || type === 'student_dropped') && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -129,7 +135,7 @@ export default function NotificationItem({
                 <span>
                   {type === 'course_assigned'
                     ? 'View Course'
-                    : type === 'student_enrolled'
+                    : type === 'student_enrolled' || type === 'student_dropped'
                     ? 'View Student'
                     : 'View Batch'}
                 </span>

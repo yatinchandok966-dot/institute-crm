@@ -1,4 +1,4 @@
-import { pool } from './db.js';
+import { pool, withDbContext } from './db.js';
 import {
   sendFeeInstallmentAlertEmail,
   sendLeadCourseReminderEmail,
@@ -1072,5 +1072,217 @@ export async function syncDemoClassReminders(nowMs = Date.now()) {
     }
   } catch (err) {
     console.warn('Demo reminder sync warning:', err.message);
+  }
+}
+
+export async function notifyTrainerStudentDropped({
+  enrollmentId = null,
+  studentId = null,
+  courseId = null,
+  courseName = '',
+  batchId = null,
+  batchName = '',
+  withdrawalReason = '',
+  withdrawalDate = '',
+}) {
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const numericStudentId =
+      studentId !== null && studentId !== undefined && Number.isFinite(Number(studentId))
+        ? Number(studentId)
+        : null;
+    const numericCourseId =
+      courseId !== null && courseId !== undefined && Number.isFinite(Number(courseId))
+        ? Number(courseId)
+        : null;
+    const numericBatchId =
+      batchId !== null && batchId !== undefined && Number.isFinite(Number(batchId))
+        ? Number(batchId)
+        : null;
+
+    let studentName = 'A student';
+    let studentIdCode = '';
+    let admissionNo = '';
+    let resolvedCourseName = String(courseName || '').trim();
+
+    if (numericStudentId) {
+      const stuRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, first_name, last_name, student_id_code, admission_no, course
+           FROM students
+           WHERE id = $1
+           LIMIT 1`,
+          [numericStudentId]
+        )
+      );
+      if (stuRes.rows[0]) {
+        const s = stuRes.rows[0];
+        const full = [s.first_name, s.last_name].filter(Boolean).join(' ').trim();
+        if (full) studentName = full;
+        studentIdCode = s.student_id_code || '';
+        admissionNo = s.admission_no || '';
+        if (!resolvedCourseName && s.course) {
+          resolvedCourseName = String(s.course).trim();
+        }
+      }
+    }
+
+    let resolvedCourseId = numericCourseId;
+    let resolvedTrainerId = null;
+    let resolvedTrainerName = null;
+    let resolvedBatchId = numericBatchId;
+    let resolvedBatchName = String(batchName || '').trim();
+
+    if (numericCourseId || resolvedCourseName) {
+      const cRes = await pool.query(
+        `SELECT id, name, trainer_id
+         FROM courses
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericCourseId, resolvedCourseName]
+      );
+      if (cRes.rows[0]) {
+        resolvedCourseId = cRes.rows[0].id;
+        resolvedCourseName = cRes.rows[0].name || resolvedCourseName;
+        resolvedTrainerId = cRes.rows[0].trainer_id || null;
+      }
+    }
+
+    if (numericBatchId || resolvedBatchName) {
+      const bRes = await pool.query(
+        `SELECT id, batch_name, course_id, trainer_id, instructor_name
+         FROM batches
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(batch_name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericBatchId, resolvedBatchName]
+      );
+      if (bRes.rows[0]) {
+        resolvedBatchId = bRes.rows[0].id;
+        resolvedBatchName = bRes.rows[0].batch_name || resolvedBatchName;
+        if (!resolvedCourseId && bRes.rows[0].course_id) {
+          resolvedCourseId = bRes.rows[0].course_id;
+          const c2Res = await pool.query('SELECT name, trainer_id FROM courses WHERE id = $1 LIMIT 1', [resolvedCourseId]);
+          if (c2Res.rows[0]) {
+            resolvedCourseName = resolvedCourseName || c2Res.rows[0].name;
+            if (!resolvedTrainerId) resolvedTrainerId = c2Res.rows[0].trainer_id || null;
+          }
+        }
+        if (!resolvedTrainerId && bRes.rows[0].trainer_id) {
+          resolvedTrainerId = bRes.rows[0].trainer_id;
+        }
+        if (!resolvedTrainerName && bRes.rows[0].instructor_name) {
+          resolvedTrainerName = bRes.rows[0].instructor_name;
+        }
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName && resolvedCourseName) {
+      const tRes = await pool.query('SELECT id, name, assigned_courses FROM trainers ORDER BY id ASC');
+      const matchedTrainer = (tRes.rows || []).find(
+        (t) =>
+          Array.isArray(t.assigned_courses) &&
+          t.assigned_courses.some((c) => String(c || '').trim().toLowerCase() === resolvedCourseName.toLowerCase())
+      );
+      if (matchedTrainer) {
+        resolvedTrainerId = matchedTrainer.id;
+        resolvedTrainerName = matchedTrainer.name;
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName) return;
+
+    let trainerEmail = null;
+    let trainerName = resolvedTrainerName || 'Trainer';
+    if (resolvedTrainerId) {
+      const trRes = await pool.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [resolvedTrainerId]);
+      if (trRes.rows[0]) {
+        trainerEmail = trRes.rows[0].email ? String(trRes.rows[0].email).trim() : null;
+        trainerName = trRes.rows[0].name || trainerName;
+      }
+    }
+
+    let matchedUsersRes = { rows: [] };
+    if (resolvedTrainerId) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+           ORDER BY id DESC`,
+          [resolvedTrainerId]
+        )
+      );
+    }
+    if (matchedUsersRes.rows.length === 0) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer'
+             AND (
+               ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+               OR ($2::text IS NOT NULL AND (
+                 LOWER(name) = LOWER($2)
+                 OR LOWER(name) LIKE LOWER($2 || ' %')
+                 OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+               ))
+             )
+           ORDER BY id DESC`,
+          [trainerEmail || null, trainerName || null]
+        )
+      );
+    }
+
+    const targetIds = matchedUsersRes.rows.map((u) => u.id);
+    if (targetIds.length === 0) return;
+
+    const displayCourse = resolvedCourseName || 'the course';
+    const cleanReason = String(withdrawalReason || '').trim();
+    const description = `${studentName} has dropped out of ${displayCourse}${
+      resolvedBatchName ? ` • Batch: ${resolvedBatchName}` : ''
+    }${cleanReason ? ` (${cleanReason})` : ''}`;
+
+    const metadata = {
+      enrollmentId: enrollmentId || null,
+      studentId: numericStudentId,
+      studentIdCode,
+      studentName,
+      courseId: resolvedCourseId || null,
+      courseName: resolvedCourseName || '',
+      batchId: resolvedBatchId || null,
+      batchName: resolvedBatchName || '',
+      admissionNo,
+      withdrawalReason: cleanReason,
+      withdrawalDate: withdrawalDate || '',
+    };
+
+    for (const targetUserId of targetIds) {
+      const eventKey = `student_dropped:${enrollmentId || numericStudentId || studentName}:course:${
+        resolvedCourseId || displayCourse.toLowerCase()
+      }:trainer:${targetUserId}`;
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata, target_user_id)
+         VALUES ('student_dropped', $1, $2, 'Classes/Students', $3, 'student', $4, $5::jsonb, $6)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [
+          `Student Dropped Out: ${studentName}`,
+          description,
+          numericStudentId,
+          eventKey,
+          JSON.stringify(metadata),
+          targetUserId,
+        ]
+      );
+    }
+  } catch (err) {
+    console.warn('Student dropped trainer notification warning:', err.message);
   }
 }
