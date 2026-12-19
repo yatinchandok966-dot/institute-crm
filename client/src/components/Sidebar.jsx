@@ -15,8 +15,7 @@ import {
   Building2,
   Mail,
   MessageSquareText,
-  Presentation,
-  CalendarDays
+  Presentation
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -44,8 +43,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       items: [
         { id: 'batches', label: role === 'trainer' ? 'My Batches' : 'Batches & Cohorts', icon: Layers, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
         { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'students', label: role === 'trainer' ? 'My Students' : 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
-        { id: 'schedule', label: 'Schedule', icon: CalendarDays, roles: ['trainer'] }
+        { id: 'students', label: role === 'trainer' ? 'My Students' : 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] }
       ]
     },
     {
