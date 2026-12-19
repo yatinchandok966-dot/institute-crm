@@ -11,6 +11,7 @@ const TOAST_ICON_CONFIG = {
   overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
   batch_assigned: { icon: Layers, color: 'text-violet-600 bg-violet-50' },
   course_assigned: { icon: BookOpen, color: 'text-indigo-600 bg-indigo-50' },
+  student_enrolled: { icon: UserPlus, color: 'text-emerald-600 bg-emerald-50' },
 };
 
 function playNotificationSound() {

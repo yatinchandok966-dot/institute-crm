@@ -1776,6 +1776,14 @@ export default function App() {
       return;
     }
 
+    if (entityType === 'student' || nType === 'student_enrolled') {
+      handleTabChange('students');
+      if (meta.studentName || meta.studentIdCode || inferredName) {
+        setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);
+      }
+      return;
+    }
+
     if (entityType === 'lead' || nType === 'lead') {
       const matchedLead = (instituteData.recentLeads || []).find((l) => {
         if (!l) return false;

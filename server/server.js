@@ -2343,9 +2343,6 @@ async function resolveTrainerRecipients(dbClient, trainerId, instructorName) {
   }
 
   const queryUsers = async (sql, params) => {
-    if (dbClient !== pool) {
-      return dbClient.query(sql, params);
-    }
     return withDbContext({ id: 0, role: 'director' }, (client) => client.query(sql, params));
   };
 
@@ -2433,6 +2430,142 @@ async function notifyTrainerCourseAssigned({ trainerId, trainerName, course }) {
     }
   } catch (err) {
     console.warn('Course assigned trainer notification warning:', err.message);
+  }
+}
+
+async function notifyTrainerStudentEnrolled({
+  studentId = null,
+  studentIdCode = '',
+  studentName = 'Student',
+  courseName = '',
+  courseId = null,
+  batchId = null,
+  batchName = '',
+  admissionNo = '',
+}) {
+  const cleanCourseName = String(courseName || '').trim();
+  const numericCourseId = Number.isInteger(Number(courseId)) && Number(courseId) > 0 ? Number(courseId) : null;
+  const numericBatchId = Number.isInteger(Number(batchId)) && Number(batchId) > 0 ? Number(batchId) : null;
+  const cleanBatchName = String(batchName || '').trim();
+  if (!cleanCourseName && !numericCourseId && !numericBatchId && !cleanBatchName) return;
+
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    let resolvedCourseId = numericCourseId;
+    let resolvedCourseName = cleanCourseName;
+    let resolvedTrainerId = null;
+    let resolvedTrainerName = null;
+    let resolvedBatchId = numericBatchId;
+    let resolvedBatchName = cleanBatchName;
+
+    if (numericCourseId || cleanCourseName) {
+      const cRes = await pool.query(
+        `SELECT id, name, trainer_id
+         FROM courses
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericCourseId, cleanCourseName]
+      );
+      if (cRes.rows[0]) {
+        resolvedCourseId = cRes.rows[0].id;
+        resolvedCourseName = cRes.rows[0].name || resolvedCourseName;
+        resolvedTrainerId = cRes.rows[0].trainer_id || null;
+      }
+    }
+
+    if (numericBatchId || cleanBatchName) {
+      const bRes = await pool.query(
+        `SELECT id, batch_name, course_id, trainer_id, instructor_name
+         FROM batches
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(batch_name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericBatchId, cleanBatchName]
+      );
+      if (bRes.rows[0]) {
+        resolvedBatchId = bRes.rows[0].id;
+        resolvedBatchName = bRes.rows[0].batch_name || resolvedBatchName;
+        if (!resolvedCourseId && bRes.rows[0].course_id) {
+          resolvedCourseId = bRes.rows[0].course_id;
+          const c2Res = await pool.query('SELECT name, trainer_id FROM courses WHERE id = $1 LIMIT 1', [resolvedCourseId]);
+          if (c2Res.rows[0]) {
+            resolvedCourseName = resolvedCourseName || c2Res.rows[0].name;
+            if (!resolvedTrainerId) resolvedTrainerId = c2Res.rows[0].trainer_id || null;
+          }
+        }
+        if (!resolvedTrainerId && bRes.rows[0].trainer_id) {
+          resolvedTrainerId = bRes.rows[0].trainer_id;
+        }
+        if (!resolvedTrainerName && bRes.rows[0].instructor_name) {
+          resolvedTrainerName = bRes.rows[0].instructor_name;
+        }
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName && resolvedCourseName) {
+      const tRes = await pool.query('SELECT id, name, assigned_courses FROM trainers ORDER BY id ASC');
+      const matchedTrainer = (tRes.rows || []).find((t) =>
+        Array.isArray(t.assigned_courses) &&
+        t.assigned_courses.some((c) => String(c || '').trim().toLowerCase() === resolvedCourseName.toLowerCase())
+      );
+      if (matchedTrainer) {
+        resolvedTrainerId = matchedTrainer.id;
+        resolvedTrainerName = matchedTrainer.name;
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName) return;
+
+    const { targetIds } = await resolveTrainerRecipients(pool, resolvedTrainerId, resolvedTrainerName);
+    if (!targetIds || targetIds.length === 0) return;
+
+    const numericStudentId =
+      studentId !== null && studentId !== undefined && Number.isFinite(Number(studentId))
+        ? Number(studentId)
+        : null;
+    const displayStudentName = String(studentName || 'A student').trim() || 'A student';
+    const displayCourse = resolvedCourseName || 'your course';
+    const description = `${displayStudentName} has enrolled in ${displayCourse}${
+      resolvedBatchName ? ` • Batch: ${resolvedBatchName}` : ''
+    }`;
+    const metadata = {
+      studentId: numericStudentId,
+      studentIdCode: studentIdCode || '',
+      studentName: displayStudentName,
+      courseId: resolvedCourseId || null,
+      courseName: resolvedCourseName || '',
+      batchId: resolvedBatchId || null,
+      batchName: resolvedBatchName || '',
+      admissionNo: admissionNo || '',
+    };
+
+    for (const targetUserId of targetIds) {
+      const eventKey = `student_enrolled:${numericStudentId || studentIdCode || displayStudentName}:course:${
+        resolvedCourseId || displayCourse.toLowerCase()
+      }:trainer:${targetUserId}`;
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata, target_user_id)
+         VALUES ('student_enrolled', $1, $2, 'Classes/Students', $3, 'student', $4, $5::jsonb, $6)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [
+          `New Student Enrolled: ${displayStudentName}`,
+          description,
+          numericStudentId,
+          eventKey,
+          JSON.stringify(metadata),
+          targetUserId,
+        ]
+      );
+    }
+  } catch (err) {
+    console.warn('Student enrolled trainer notification warning:', err.message);
   }
 }
 
@@ -2969,6 +3102,14 @@ app.post('/api/batches/:id/assign', async (req, res) => {
         [studentIds.map(Number).filter(Number.isFinite)]
       );
       for (const st of stuEmailRes.rows) {
+        await notifyTrainerStudentEnrolled({
+          studentId: st.id,
+          studentIdCode: st.student_id_code,
+          studentName: st.name,
+          courseName: st.course || '',
+          batchId,
+          batchName,
+        });
         if (!isDeliverableEmail(st.email)) continue;
         await sendStudentUpdateEmail({
           toEmail: st.email,
@@ -3413,6 +3554,17 @@ app.post('/api/admissions', async (req, res) => {
 
       if (enrollmentId) {
         await syncEnrollmentFeeNotificationsById(enrollmentId);
+      }
+
+      if (admRow.course || admRow.batch) {
+        await notifyTrainerStudentEnrolled({
+          studentId: studentDbId || null,
+          studentIdCode,
+          studentName: admRow.student_name,
+          courseName: admRow.course,
+          batchName: admRow.batch,
+          admissionNo: admRow.admission_no,
+        });
       }
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
@@ -4045,6 +4197,17 @@ app.put('/api/students/:id', async (req, res) => {
 
     const prevStu = checkStu.rows[0] || null;
     const isNewStudent = !prevStu;
+    const courseChanged = Boolean(course && (!prevStu || String(course).trim() !== String(prevStu.course || '').trim()));
+    if (courseChanged) {
+      await notifyTrainerStudentEnrolled({
+        studentId: studentDbId || null,
+        studentIdCode: updatedStudent.studentId || studentCode,
+        studentName: updatedStudent.name || effectiveName,
+        courseName: updatedStudent.course || course,
+        batchName: updatedStudent.batch || batch || '',
+        admissionNo: updatedStudent.admissionNo || effectiveAdmissionNo || '',
+      });
+    }
     const keyAcademicChanged =
       !prevStu ||
       (course && String(course).trim() !== String(prevStu.course || '').trim()) ||
@@ -4399,6 +4562,17 @@ app.post('/api/fees', async (req, res) => {
       if (enrollmentId) {
         await syncEnrollmentFeeNotificationsById(enrollmentId);
       }
+
+      if (admRow.course || admRow.batch) {
+        await notifyTrainerStudentEnrolled({
+          studentId: studentDbId || null,
+          studentIdCode,
+          studentName: admRow.student_name,
+          courseName: admRow.course,
+          batchName: admRow.batch,
+          admissionNo: admRow.admission_no,
+        });
+      }
     } catch (notifErr) {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
@@ -4742,7 +4916,7 @@ app.get('/api/notifications', async (req, res) => {
     if (unread === 'true') {
       sql += ` AND read_at IS NULL`;
     }
-    sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
+    sql += ' ORDER BY created_at DESC, id DESC';
     const countSql = isTrainer
       ? 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1'
       : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND (target_user_id IS NULL OR target_user_id = $1)';

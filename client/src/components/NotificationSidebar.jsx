@@ -13,7 +13,7 @@ const ADMIN_FILTERS = [
 const TRAINER_FILTERS = [
   { key: 'unread', label: 'Unread', icon: Bell },
   { key: 'read', label: 'Read', icon: CheckCheck },
-  { key: 'classes', label: 'Classes', icon: BookOpen },
+  { key: 'classes', label: 'Classes/Students', icon: BookOpen },
   { key: 'batches', label: 'Batches/Courses', icon: Layers },
 ];
 
@@ -182,7 +182,14 @@ export default function NotificationSidebar({
     if (filter === 'classes') {
       const t = String(n.type || '').toLowerCase();
       const c = String(n.category || '').toLowerCase();
-      return !n.read_at && (['demo', 'class', 'session', 'schedule'].includes(t) || c === 'classes');
+      const e = String(n.entity_type || '').toLowerCase();
+      return (
+        !n.read_at &&
+        (['demo', 'class', 'session', 'schedule', 'student_enrolled', 'student'].includes(t) ||
+          e === 'student' ||
+          c === 'classes' ||
+          c === 'classes/students')
+      );
     }
     if (filter === 'batches') {
       const t = String(n.type || '').toLowerCase();
@@ -303,6 +310,10 @@ export default function NotificationSidebar({
                   ? 'Notifications you mark as read will appear here.'
                   : filter === 'leads_admissions'
                   ? 'No lead or admission notifications to show right now.'
+                  : filter === 'classes'
+                  ? 'No class or student notifications to show right now.'
+                  : filter === 'batches'
+                  ? 'No batch or course notifications to show right now.'
                   : 'No fee or payment notifications to show right now.'}
               </p>
             </div>
