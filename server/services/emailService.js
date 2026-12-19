@@ -1157,3 +1157,68 @@ export async function sendCourseAssignedTrainerEmail({
     relatedEntityId: courseId || courseCode || safeCourse,
   });
 }
+
+export async function sendBatchFullTrainerEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  course = '',
+  enrolledCount = 0,
+  maxCapacity = 0,
+  batchId = null,
+  eventKey = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeBatch = batchName || batchCode || 'Batch';
+  const subject = `Batch Seats Full: ${safeBatch}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `All seats for your batch "${safeBatch}" are now full (${enrolledCount}/${maxCapacity}).`,
+    batchCode ? `Batch Code: ${batchCode}` : null,
+    course ? `Course: ${course}` : null,
+    `Capacity: ${enrolledCount} / ${maxCapacity} students`,
+    '',
+    'Please log in to EduPulse CRM to view the updated batch roster.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    `<li><strong>Batch:</strong> ${escapeHtml(safeBatch)}</li>`,
+    batchCode ? `<li><strong>Batch Code:</strong> ${escapeHtml(batchCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    `<li><strong>Seats Filled:</strong> ${escapeHtml(String(enrolledCount))} / ${escapeHtml(String(maxCapacity))}</li>`,
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>All seats for your batch <strong>${escapeHtml(safeBatch)}</strong> are now full.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    <p>Please log in to your Trainer portal to view the complete student roster for this batch.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Batch Seats Full',
+      bodyHtml,
+    }),
+    emailType: 'batch_full',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId || batchCode || safeBatch,
+    eventKey,
+  });
+}

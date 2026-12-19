@@ -49,7 +49,8 @@ import {
   formatINR,
   toISTDateStr,
   getTodayISTDateStr,
-  getAutoFollowUpDateTime
+  getAutoFollowUpDateTime,
+  checkAndNotifyTrainerBatchFull
 } from './notificationHelper.js';
 
 dotenv.config();
@@ -3191,6 +3192,7 @@ app.post('/api/batches/:id/assign', async (req, res) => {
     }
 
     res.json({ success: true, message: 'Students assigned successfully' });
+    checkAndNotifyTrainerBatchFull({ batchId, batchName }).catch(() => null);
   } catch (err) {
     console.error('Assign students error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to assign students' });
@@ -3244,6 +3246,7 @@ app.post('/api/batches/transfer', async (req, res) => {
     }
 
     res.json({ success: true, message: 'Student transferred successfully' });
+    checkAndNotifyTrainerBatchFull({ batchId: newBatchId, batchName: newBatchName }).catch(() => null);
   } catch (err) {
     console.error('Transfer student error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to transfer student' });
@@ -3625,6 +3628,9 @@ app.post('/api/admissions', async (req, res) => {
           batchName: admRow.batch,
           admissionNo: admRow.admission_no,
         });
+      }
+      if (admRow.batch) {
+        await checkAndNotifyTrainerBatchFull({ batchName: admRow.batch });
       }
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
@@ -4268,6 +4274,9 @@ app.put('/api/students/:id', async (req, res) => {
         admissionNo: updatedStudent.admissionNo || effectiveAdmissionNo || '',
       });
     }
+    if (batch) {
+      await checkAndNotifyTrainerBatchFull({ batchName: updatedStudent.batch || batch });
+    }
     const keyAcademicChanged =
       !prevStu ||
       (course && String(course).trim() !== String(prevStu.course || '').trim()) ||
@@ -4632,6 +4641,9 @@ app.post('/api/fees', async (req, res) => {
           batchName: admRow.batch,
           admissionNo: admRow.admission_no,
         });
+      }
+      if (admRow.batch) {
+        await checkAndNotifyTrainerBatchFull({ batchName: admRow.batch });
       }
     } catch (notifErr) {
       console.warn('Fee payment notification warning:', notifErr.message);

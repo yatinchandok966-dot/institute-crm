@@ -1769,7 +1769,7 @@ export default function App() {
       return;
     }
 
-    if (entityType === 'batch' || nType === 'batch_assigned') {
+    if (entityType === 'batch' || nType === 'batch_assigned' || nType === 'batch_full') {
       handleTabChange('batches');
       if (meta.batchName || meta.batchCode) {
         setGlobalSearch(meta.batchName || meta.batchCode);
