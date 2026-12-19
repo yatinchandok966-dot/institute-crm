@@ -182,6 +182,7 @@ export default function NotificationSidebar({
       return (
         !n.read_at &&
         (t === 'batch_assigned' ||
+          t === 'batch_full' ||
           t === 'course_assigned' ||
           e === 'batch' ||
           e === 'course' ||

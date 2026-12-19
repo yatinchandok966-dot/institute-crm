@@ -32,6 +32,12 @@ const TYPE_CONFIG = {
     chip: 'bg-violet-100 text-violet-700',
     label: 'Batch',
   },
+  batch_full: {
+    icon: AlertTriangle,
+    color: 'text-amber-600 bg-amber-50',
+    chip: 'bg-amber-100 text-amber-800',
+    label: 'Seats Full',
+  },
   course_assigned: {
     icon: BookOpen,
     color: 'text-indigo-600 bg-indigo-50',
@@ -129,7 +135,7 @@ export default function NotificationItem({
             <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
               {config.label}
             </span>
-            {(type === 'batch_assigned' || type === 'course_assigned' || type === 'student_enrolled' || type === 'student_dropped' || type === 'schedule') && (
+            {(type === 'batch_assigned' || type === 'batch_full' || type === 'course_assigned' || type === 'student_enrolled' || type === 'student_dropped' || type === 'schedule') && (
               <button
                 type="button"
                 onClick={(e) => {

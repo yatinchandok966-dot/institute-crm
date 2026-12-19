@@ -3,6 +3,8 @@ import {
   sendFeeInstallmentAlertEmail,
   sendLeadCourseReminderEmail,
   sendDemoLifecycleEmail,
+  sendBatchFullTrainerEmail,
+  hasSentEmailForEvent,
   isDeliverableEmail,
 } from './services/emailService.js';
 import { ensureEmailTables } from './utils/emailTables.js';
@@ -1284,5 +1286,155 @@ export async function notifyTrainerStudentDropped({
     }
   } catch (err) {
     console.warn('Student dropped trainer notification warning:', err.message);
+  }
+}
+
+export async function checkAndNotifyTrainerBatchFull({ batchId = null, batchName = '' }) {
+  const numericBatchId =
+    batchId !== null && batchId !== undefined && Number.isFinite(Number(batchId)) ? Number(batchId) : null;
+  const cleanBatchName = String(batchName || '').trim();
+  if (!numericBatchId && !cleanBatchName) return;
+
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const bRes = await pool.query(
+      `SELECT b.id, b.batch_name, b.batch_code, b.course_id, b.trainer_id, b.instructor_name,
+              b.max_capacity, b.current_enrolled,
+              c.name AS course_name, c.trainer_id AS course_trainer_id
+       FROM batches b
+       LEFT JOIN courses c ON b.course_id = c.id
+       WHERE ($1::int IS NOT NULL AND b.id = $1)
+          OR ($2::text <> '' AND LOWER(TRIM(b.batch_name)) = LOWER(TRIM($2)))
+       ORDER BY (b.id = $1) DESC NULLS LAST
+       LIMIT 1`,
+      [numericBatchId, cleanBatchName]
+    );
+    const batch = bRes.rows[0];
+    if (!batch) return;
+
+    const maxCapacity = Number(batch.max_capacity || 0);
+    if (!Number.isFinite(maxCapacity) || maxCapacity <= 0) return;
+
+    const colCheck = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'enrollments' AND column_name = 'lifecycle_status'
+       LIMIT 1`
+    );
+    const hasLifecycle = colCheck.rows.length > 0;
+
+    const countSql = hasLifecycle
+      ? `SELECT COUNT(*)::int AS cnt
+         FROM enrollments e
+         WHERE e.batch_id = $1
+           AND e.deleted_at IS NULL
+           AND COALESCE(e.lifecycle_status, 'Active') IN ('Active', 'On Hold')`
+      : `SELECT COUNT(*)::int AS cnt
+         FROM enrollments e
+         WHERE e.batch_id = $1
+           AND e.deleted_at IS NULL`;
+    const countRes = await pool.query(countSql, [batch.id]);
+    const enrolledCount = Number(countRes.rows[0]?.cnt ?? batch.current_enrolled ?? 0);
+
+    if (enrolledCount < maxCapacity) return;
+
+    const resolvedTrainerId = batch.trainer_id || batch.course_trainer_id || null;
+    const resolvedTrainerName = batch.instructor_name || null;
+    if (!resolvedTrainerId && !resolvedTrainerName) return;
+
+    let trainerEmail = null;
+    let trainerName = resolvedTrainerName || 'Trainer';
+    if (resolvedTrainerId) {
+      const trRes = await pool.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [resolvedTrainerId]);
+      if (trRes.rows[0]) {
+        trainerEmail = trRes.rows[0].email ? String(trRes.rows[0].email).trim() : null;
+        trainerName = trRes.rows[0].name || trainerName;
+      }
+    }
+
+    let matchedUsersRes = { rows: [] };
+    if (resolvedTrainerId) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+           ORDER BY id DESC`,
+          [resolvedTrainerId]
+        )
+      );
+    }
+    if (matchedUsersRes.rows.length === 0) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer'
+             AND (
+               ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+               OR ($2::text IS NOT NULL AND (
+                 LOWER(name) = LOWER($2)
+                 OR LOWER(name) LIKE LOWER($2 || ' %')
+                 OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+               ))
+             )
+           ORDER BY id DESC`,
+          [trainerEmail || null, trainerName || null]
+        )
+      );
+    }
+
+    const targetIds = matchedUsersRes.rows.map((u) => u.id);
+    const emailRecipients = new Set();
+    if (trainerEmail && isDeliverableEmail(trainerEmail)) emailRecipients.add(trainerEmail);
+    for (const u of matchedUsersRes.rows) {
+      if (u.email && isDeliverableEmail(u.email)) emailRecipients.add(String(u.email).trim());
+    }
+
+    const courseName = batch.course_name || '';
+    const title = `Batch Seats Full: ${batch.batch_name}`;
+    const description = `All ${maxCapacity} seats in batch ${batch.batch_name}${
+      courseName ? ` (${courseName})` : ''
+    } are now filled (${enrolledCount}/${maxCapacity}).`;
+    const metadata = {
+      batchId: batch.id,
+      batchCode: batch.batch_code || '',
+      batchName: batch.batch_name,
+      courseName,
+      enrolledCount,
+      maxCapacity,
+    };
+
+    for (const targetUserId of targetIds) {
+      const eventKey = `batch_full:${batch.id}:cap:${maxCapacity}:trainer:${targetUserId}`;
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata, target_user_id)
+         VALUES ('batch_full', $1, $2, 'Batches', $3, 'batch', $4, $5::jsonb, $6)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [title, description, batch.id, eventKey, JSON.stringify(metadata), targetUserId]
+      );
+    }
+
+    for (const recipientEmail of emailRecipients) {
+      const emailEventKey = `batch_full:${batch.id}:cap:${maxCapacity}:${recipientEmail.toLowerCase()}`;
+      const alreadySent = await hasSentEmailForEvent(emailEventKey).catch(() => false);
+      if (alreadySent) continue;
+      await sendBatchFullTrainerEmail({
+        toEmail: recipientEmail,
+        trainerName,
+        batchName: batch.batch_name,
+        batchCode: batch.batch_code || '',
+        course: courseName,
+        enrolledCount,
+        maxCapacity,
+        batchId: batch.id,
+        eventKey: emailEventKey,
+      }).catch((emailErr) => console.warn('Batch full trainer email warning:', emailErr.message));
+    }
+  } catch (err) {
+    console.warn('Batch full trainer notification warning:', err.message);
   }
 }

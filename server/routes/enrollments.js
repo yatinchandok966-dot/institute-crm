@@ -10,7 +10,7 @@ import {
   getStudentActivityTimeline,
   updateEnrollmentLifecycleStatus,
 } from '../services/enrollmentService.js';
-import { notifyTrainerStudentDropped } from '../notificationHelper.js';
+import { notifyTrainerStudentDropped, checkAndNotifyTrainerBatchFull } from '../notificationHelper.js';
 
 const router = express.Router();
 
@@ -101,6 +101,9 @@ router.patch(
           req,
         })
       );
+      if (result?.enrollment?.batch_id) {
+        await checkAndNotifyTrainerBatchFull({ batchId: result.enrollment.batch_id });
+      }
       return res.json({ success: true, data: result });
     } catch (err) {
       return handleRouteError(res, err);
