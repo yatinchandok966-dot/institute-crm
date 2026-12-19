@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, ArrowRight } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, ArrowRight } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -49,6 +49,12 @@ const TYPE_CONFIG = {
     color: 'text-red-600 bg-red-50',
     chip: 'bg-red-100 text-red-700',
     label: 'Dropout',
+  },
+  schedule: {
+    icon: Calendar,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Schedule',
   },
 };
 
@@ -123,7 +129,7 @@ export default function NotificationItem({
             <span className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${config.chip}`}>
               {config.label}
             </span>
-            {(type === 'batch_assigned' || type === 'course_assigned' || type === 'student_enrolled' || type === 'student_dropped') && (
+            {(type === 'batch_assigned' || type === 'course_assigned' || type === 'student_enrolled' || type === 'student_dropped' || type === 'schedule') && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -137,6 +143,8 @@ export default function NotificationItem({
                     ? 'View Course'
                     : type === 'student_enrolled' || type === 'student_dropped'
                     ? 'View Student'
+                    : type === 'schedule'
+                    ? 'View Schedule'
                     : 'View Batch'}
                 </span>
                 <ArrowRight className="w-3 h-3" />

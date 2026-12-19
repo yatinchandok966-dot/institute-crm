@@ -13,6 +13,7 @@ import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
+import TrainerScheduleModule from './components/TrainerScheduleModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
 import DemoClassesModule from './components/DemoClassesModule';
@@ -42,7 +43,7 @@ import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from ".
 import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'demo-classes', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'demo-classes', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'schedule', 'fees', 'account-settings'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 
 const getInitialTab = () => {
@@ -1784,6 +1785,12 @@ export default function App() {
       return;
     }
 
+    if (entityType === 'schedule' || nType === 'schedule') {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      handleTabChange(isTrainerUser ? 'schedule' : 'trainers');
+      return;
+    }
+
     if (entityType === 'lead' || nType === 'lead') {
       const matchedLead = (instituteData.recentLeads || []).find((l) => {
         if (!l) return false;
@@ -2069,6 +2076,13 @@ export default function App() {
             onTrainerCreated={handleTrainerCreated}
             onTrainerUpdated={handleTrainerUpdated}
             onTrainerDeleted={handleTrainerDeleted}
+          />
+        );
+      case 'schedule':
+        return (
+          <TrainerScheduleModule
+            trainers={instituteData.trainers || []}
+            currentUser={authState.user}
           />
         );
       case 'students': {

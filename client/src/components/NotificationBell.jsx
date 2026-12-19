@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
@@ -13,6 +13,7 @@ const TOAST_ICON_CONFIG = {
   course_assigned: { icon: BookOpen, color: 'text-indigo-600 bg-indigo-50' },
   student_enrolled: { icon: UserPlus, color: 'text-emerald-600 bg-emerald-50' },
   student_dropped: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
+  schedule: { icon: Calendar, color: 'text-indigo-600 bg-indigo-50' },
 };
 
 function playNotificationSound() {

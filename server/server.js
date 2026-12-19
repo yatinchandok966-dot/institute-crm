@@ -2433,6 +2433,66 @@ async function notifyTrainerCourseAssigned({ trainerId, trainerName, course }) {
   }
 }
 
+async function notifyTrainerScheduleChanged({ trainerId, trainerName, schedule = [], isNew = false }) {
+  if (!trainerId && !trainerName) return;
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const { trainerName: resolvedName, targetIds } = await resolveTrainerRecipients(pool, trainerId, trainerName);
+    if (!targetIds || targetIds.length === 0) return;
+
+    const slots = Array.isArray(schedule) ? schedule : [];
+    const sessionCount = slots.length;
+    const title = isNew ? 'New Class Schedule Added' : 'Class Schedule Updated';
+    const description =
+      sessionCount > 0
+        ? `Your weekly class schedule has been ${isNew ? 'added' : 'updated'} (${sessionCount} ${
+            sessionCount === 1 ? 'session' : 'sessions'
+          }/week).`
+        : 'Your weekly class schedule has been updated.';
+    const metadataJson = JSON.stringify({
+      trainerId: trainerId || null,
+      trainerName: resolvedName || trainerName || 'Trainer',
+      sessionCount,
+    });
+    const numericTrainerId =
+      trainerId !== null && trainerId !== undefined && Number.isFinite(Number(trainerId)) ? Number(trainerId) : null;
+
+    for (const targetUserId of targetIds) {
+      const recentRes = await pool.query(
+        `SELECT id FROM notifications
+         WHERE target_user_id = $1
+           AND type = 'schedule'
+           AND read_at IS NULL
+           AND COALESCE(deleted, FALSE) = FALSE
+           AND created_at >= NOW() - INTERVAL '2 minutes'
+         ORDER BY id DESC
+         LIMIT 1`,
+        [targetUserId]
+      );
+      if (recentRes.rows[0]) {
+        await pool.query(
+          `UPDATE notifications
+           SET title = $1, description = $2, metadata = $3::jsonb, created_at = NOW()
+           WHERE id = $4`,
+          [title, description, metadataJson, recentRes.rows[0].id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO notifications (type, title, description, category, related_id, entity_type, metadata, target_user_id)
+           VALUES ('schedule', $1, $2, 'Classes/Students', $3, 'schedule', $4::jsonb, $5)`,
+          [title, description, numericTrainerId, metadataJson, targetUserId]
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('Trainer schedule notification warning:', err.message);
+  }
+}
+
 async function notifyTrainerStudentEnrolled({
   studentId = null,
   studentIdCode = '',
@@ -4680,6 +4740,14 @@ app.post('/api/trainers', async (req, res) => {
     );
 
     const t = result.rows[0];
+    if (t && Array.isArray(schedule) && schedule.length > 0) {
+      await notifyTrainerScheduleChanged({
+        trainerId: t.id,
+        trainerName: t.name,
+        schedule,
+        isNew: true,
+      });
+    }
     if (t && (t.email || t.name)) {
       const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
       await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
@@ -4739,6 +4807,23 @@ app.put('/api/trainers/:id', async (req, res) => {
     const safeCourses = JSON.stringify(Array.isArray(assignedCourses) ? assignedCourses : []);
     const safeBatches = JSON.stringify(Array.isArray(assignedBatches) ? assignedBatches : []);
     const safeSchedule = JSON.stringify(Array.isArray(schedule) ? schedule : []);
+
+    let prevSchedule = [];
+    if (isValidInt) {
+      const prevRes = await dbQuery(
+        req,
+        'SELECT schedule FROM trainers WHERE id = $1 OR employee_id = $2 OR employee_id = $3 LIMIT 1',
+        [numId, String(rawId), employeeId || String(rawId)]
+      );
+      prevSchedule = Array.isArray(prevRes.rows[0]?.schedule) ? prevRes.rows[0].schedule : [];
+    } else {
+      const prevRes = await dbQuery(
+        req,
+        'SELECT schedule FROM trainers WHERE employee_id = $1 OR employee_id = $2 OR phone = $3 LIMIT 1',
+        [String(rawId), employeeId || String(rawId), phone || null]
+      );
+      prevSchedule = Array.isArray(prevRes.rows[0]?.schedule) ? prevRes.rows[0].schedule : [];
+    }
 
     let result;
     if (isValidInt) {
@@ -4813,6 +4898,15 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     const t = result.rows[0];
+    const newSchedule = Array.isArray(t?.schedule) ? t.schedule : [];
+    if (t && schedule !== undefined && JSON.stringify(prevSchedule) !== JSON.stringify(newSchedule)) {
+      await notifyTrainerScheduleChanged({
+        trainerId: t.id,
+        trainerName: t.name,
+        schedule: newSchedule,
+        isNew: prevSchedule.length === 0 && newSchedule.length > 0,
+      });
+    }
     if (t && (t.email || t.name)) {
       const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
       await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
