@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
+import TrainerDashboard from './components/TrainerDashboard';
 import LeadsModule from './components/LeadsModule';
 import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
@@ -1683,7 +1684,13 @@ export default function App() {
 
     switch (activeTab) {
       case "dashboard":
-        return (
+        return authState.user?.role === 'trainer' ? (
+          <TrainerDashboard
+            data={instituteData}
+            currentUser={authState.user}
+            onNavigate={handleTabChange}
+          />
+        ) : (
           <Dashboard
             data={instituteData}
             userRole={authState.user?.role}
@@ -1924,7 +1931,13 @@ export default function App() {
           />
         );
       default:
-        return (
+        return authState.user?.role === 'trainer' ? (
+          <TrainerDashboard
+            data={instituteData}
+            currentUser={authState.user}
+            onNavigate={handleTabChange}
+          />
+        ) : (
           <Dashboard
             data={instituteData}
             userRole={authState.user?.role}
