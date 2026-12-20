@@ -23,6 +23,7 @@ import { ensureTimelineTables } from './utils/timelineTables.js';
 import { ensureSocialTables } from './utils/socialTables.js';
 import { ensureCollegeTables } from './utils/collegeTables.js';
 import { ensureEmailTables } from './utils/emailTables.js';
+import { syncStudentBatchEverywhere } from './utils/batchSync.js';
 import {
   ensureDemoTables,
   resolveEffectiveTrainerId,
@@ -2783,6 +2784,17 @@ app.post('/api/batches/:id/assign', async (req, res) => {
         await dbQuery(req, 'INSERT INTO enrollments (student_id, batch_id, status) VALUES ($1, $2, $3)', [stuId, batchId, 'Enrolled']);
       }
       await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [batchName, stuId]);
+
+      // Sync Admissions + all denormalized batch columns per student
+      try {
+        await syncStudentBatchEverywhere(req, {
+          studentId: Number(stuId),
+          batchId: Number(batchId),
+          batchName,
+        });
+      } catch (syncErr) {
+        console.warn(`Batch assign admissions sync warning (student ${stuId}):`, syncErr.message);
+      }
     }
 
     try {
@@ -2837,6 +2849,17 @@ app.post('/api/batches/transfer', async (req, res) => {
 
     await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [newBatchId, studentId]);
     await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [newBatchName, studentId]);
+
+    // Sync Admissions + all denormalized batch columns (so Admissions Register updates too)
+    try {
+      await syncStudentBatchEverywhere(req, {
+        studentId: Number(studentId),
+        batchId: Number(newBatchId),
+        batchName: newBatchName,
+      });
+    } catch (syncErr) {
+      console.warn('Batch transfer admissions sync warning:', syncErr.message);
+    }
 
     try {
       const stuRes = await dbQuery(
