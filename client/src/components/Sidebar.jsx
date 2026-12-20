@@ -16,7 +16,8 @@ import {
   CalendarDays,
   Presentation,
   CalendarClock,
-  UserCog
+  UserCog,
+  ClipboardList
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
@@ -32,7 +33,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             { id: 'students', label: 'My Students', icon: GraduationCap },
             { id: 'schedule', label: 'My Schedule', icon: CalendarDays },
             { id: 'demo-classes', label: 'Demo Classes', icon: Presentation },
-            { id: 'leave-management', label: 'Leave Management', icon: CalendarClock },
+            { id: 'leave-management', label: 'Leave & Requests', icon: CalendarClock },
             { id: 'profile', label: 'My Profile', icon: UserCog },
           ],
         },
@@ -59,7 +60,8 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           items: [
             { id: 'batches', label: 'Batches & Cohorts', icon: Layers, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
             { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor'] },
-            { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] }
+            { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+            { id: 'requests', label: 'Requests & Approvals', icon: ClipboardList, roles: ['director', 'superadmin', 'admin', 'counselor'] }
           ]
         },
         {

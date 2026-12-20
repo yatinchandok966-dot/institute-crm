@@ -87,6 +87,7 @@ export default function TrainerProfileModule({
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [pendingProfileRequest, setPendingProfileRequest] = useState(null);
 
   // Edit mode state
   const [isEditing, setIsEditing] = useState(false);
@@ -152,6 +153,7 @@ export default function TrainerProfileModule({
       }
       setProfile(json.profile);
       populateFormFromProfile(json.profile);
+      setPendingProfileRequest(json.pendingProfileRequest || null);
     } catch (err) {
       setLoadError(err.message || 'Unable to load your profile right now.');
     } finally {
@@ -164,6 +166,10 @@ export default function TrainerProfileModule({
   }, [loadProfile]);
 
   const handleOpenEdit = () => {
+    if (pendingProfileRequest) {
+      showToast('A profile update request is already pending Admin approval.', 'error');
+      return;
+    }
     if (profile) populateFormFromProfile(profile);
     setFieldErrors({});
     setPhotoError('');
@@ -276,27 +282,26 @@ export default function TrainerProfileModule({
         photoUrl: form.photoUrl || '',
       };
 
-      const res = await apiFetch('/api/trainer/profile', {
-        method: 'PUT',
+            const res = await apiFetch('/api/trainer/profile-request', {
+        method: 'POST',
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
-        showToast(json?.error || 'Failed to update profile.', 'error');
+        showToast(json?.error || 'Failed to submit profile update request.', 'error');
         return;
       }
 
-      setProfile(json.profile);
-      populateFormFromProfile(json.profile);
+      setPendingProfileRequest(
+        json.pendingProfileRequest ||
+          json.request || {
+            createdAt: new Date().toISOString(),
+            payload,
+          }
+      );
       setIsEditing(false);
-      showToast('Profile updated successfully', 'success');
-
-      if (onProfileUpdated && json.profile) {
-        onProfileUpdated({
-          name: json.profile.name,
-          email: json.profile.email,
-        });
-      }
+      showToast('Profile update request sent to Admin for approval', 'success');
+      await loadProfile();
     } catch {
       showToast('Network error while saving profile.', 'error');
     } finally {
@@ -425,7 +430,7 @@ export default function TrainerProfileModule({
             <CalendarDays className="w-4 h-4 text-[#4F46E5]" />
             <span>View Schedule</span>
           </button>
-          {isLinkedToTrainer && !isEditing && (
+          {isLinkedToTrainer && !isEditing && !pendingProfileRequest && (
             <button
               type="button"
               onClick={handleOpenEdit}
@@ -442,6 +447,21 @@ export default function TrainerProfileModule({
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{loadError}</span>
+        </div>
+      )}
+
+      {pendingProfileRequest && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              You have a profile update request pending Admin approval
+              {pendingProfileRequest.createdAt
+                ? ` (submitted ${new Date(pendingProfileRequest.createdAt).toLocaleDateString()})`
+                : ''}
+              .
+            </span>
+          </div>
         </div>
       )}
 
@@ -575,7 +595,7 @@ export default function TrainerProfileModule({
                   : 'Your personal contact details, address, and faculty bio.'}
               </p>
             </div>
-            {isLinkedToTrainer && !isEditing && (
+            {isLinkedToTrainer && !isEditing && !pendingProfileRequest && (
               <button
                 type="button"
                 onClick={handleOpenEdit}

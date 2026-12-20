@@ -21,6 +21,8 @@ import TrainerProfileModule from './components/TrainerProfileModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
 import BatchAlerts from './components/BatchAlerts';
+import TrainerRequestsModule from './components/TrainerRequestsModule';
+import AdminRequestsModule from './components/AdminRequestsModule';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -43,7 +45,7 @@ import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from ".
 import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
 const TRAINER_TAB_PATHS = {
@@ -52,7 +54,7 @@ const TRAINER_TAB_PATHS = {
   students: '/trainer/students',
   schedule: '/trainer/schedule',
   'demo-classes': '/trainer/demo-classes',
-  'leave-management': '/trainer/leave-management',
+  'leave-management': '/trainer/requests',
   profile: '/trainer/profile',
   'account-settings': '/trainer/profile',
 };
@@ -63,6 +65,7 @@ const TRAINER_PATH_TO_TAB = {
   '/trainer/students': 'students',
   '/trainer/schedule': 'schedule',
   '/trainer/demo-classes': 'demo-classes',
+  '/trainer/requests': 'leave-management',
   '/trainer/leave-management': 'leave-management',
   '/trainer/profile': 'profile',
 };
@@ -2108,22 +2111,16 @@ export default function App() {
             onNavigate={handleTabChange}
           />
         );
-      case 'demo-classes':
-      case 'leave-management': {
-        const isDemo = activeTab === 'demo-classes';
+            case 'demo-classes': {
         return (
           <div className="p-6 md:p-8 max-w-4xl mx-auto">
             <div className="bg-white rounded-xl border border-slate-200 p-8 shadow-2xs text-center space-y-3">
               <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                {isDemo ? '/trainer/demo-classes' : '/trainer/leave-management'}
+                /trainer/demo-classes
               </span>
-              <h2 className="text-xl font-bold text-slate-900">
-                {isDemo ? 'Demo Classes' : 'Leave Management'}
-              </h2>
+              <h2 className="text-xl font-bold text-slate-900">Demo Classes</h2>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                {isDemo
-                  ? 'This Trainer Panel route is reserved for the dedicated Demo Classes module.'
-                  : 'This Trainer Panel route is reserved for the dedicated Leave Management module.'}
+                This Trainer Panel route is reserved for the dedicated Demo Classes module.
               </p>
               <div className="pt-2">
                 <button
@@ -2138,6 +2135,18 @@ export default function App() {
           </div>
         );
       }
+
+      case 'leave-management':
+        return <TrainerRequestsModule currentUser={authState.user} />;
+
+      case 'requests':
+        return (
+          <AdminRequestsModule
+            currentUser={authState.user}
+            onRefresh={fetchDashboardData}
+          />
+        );
+      
       default:
         return (
           <Dashboard
