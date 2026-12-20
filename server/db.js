@@ -3,6 +3,7 @@ const { Pool } = pkg;
 import dotenv from 'dotenv';
 import path from 'path';
 import tls from 'node:tls';
+import { Duplex } from 'node:stream';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -65,21 +66,172 @@ if (process.env.ENABLE_DOH_FALLBACK === 'true' && originalHostname.includes('neo
   }
 }
 
-const poolConfig = {
-  host: connectHost,
-  port: parseInt(parsed.port || '5432', 10),
-  database: parsed.pathname.replace(/^\//, '') || 'neondb',
-  user: decodeURIComponent(parsed.username || ''),
-  password: decodeURIComponent(parsed.password || ''),
-  ssl: {
-    rejectUnauthorized: true,
-    servername: originalHostname,
-    checkServerIdentity: (_host, cert) => tls.checkServerIdentity(originalHostname, cert),
-  },
-  connectionTimeoutMillis: 10000,
-  idleTimeoutMillis: 20000,
-  keepAlive: true,
-};
+const isNeonHost = /\.neon\.tech$/i.test(originalHostname);
+const useNeonWebSocket = isNeonHost && process.env.NEON_USE_WEBSOCKET !== 'false';
+
+let WsImpl = null;
+if (useNeonWebSocket) {
+  try {
+    const wsMod = await import('ws');
+    WsImpl = wsMod.default || wsMod.WebSocket;
+  } catch {
+    if (typeof globalThis.WebSocket === 'function') {
+      WsImpl = globalThis.WebSocket;
+    }
+  }
+}
+
+function createNeonWebSocketStream(hostname) {
+  const wsUrl = `wss://${hostname}/v2`;
+  const ws = new WsImpl(wsUrl);
+  const isNodeWs = typeof ws.on === 'function';
+  let closed = false;
+
+  const isOpen = () => ws.readyState === 1;
+  const sendChunk = (chunk, cb) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    try {
+      if (isNodeWs) {
+        ws.send(buf, cb);
+      } else {
+        ws.send(buf);
+        cb();
+      }
+    } catch (err) {
+      cb(err);
+    }
+  };
+
+  const stream = new Duplex({
+    read() {},
+    write(chunk, _enc, cb) {
+      if (closed) return cb(new Error('WebSocket connection closed'));
+      if (isOpen()) {
+        return sendChunk(chunk, cb);
+      }
+      const onOpen = () => {
+        cleanup();
+        sendChunk(chunk, cb);
+      };
+      const onErr = (err) => {
+        cleanup();
+        cb(err instanceof Error ? err : new Error('WebSocket connection error'));
+      };
+      const cleanup = () => {
+        if (isNodeWs) {
+          ws.off('open', onOpen);
+          ws.off('error', onErr);
+        } else {
+          ws.removeEventListener('open', onOpen);
+          ws.removeEventListener('error', onErr);
+        }
+      };
+      if (isNodeWs) {
+        ws.once('open', onOpen);
+        ws.once('error', onErr);
+      } else {
+        ws.addEventListener('open', onOpen, { once: true });
+        ws.addEventListener('error', onErr, { once: true });
+      }
+    },
+    destroy(err, cb) {
+      closed = true;
+      try {
+        if (ws.readyState === 0 || ws.readyState === 1) ws.close();
+      } catch {
+        // ignore close errors
+      }
+      cb(err);
+    },
+  });
+
+  // Implement minimal net.Socket interface expected by pg.Connection
+  stream.setNoDelay = () => stream;
+  stream.setKeepAlive = () => stream;
+  stream.ref = () => stream;
+  stream.unref = () => stream;
+  stream.connect = () => {
+    if (isOpen()) {
+      process.nextTick(() => stream.emit('connect'));
+    } else if (isNodeWs) {
+      ws.once('open', () => stream.emit('connect'));
+    } else {
+      ws.addEventListener('open', () => stream.emit('connect'), { once: true });
+    }
+    return stream;
+  };
+
+  const handleMessage = (data) => {
+    if (closed) return;
+    if (Buffer.isBuffer(data)) {
+      stream.push(data);
+    } else if (data instanceof ArrayBuffer) {
+      stream.push(Buffer.from(data));
+    } else if (ArrayBuffer.isView(data)) {
+      stream.push(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    } else if (data && typeof data.arrayBuffer === 'function') {
+      data.arrayBuffer().then((ab) => {
+        if (!closed) stream.push(Buffer.from(ab));
+      }).catch(() => {});
+    } else if (data != null) {
+      stream.push(Buffer.from(data));
+    }
+  };
+
+  const handleClose = () => {
+    if (closed) return;
+    closed = true;
+    stream.push(null);
+    stream.emit('close');
+  };
+
+  const handleError = (err) => {
+    const normalized = err instanceof Error ? err : new Error(err?.message || 'WebSocket connection failed');
+    stream.emit('error', normalized);
+  };
+
+  if (isNodeWs) {
+    ws.on('message', handleMessage);
+    ws.on('close', handleClose);
+    ws.on('error', handleError);
+  } else {
+    ws.binaryType = 'arraybuffer';
+    ws.addEventListener('message', (ev) => handleMessage(ev.data));
+    ws.addEventListener('close', handleClose);
+    ws.addEventListener('error', (ev) => handleError(ev?.error || ev));
+  }
+
+  return stream;
+}
+
+const poolConfig = useNeonWebSocket && WsImpl
+  ? {
+      host: originalHostname,
+      port: 443,
+      database: parsed.pathname.replace(/^\//, '') || 'neondb',
+      user: decodeURIComponent(parsed.username || ''),
+      password: decodeURIComponent(parsed.password || ''),
+      ssl: false,
+      stream: () => createNeonWebSocketStream(originalHostname),
+      connectionTimeoutMillis: 20000,
+      idleTimeoutMillis: 20000,
+      keepAlive: true,
+    }
+  : {
+      host: connectHost,
+      port: parseInt(parsed.port || '5432', 10),
+      database: parsed.pathname.replace(/^\//, '') || 'neondb',
+      user: decodeURIComponent(parsed.username || ''),
+      password: decodeURIComponent(parsed.password || ''),
+      ssl: {
+        rejectUnauthorized: true,
+        servername: originalHostname,
+        checkServerIdentity: (_host, cert) => tls.checkServerIdentity(originalHostname, cert),
+      },
+      connectionTimeoutMillis: 20000,
+      idleTimeoutMillis: 20000,
+      keepAlive: true,
+    };
 
 const pool = new Pool(poolConfig);
 

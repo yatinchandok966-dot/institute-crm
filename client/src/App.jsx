@@ -13,11 +13,11 @@ import StudentsModule from './components/StudentsModule';
 import StudentProfile from './components/Students/StudentProfile';
 import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
-import TrainerScheduleModule from './components/TrainerScheduleModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
-import DemoClassesModule from './components/DemoClassesModule';
 import AccountSettingsModule from './components/AccountSettingsModule';
+import TrainerScheduleModule from './components/TrainerScheduleModule';
+import TrainerProfileModule from './components/TrainerProfileModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
 import BatchAlerts from './components/BatchAlerts';
@@ -43,14 +43,39 @@ import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from ".
 import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'demo-classes', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'schedule', 'fees', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile'];
 const PATH_TABS = new Set(['courses', 'colleges']);
+const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
+const TRAINER_TAB_PATHS = {
+  dashboard: '/trainer/dashboard',
+  batches: '/trainer/batches',
+  students: '/trainer/students',
+  schedule: '/trainer/schedule',
+  'demo-classes': '/trainer/demo-classes',
+  'leave-management': '/trainer/leave-management',
+  profile: '/trainer/profile',
+  'account-settings': '/trainer/profile',
+};
+const TRAINER_PATH_TO_TAB = {
+  '/trainer': 'dashboard',
+  '/trainer/dashboard': 'dashboard',
+  '/trainer/batches': 'batches',
+  '/trainer/students': 'students',
+  '/trainer/schedule': 'schedule',
+  '/trainer/demo-classes': 'demo-classes',
+  '/trainer/leave-management': 'leave-management',
+  '/trainer/profile': 'profile',
+};
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
   try {
-    if (window.location.pathname === '/leads/recycle-bin') {
+    const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (normalizedPath === '/leads/recycle-bin') {
       return 'leads';
+    }
+    if (TRAINER_PATH_TO_TAB[normalizedPath]) {
+      return TRAINER_PATH_TO_TAB[normalizedPath];
     }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
@@ -186,7 +211,7 @@ export default function App() {
 
       if (
         authState.user.role === 'trainer' &&
-        !['dashboard', 'batches', 'students', 'account-settings'].includes(activeTab)
+        !TRAINER_ALLOWED_TABS.includes(activeTab)
       ) {
         setActiveTab('dashboard');
         return;
@@ -199,7 +224,14 @@ export default function App() {
           return;
         }
         const url = new URL(window.location.href);
-        if (PATH_TABS.has(activeTab)) {
+        if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
+          const expectedPath = TRAINER_TAB_PATHS[activeTab];
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
+            window.history.replaceState({}, '', url);
+          }
+        } else if (PATH_TABS.has(activeTab)) {
           const expectedPath = `/${activeTab}`;
           if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
             url.pathname = expectedPath;
@@ -222,9 +254,12 @@ export default function App() {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
       const paramTab = params.get('tab');
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       const pathTab = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       const timelineId = params.get('timeline');
-      const targetTab = (paramTab && VALID_TABS.includes(paramTab))
+      const targetTab = TRAINER_PATH_TO_TAB[normalizedPath]
+        ? TRAINER_PATH_TO_TAB[normalizedPath]
+        : (paramTab && VALID_TABS.includes(paramTab))
         ? paramTab
         : (pathTab && VALID_TABS.includes(pathTab))
         ? pathTab
@@ -459,6 +494,9 @@ export default function App() {
               trainers: mergedTrainers,
               admissions: mergedAdmissions,
               students: mergedStudents,
+              demos: Array.isArray(result.demos) ? result.demos : [],
+              meetings: Array.isArray(result.meetings) ? result.meetings : [],
+              currentTrainerId: result.currentTrainerId || null,
               feeTransactions: mergedFees,
               financialAdjustments: Array.isArray(result.financialAdjustments) ? result.financialAdjustments : (prev.financialAdjustments || []),
               revenueTimeline: result.revenueTimeline && result.revenueTimeline.length > 0 ? result.revenueTimeline : prev.revenueTimeline,
@@ -955,23 +993,7 @@ export default function App() {
         admissionFeePaid: safePaid
       })
     })
-      .then(async (res) => {
-        if (res && res.ok) {
-          const json = await res.json().catch(() => null);
-          const dbId = json?.data?.id || json?.admission?.id || json?.id;
-          if (dbId) {
-            setInstituteData((prev) => ({
-              ...prev,
-              admissions: (prev.admissions || []).map((a) =>
-                (a.admissionNo && a.admissionNo === safeAdmission.admissionNo) || a.id === safeAdmission.id
-                  ? { ...a, id: dbId }
-                  : a
-              ),
-            }));
-          }
-        }
-        triggerNotificationsRefresh();
-      })
+      .then(() => triggerNotificationsRefresh())
       .catch(() => null);
   };
 
@@ -993,13 +1015,6 @@ export default function App() {
     if (!admissionId) return;
 
     const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
-    const existingTargetAdm = (instituteData.admissions || []).find(
-      (a) =>
-        String(a.id) === String(admissionId) ||
-        String(a.admissionNo) === String(admissionId) ||
-        String(a.admission_no) === String(admissionId)
-    );
-    const deleteAdmNo = existingTargetAdm?.admissionNo || existingTargetAdm?.admission_no || '';
 
     setInstituteData((prev) => {
       const targetAdm = (prev.admissions || []).find(
@@ -1015,7 +1030,7 @@ export default function App() {
       const targetName = (targetAdm?.studentName || targetAdm?.student_name || '').trim().toLowerCase();
 
       const updatedLeads = (prev.recentLeads || []).map((l) => {
-        if (!l) return l;
+        if (!l || !isConvertedLeadStatus(l.status)) return l;
         const lPhone = l.phone ? String(l.phone).replace(/\D/g, '').slice(-10) : '';
         const lName = (l.name || '').trim().toLowerCase();
         const matchesAdm = Boolean(
@@ -1023,16 +1038,15 @@ export default function App() {
           (targetPhone && lPhone && lPhone === targetPhone) ||
           (!targetPhone && targetName && lName && lName === targetName)
         );
-        if (!matchesAdm || (!isConvertedLeadStatus(l.status) && !String(l.status || '').toLowerCase().includes('admi'))) {
-          return l;
-        }
-        return {
-          ...l,
-          status: 'Lost',
-          priority: 'Cold',
-          urgency: 'Low',
-          nextFollowUpDate: coldFollowUpDate,
-        };
+        return matchesAdm
+          ? {
+              ...l,
+              status: 'Lost',
+              priority: 'Cold',
+              urgency: 'Low',
+              nextFollowUpDate: coldFollowUpDate,
+            }
+          : l;
       });
 
       const updatedAdmissions = (prev.admissions || []).filter(
@@ -1087,21 +1101,11 @@ export default function App() {
       };
     });
 
-    const queryStr = deleteAdmNo ? `?admissionNo=${encodeURIComponent(deleteAdmNo)}` : '';
-    apiFetch(`/api/admissions/${encodeURIComponent(admissionId)}${queryStr}`, {
+    apiFetch(`/api/admissions/${admissionId}`, {
       method: "DELETE",
     })
-      .then((res) => {
-        if (!res || !res.ok) {
-          fetchDashboardData();
-          return;
-        }
-        triggerNotificationsRefresh();
-      })
-      .catch((err) => {
-        console.warn("Failed to delete admission from server:", err);
-        fetchDashboardData();
-      });
+      .then(() => triggerNotificationsRefresh())
+      .catch((err) => console.warn("Failed to delete admission from server:", err));
   };
 
   const handleDeleteStudent = async (student) => {
@@ -1415,37 +1419,13 @@ export default function App() {
 
   const handleCourseCreated = (courseData, isEdit) => {
     setInstituteData(prev => {
-      const prevCourse = isEdit ? (prev.courses || []).find(c => c.id === courseData.id) : null;
-      const oldCourseName = String(prevCourse?.name || '').trim().toLowerCase();
-      const newCourseName = String(courseData.name || '').trim();
-      const newCourseLower = newCourseName.toLowerCase();
-
       const updatedCourses = isEdit
         ? prev.courses.map(c => (c.id === courseData.id ? courseData : c))
         : [courseData, ...prev.courses];
 
-      const updatedTrainers = (prev.trainers || []).map(t => {
-        const existing = Array.isArray(t.assignedCourses) ? t.assignedCourses : [];
-        const filtered = existing.filter(ac => {
-          const lac = String(ac || '').trim().toLowerCase();
-          return lac !== newCourseLower && (!oldCourseName || lac !== oldCourseName);
-        });
-        const isTarget =
-          (courseData.trainerId && String(t.id) === String(courseData.trainerId)) ||
-          (!courseData.trainerId &&
-            courseData.trainerName &&
-            courseData.trainerName !== 'Unassigned' &&
-            String(t.name || '').trim().toLowerCase() === String(courseData.trainerName).trim().toLowerCase());
-        return {
-          ...t,
-          assignedCourses: isTarget ? [...filtered, newCourseName] : filtered,
-        };
-      });
-
       return {
         ...prev,
         courses: updatedCourses,
-        trainers: updatedTrainers,
         stats: {
           ...prev.stats,
           activeCourses: updatedCourses.length,
@@ -1464,24 +1444,11 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
-      })
-        .then(r => r.json().catch(() => null))
-        .then(resData => {
-          const saved = resData?.data || resData?.course;
-          if (saved && saved.id) {
-            setInstituteData(prev => ({
-              ...prev,
-              courses: (prev.courses || []).map(c =>
-                c.id === courseData.id ? { ...c, id: saved.id, code: saved.code || c.code } : c
-              )
-            }));
-          }
-        })
-        .catch(() => null);
+      }).catch(() => null);
     }
   };
 
-  const handleDeleteCourse = async (courseParam) => {
+  const handleDeleteCourse = (courseParam) => {
     const courseObj = typeof courseParam === 'object' && courseParam !== null
       ? courseParam
       : (instituteData.courses || []).find(c =>
@@ -1534,18 +1501,9 @@ export default function App() {
     const qName = encodeURIComponent(courseObj.name || courseObj.title || '');
     const qCode = encodeURIComponent(courseObj.code || '');
 
-    try {
-      const res = await apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
-        method: 'DELETE'
-      });
-      if (!res.ok) {
-        console.error('Failed to delete course on server:', res.status);
-        await fetchDashboardData();
-      }
-    } catch (err) {
-      console.error('Error deleting course:', err);
-      await fetchDashboardData();
-    }
+    apiFetch(`/api/courses/${encodeURIComponent(paramId)}?name=${qName}&code=${qCode}`, {
+      method: 'DELETE'
+    }).catch(() => null);
   };
 
   // Handlers for Trainers / Employees
@@ -1558,7 +1516,9 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTrainer)
-    }).catch(() => null);
+    })
+      .then(() => fetchDashboardData())
+      .catch(() => null);
   };
 
   const handleTrainerUpdated = (updatedTrainer) => {
@@ -1581,7 +1541,9 @@ export default function App() {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedTrainer)
-    }).catch(err => console.warn('Failed to update trainer on server:', err));
+    })
+      .then(() => fetchDashboardData())
+      .catch(err => console.warn('Failed to update trainer on server:', err));
   };
 
   const handleTrainerDeleted = (trainerId) => {
@@ -1760,53 +1722,11 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
-    if (entityType === 'course' || nType === 'course_assigned') {
-      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
-      handleTabChange(isTrainerUser ? 'batches' : 'courses');
-      if (meta.courseName || meta.courseCode) {
-        setGlobalSearch(meta.courseName || meta.courseCode);
-      }
-      return;
-    }
-
-    if (entityType === 'batch' || nType === 'batch_assigned' || nType === 'batch_full') {
-      handleTabChange('batches');
-      if (meta.batchName || meta.batchCode) {
-        setGlobalSearch(meta.batchName || meta.batchCode);
-      }
-      return;
-    }
-
-    if (entityType === 'student' || nType === 'student_enrolled' || nType === 'student_dropped') {
-      const matchedStu = (instituteData.students || []).find((s) => {
-        if (!s) return false;
-        if ((meta.studentId || notification.related_id) && String(s.id) === String(meta.studentId || notification.related_id)) return true;
-        if (meta.studentIdCode && s.studentId && s.studentId.toLowerCase() === String(meta.studentIdCode).toLowerCase()) return true;
-        if (meta.admissionNo && s.admissionNo && s.admissionNo.toLowerCase() === String(meta.admissionNo).toLowerCase()) return true;
-        if (inferredName && s.name && s.name.trim().toLowerCase() === inferredName.toLowerCase()) return true;
-        return false;
-      });
-      if (matchedStu) {
-        handleOpenStudentProfile(matchedStu);
-        handleTabChange('students');
-      } else {
-        setSelectedStudentForProfile(null);
-        handleTabChange('students');
-        if (meta.studentName || meta.studentIdCode || inferredName) {
-          setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);
-        }
-      }
-      return;
-    }
-
-    if (entityType === 'schedule' || nType === 'schedule') {
-      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
-      handleTabChange(isTrainerUser ? 'schedule' : 'trainers');
-      return;
-    }
-
-    if (entityType === 'demo' || ['demo', 'class', 'session'].includes(nType)) {
-      handleTabChange('demo-classes');
+    if (
+      authState.user?.role === 'trainer' &&
+      ['demo', 'batch', 'schedule', 'meeting'].includes(nType)
+    ) {
+      handleTabChange('schedule');
       return;
     }
 
@@ -2040,16 +1960,6 @@ export default function App() {
             trainers={instituteData.trainers}
           />
         );
-      case "demo-classes":
-        return (
-          <DemoClassesModule
-            leads={instituteData.recentLeads}
-            courses={instituteData.courses}
-            trainers={instituteData.trainers}
-            currentUser={authState.user}
-            onRefreshNotifications={fetchDashboardData}
-          />
-        );
       case "email-campaigns":
         return (
           <EmailCampaignsModule
@@ -2067,6 +1977,7 @@ export default function App() {
             admissions={instituteData.admissions}
             students={instituteData.students}
             trainers={instituteData.trainers}
+            userRole={authState.user?.role}
             onOpenNewBatch={() => {
               setBatchToEdit(null);
               setIsBatchModalOpen(true);
@@ -2095,13 +2006,6 @@ export default function App() {
             onTrainerCreated={handleTrainerCreated}
             onTrainerUpdated={handleTrainerUpdated}
             onTrainerDeleted={handleTrainerDeleted}
-          />
-        );
-      case 'schedule':
-        return (
-          <TrainerScheduleModule
-            trainers={instituteData.trainers || []}
-            currentUser={authState.user}
           />
         );
       case 'students': {
@@ -2172,6 +2076,23 @@ export default function App() {
           />
         );
       case 'account-settings':
+      case 'profile':
+        if (authState.user?.role === 'trainer') {
+          return (
+            <TrainerProfileModule
+              currentUser={authState.user}
+              onNavigate={handleTabChange}
+              onLogout={handleLogout}
+              onProfileUpdated={(updated) => {
+                setAuthState((prev) => ({
+                  ...prev,
+                  user: prev.user ? { ...prev.user, ...updated } : prev.user,
+                }));
+                fetchDashboardData();
+              }}
+            />
+          );
+        }
         return (
           <AccountSettingsModule
             currentUser={authState.user}
@@ -2179,6 +2100,44 @@ export default function App() {
             onLogout={handleLogout}
           />
         );
+      case 'schedule':
+        return (
+          <TrainerScheduleModule
+            currentUser={authState.user}
+            batches={instituteData.batches}
+            onNavigate={handleTabChange}
+          />
+        );
+      case 'demo-classes':
+      case 'leave-management': {
+        const isDemo = activeTab === 'demo-classes';
+        return (
+          <div className="p-6 md:p-8 max-w-4xl mx-auto">
+            <div className="bg-white rounded-xl border border-slate-200 p-8 shadow-2xs text-center space-y-3">
+              <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {isDemo ? '/trainer/demo-classes' : '/trainer/leave-management'}
+              </span>
+              <h2 className="text-xl font-bold text-slate-900">
+                {isDemo ? 'Demo Classes' : 'Leave Management'}
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {isDemo
+                  ? 'This Trainer Panel route is reserved for the dedicated Demo Classes module.'
+                  : 'This Trainer Panel route is reserved for the dedicated Leave Management module.'}
+              </p>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('schedule')}
+                  className="px-4 py-2 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
+                >
+                  Back to My Schedule
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
       default:
         return (
           <Dashboard
@@ -2274,7 +2233,10 @@ export default function App() {
     setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
-      if (PATH_TABS.has(tab)) {
+      if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
+        url.pathname = TRAINER_TAB_PATHS[tab];
+        url.searchParams.delete('tab');
+      } else if (PATH_TABS.has(tab)) {
         url.pathname = `/${tab}`;
         url.searchParams.delete('tab');
       } else {
@@ -2321,7 +2283,6 @@ export default function App() {
           data={instituteData}
           onNavigate={handleTabChange}
           onOpenNotificationRecord={handleOpenNotificationRecord}
-          currentUser={authState.user}
         />
 
         <BatchAlerts
@@ -2390,6 +2351,7 @@ export default function App() {
         }}
         batch={batchForCalendar}
         onReschedule={handleRescheduleClass}
+        readOnly={authState.user?.role === 'trainer'}
       />
 
       <AssignStudentsModal
@@ -2436,6 +2398,7 @@ export default function App() {
         isOpen={isUsersAdminOpen}
         onClose={() => setIsUsersAdminOpen(false)}
         currentUser={authState.user}
+        trainers={instituteData.trainers}
       />
     </div>
   );

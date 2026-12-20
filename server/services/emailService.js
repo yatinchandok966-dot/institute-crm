@@ -1222,3 +1222,178 @@ export async function sendBatchFullTrainerEmail({
     eventKey,
   });
 }
+
+export async function sendTrainerBatchAssignedEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  courseName = '',
+  startDate = '',
+  timing = '',
+  workingDays = '',
+  mode = '',
+  room = '',
+  batchId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeName = trainerName || 'Trainer';
+  const subject = `New Batch Assigned: ${batchName}${batchCode ? ` (${batchCode})` : ''}`;
+  const details = [
+    { label: 'Batch', value: batchName },
+    batchCode ? { label: 'Batch Code', value: batchCode } : null,
+    courseName ? { label: 'Course', value: courseName } : null,
+    startDate ? { label: 'Start Date', value: startDate } : null,
+    timing ? { label: 'Timing', value: timing } : null,
+    workingDays ? { label: 'Schedule Days', value: workingDays } : null,
+    mode || room ? { label: 'Mode / Location', value: [mode, room].filter(Boolean).join(' - ') } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    `You have been assigned to a new batch in EduPulse CRM: "${batchName}".`,
+    ...details.map((d) => `${d.label}: ${d.value}`),
+    '',
+    'This batch now appears in your My Schedule calendar.',
+  ].join('\n');
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>You have been assigned to a new training batch in <strong>EduPulse CRM</strong>. The sessions are now visible in your <strong>My Schedule</strong> view.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Batch Assignment',
+      bodyHtml,
+    }),
+    emailType: 'trainer_batch_assigned',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId,
+  });
+}
+
+export async function sendTrainerDemoScheduledEmail({
+  toEmail,
+  trainerName,
+  leadName,
+  interestedCourse = '',
+  counselorName = '',
+  demoDate = '',
+  timeSlot = '',
+  demoMode = 'Online',
+  locationOrLink = '',
+  interestLevel = 'Warm',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeName = trainerName || 'Trainer';
+  const subject = `Demo Class Scheduled: ${leadName}${interestedCourse ? ` - ${interestedCourse}` : ''}`;
+  const details = [
+    { label: 'Lead Name', value: leadName },
+    interestedCourse ? { label: 'Interested Course', value: interestedCourse } : null,
+    counselorName ? { label: 'Assigned Counsellor', value: counselorName } : null,
+    demoDate ? { label: 'Demo Date', value: demoDate } : null,
+    timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
+    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    interestLevel ? { label: 'Interest Level', value: interestLevel } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    `A new demo class has been scheduled for you by ${counselorName || 'Admissions Desk'}.`,
+    ...details.map((d) => `${d.label}: ${d.value}`),
+  ].join('\n');
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>A new demo class has been scheduled for you.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading: 'Demo Class Scheduled', bodyHtml }),
+    emailType: 'trainer_demo_scheduled',
+    relatedEntityType: 'demo',
+    relatedEntityId: demoId,
+  });
+}
+
+export async function sendLeadDemoScheduledEmail({
+  toEmail,
+  leadName,
+  interestedCourse = '',
+  trainerName = '',
+  counselorName = '',
+  demoDate = '',
+  timeSlot = '',
+  demoMode = 'Online',
+  locationOrLink = '',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid lead email provided' };
+  }
+
+  const safeName = leadName || 'Learner';
+  const subject = `Your Demo Class is Confirmed${interestedCourse ? ` - ${interestedCourse}` : ''}`;
+  const details = [
+    interestedCourse ? { label: 'Course', value: interestedCourse } : null,
+    trainerName ? { label: 'Faculty / Trainer', value: trainerName } : null,
+    demoDate ? { label: 'Date', value: demoDate } : null,
+    timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
+    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    counselorName ? { label: 'Counsellor', value: counselorName } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hi ${safeName},`,
+    '',
+    'Your live demo session at EduPulse Academy has been scheduled!',
+    ...details.map((d) => `${d.label}: ${d.value}`),
+  ].join('\n');
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+  const bodyHtml = `
+    <p>Hi <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>Your demo class at <strong>EduPulse Academy</strong> has been confirmed.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading: 'Demo Class Confirmation', bodyHtml }),
+    emailType: 'lead_demo_scheduled',
+    relatedEntityType: 'demo',
+    relatedEntityId: demoId,
+  });
+}

@@ -14,7 +14,7 @@ const isWorkingDay = (dateObj, workingDaysStr) => {
   return str.includes(currentDay.toLowerCase());
 };
 
-export default function BatchCalendarModal({ isOpen, onClose, batch, onReschedule }) {
+export default function BatchCalendarModal({ isOpen, onClose, batch, onReschedule, readOnly = false }) {
   const [selectedSession, setSelectedSession] = useState(null);
   const [newTime, setNewTime] = useState('');
   const [newRoom, setNewRoom] = useState('');
@@ -127,21 +127,23 @@ export default function BatchCalendarModal({ isOpen, onClose, batch, onReschedul
                   <div className="flex items-center gap-2">
                     {session.isCancelled && <span className="text-[10px] font-bold text-rose-600 bg-rose-100 px-2 py-1 rounded">Cancelled</span>}
                     {session.isRescheduled && !session.isCancelled && <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-1 rounded">Rescheduled</span>}
-                    <button 
-                      onClick={() => handleRescheduleClick(session)}
-                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors border border-transparent hover:border-indigo-200"
-                      title="Reschedule / Cancel Class"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                    </button>
+                    {!readOnly && (
+                      <button
+                        onClick={() => handleRescheduleClick(session)}
+                        className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors border border-transparent hover:border-indigo-200"
+                        title="Reschedule / Cancel Class"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))
             )}
           </div>
 
-          {/* Reschedule Panel (Shows when clicked) */}
-          {selectedSession && (
+          {/* Reschedule Panel (Shows when clicked, hidden in read-only mode) */}
+          {!readOnly && selectedSession && (
             <div className="w-72 bg-white rounded-xl border border-slate-200 shadow-sm p-4 h-fit sticky top-0 animate-in slide-in-from-right-4 duration-200">
               <div className="flex items-center justify-between mb-4">
                 <h4 className="text-xs font-bold text-slate-800">Manage Class</h4>

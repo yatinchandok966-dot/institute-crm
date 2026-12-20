@@ -39,6 +39,8 @@ export default function StudentProfile({
   batches = [],
 }) {
   const isDirector = (currentUser?.role || '').toLowerCase() === 'director';
+  const isTrainer = (currentUser?.role || '').toLowerCase() === 'trainer';
+  const canEdit = !isTrainer;
   const [activeSection, setActiveSection] = useState("Overview");
   const [student, setStudent] = useState(initialStudent);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -171,7 +173,7 @@ export default function StudentProfile({
     { name: "Personal", icon: User },
     { name: "Education", icon: GraduationCap },
     { name: "Enrolments", icon: BookOpen },
-    { name: "Financial", icon: Wallet },
+    ...(!isTrainer ? [{ name: "Financial", icon: Wallet }] : []),
     ...(isDirector ? [{ name: "Activity", icon: MessageSquare }] : []),
   ];
 
@@ -223,44 +225,46 @@ export default function StudentProfile({
 
   const renderOverview = () => (
     <div className="space-y-5">
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-slate-500 font-semibold">Total Fees</p>
-            <Wallet className="w-4 h-4 text-indigo-500" />
+      {/* Summary Cards (hidden for trainers — no fee/finance access) */}
+      {!isTrainer && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex justify-between items-center">
+              <p className="text-xs text-slate-500 font-semibold">Total Fees</p>
+              <Wallet className="w-4 h-4 text-indigo-500" />
+            </div>
+            <h3 className="text-xl font-bold text-slate-900 mt-3">
+              {formatCurrency(totalFee)}
+            </h3>
           </div>
-          <h3 className="text-xl font-bold text-slate-900 mt-3">
-            {formatCurrency(totalFee)}
-          </h3>
-        </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-slate-500 font-semibold">Amount Paid</p>
-            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex justify-between items-center">
+              <p className="text-xs text-slate-500 font-semibold">Amount Paid</p>
+              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            </div>
+            <h3 className="text-xl font-bold text-emerald-700 mt-3">
+              {formatCurrency(paidFee)}
+            </h3>
           </div>
-          <h3 className="text-xl font-bold text-emerald-700 mt-3">
-            {formatCurrency(paidFee)}
-          </h3>
-        </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-slate-500 font-semibold">Pending Fees</p>
-            <Clock className="w-4 h-4 text-amber-500" />
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex justify-between items-center">
+              <p className="text-xs text-slate-500 font-semibold">Pending Fees</p>
+              <Clock className="w-4 h-4 text-amber-500" />
+            </div>
+            <h3 className="text-xl font-bold text-amber-700 mt-3">
+              {formatCurrency(pendingFee)}
+            </h3>
           </div>
-          <h3 className="text-xl font-bold text-amber-700 mt-3">
-            {formatCurrency(pendingFee)}
-          </h3>
         </div>
-      </div>
+      )}
 
       {/* Profile Details */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <SectionCard
           title="Personal Information"
-          onEdit={() => setIsEditModalOpen(true)}
+          onEdit={canEdit ? () => setIsEditModalOpen(true) : undefined}
         >
           <DetailItem label="Full Name" value={student.name} icon={User} />
           <DetailItem label="Email Address" value={student.email} icon={Mail} />
@@ -276,7 +280,7 @@ export default function StudentProfile({
 
         <SectionCard
           title="Education Information"
-          onEdit={() => setIsEditModalOpen(true)}
+          onEdit={canEdit ? () => setIsEditModalOpen(true) : undefined}
         >
           <DetailItem
             label="Qualification"
@@ -317,10 +321,10 @@ export default function StudentProfile({
               >
                 <div>
                   <h4 className="font-bold text-sm text-slate-900">
-                    {showValue(item.course || item.courseName)}
+                    {showValue(item.course_name || item.course || item.courseName)}
                   </h4>
                   <p className="text-xs text-slate-500 mt-1">
-                    {showValue(item.batch || item.batchName)}
+                    {showValue(item.batch_name || item.batch || item.batchName)}
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
                     Trainer: {showValue(item.trainer || item.instructor)}
@@ -328,7 +332,7 @@ export default function StudentProfile({
                 </div>
 
                 <span className="text-xs font-bold px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 w-fit">
-                  {showValue(item.status)}
+                  {showValue(item.lifecycle_status || item.status)}
                 </span>
               </div>
             ))}
@@ -339,38 +343,40 @@ export default function StudentProfile({
         }
       </SectionCard>
 
-      {/* Fee Progress */}
-      <SectionCard title="Fee Payment Progress">
-        <div className="flex justify-between text-xs font-semibold mb-2">
-          <span className="text-slate-600">Payment completion</span>
-          <span className="text-indigo-700">
-            {Math.round(paymentPercentage)}%
-          </span>
-        </div>
+      {/* Fee Progress (hidden for trainers) */}
+      {!isTrainer && (
+        <SectionCard title="Fee Payment Progress">
+          <div className="flex justify-between text-xs font-semibold mb-2">
+            <span className="text-slate-600">Payment completion</span>
+            <span className="text-indigo-700">
+              {Math.round(paymentPercentage)}%
+            </span>
+          </div>
 
-        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-indigo-600 rounded-full transition-all"
-            style={{ width: `${paymentPercentage}%` }}
-          />
-        </div>
+          <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-indigo-600 rounded-full transition-all"
+              style={{ width: `${paymentPercentage}%` }}
+            />
+          </div>
 
-        <div className="flex justify-between text-xs mt-3">
-          <span className="text-emerald-700 font-semibold">
-            Paid: {formatCurrency(paidFee)}
-          </span>
-          <span className="text-amber-700 font-semibold">
-            Due: {formatCurrency(pendingFee)}
-          </span>
-        </div>
-      </SectionCard>
+          <div className="flex justify-between text-xs mt-3">
+            <span className="text-emerald-700 font-semibold">
+              Paid: {formatCurrency(paidFee)}
+            </span>
+            <span className="text-amber-700 font-semibold">
+              Due: {formatCurrency(pendingFee)}
+            </span>
+          </div>
+        </SectionCard>
+      )}
     </div>
   );
 
   const renderPersonal = () => (
     <SectionCard
       title="Personal Information"
-      onEdit={() => setIsEditModalOpen(true)}
+      onEdit={canEdit ? () => setIsEditModalOpen(true) : undefined}
     >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
         <DetailItem label="Student Name" value={student.name} />
@@ -393,7 +399,7 @@ export default function StudentProfile({
   const renderEducation = () => (
     <SectionCard
       title="Education Information"
-      onEdit={() => setIsEditModalOpen(true)}
+      onEdit={canEdit ? () => setIsEditModalOpen(true) : undefined}
     >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
         <DetailItem label="Qualification" value={student.qualification} />
@@ -407,7 +413,7 @@ export default function StudentProfile({
 
   const renderEnrolments = () => (
     <SectionCard title="Enrollment History & Lifecycle">
-      {onReEnrollStudent && (
+      {canEdit && onReEnrollStudent && (
         <div className="mb-4 flex justify-end">
           <button
             type="button"
@@ -451,11 +457,18 @@ export default function StudentProfile({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className={`grid grid-cols-1 ${isTrainer ? 'sm:grid-cols-2' : 'sm:grid-cols-4'} gap-3`}>
                   <DetailItem label="Enrolment Date" value={formatDob(item.enrollment_date || item.enrollmentDate)} />
-                  <DetailItem label="Original Fee" value={total != null ? formatCurrency(total) : null} />
-                  <DetailItem label="Paid Fee" value={paid != null ? formatCurrency(paid) : null} />
-                  <DetailItem label="Current Due" value={due != null ? formatCurrency(due) : null} />
+                  {isTrainer && (
+                    <DetailItem label="Trainer" value={item.trainer || item.instructor} />
+                  )}
+                  {!isTrainer && (
+                    <>
+                      <DetailItem label="Original Fee" value={total != null ? formatCurrency(total) : null} />
+                      <DetailItem label="Paid Fee" value={paid != null ? formatCurrency(paid) : null} />
+                      <DetailItem label="Current Due" value={due != null ? formatCurrency(due) : null} />
+                    </>
+                  )}
                 </div>
 
                 {isDirector && enrId && (
@@ -669,7 +682,7 @@ export default function StudentProfile({
       case "Enrolments":
         return renderEnrolments();
       case "Financial":
-        return renderFinancial();
+        return isTrainer ? renderOverview() : renderFinancial();
       case "Activity":
         return renderActivity();
       default:
@@ -717,14 +730,20 @@ export default function StudentProfile({
               {studentStatus}
             </span>
 
-            <button
-              onClick={() => setIsEditModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition-all cursor-pointer"
-              title="Edit Student Profile"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Edit Details</span>
-            </button>
+            {isTrainer ? (
+              <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                Read-Only View
+              </span>
+            ) : (
+              <button
+                onClick={() => setIsEditModalOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition-all cursor-pointer"
+                title="Edit Student Profile"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit Details</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -754,15 +773,17 @@ export default function StudentProfile({
       {/* Selected Section */}
       {renderSection()}
 
-      {/* Edit Student Modal */}
-      <EditStudentModal
-        isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
-        student={student}
-        onSave={handleStudentSaved}
-        courses={courses}
-        batches={batches}
-      />
+      {/* Edit Student Modal (admin/counselor only) */}
+      {canEdit && (
+        <EditStudentModal
+          isOpen={isEditModalOpen}
+          onClose={() => setIsEditModalOpen(false)}
+          student={student}
+          onSave={handleStudentSaved}
+          courses={courses}
+          batches={batches}
+        />
+      )}
 
       {isDirector && (
         <DropCourseModal

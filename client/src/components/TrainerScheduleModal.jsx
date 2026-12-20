@@ -1,89 +1,75 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
   Calendar,
   Clock,
   MapPin,
-  Plus,
   Trash2,
+  Layers,
   BookOpen,
-  CalendarDays,
-  User,
-  Check
 } from 'lucide-react';
+import { deriveScheduleSlotsFromBatches, parseTimeRangeMinutes } from '../utils/batchSchedule';
 
 const DAYS_OF_WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-
-const TIME_SLOTS = [
-  '08:00 AM - 10:00 AM',
-  '09:00 AM - 11:30 AM',
-  '10:00 AM - 12:30 PM',
-  '11:30 AM - 02:00 PM',
-  '02:00 PM - 04:30 PM',
-  '04:30 PM - 07:00 PM',
-  '06:00 PM - 08:30 PM',
-  '07:00 PM - 09:30 PM',
-  '10:00 AM - 01:00 PM (Weekend)',
-  '02:00 PM - 05:00 PM (Weekend)'
-];
 
 export default function TrainerScheduleModal({
   isOpen,
   onClose,
   trainer,
-  courses = [],
   batches = [],
-  onUpdateTrainerSchedule
+  onUpdateTrainerSchedule,
 }) {
-  const [scheduleSlots, setScheduleSlots] = useState(() => trainer?.schedule || []);
+  const [customSlots, setCustomSlots] = useState(() => trainer?.schedule || []);
   const [selectedDay, setSelectedDay] = useState('All');
 
-  // Update slots when trainer changes
   React.useEffect(() => {
     if (trainer) {
-      setScheduleSlots(trainer.schedule || []);
+      setCustomSlots(trainer.schedule || []);
     }
   }, [trainer]);
 
+  const assignedBatchObjects = useMemo(() => {
+    if (!trainer) return [];
+    const nameSet = new Set((trainer.assignedBatches || []).map((b) => String(b).trim().toLowerCase()));
+    return (batches || []).filter(
+      (b) =>
+        (b.trainerId != null && trainer.id != null && Number(b.trainerId) === Number(trainer.id)) ||
+        (b.name && nameSet.has(String(b.name).trim().toLowerCase()))
+    );
+  }, [trainer, batches]);
+
+  const derivedBatchSlots = useMemo(
+    () => deriveScheduleSlotsFromBatches(assignedBatchObjects),
+    [assignedBatchObjects]
+  );
+
+  // Use live batch-derived schedule when batches are linked; fall back to stored custom slots only for legacy unlinked slots
+  const effectiveSlots = useMemo(() => {
+    if (derivedBatchSlots.length > 0) {
+      const batchSlotKeys = new Set(derivedBatchSlots.map((s) => `${s.day}|${s.batch}`));
+      const extraLegacy = (customSlots || []).filter(
+        (s) => s.batch && !batchSlotKeys.has(`${s.day}|${s.batch}`)
+      );
+      return [...derivedBatchSlots, ...extraLegacy];
+    }
+    return customSlots || [];
+  }, [derivedBatchSlots, customSlots]);
+
   if (!isOpen || !trainer) return null;
 
-  const handleAddSlot = () => {
-    const newSlot = {
-      id: Date.now(),
-      day: selectedDay !== 'All' ? selectedDay : 'Monday',
-      time: '09:00 AM - 11:30 AM',
-      batch: '',
-      course: '',
-      room: '',
-      mode: 'Classroom'
-    };
-    const updated = [...scheduleSlots, newSlot];
-    setScheduleSlots(updated);
+  const handleRemoveLegacySlot = (slotId) => {
+    const updated = customSlots.filter((s) => s.id !== slotId);
+    setCustomSlots(updated);
     if (onUpdateTrainerSchedule) {
       onUpdateTrainerSchedule(trainer.id, updated);
     }
   };
 
-  const handleUpdateSlot = (slotId, field, value) => {
-    const updated = scheduleSlots.map(s => s.id === slotId ? { ...s, [field]: value } : s);
-    setScheduleSlots(updated);
-    if (onUpdateTrainerSchedule) {
-      onUpdateTrainerSchedule(trainer.id, updated);
-    }
-  };
-
-  const handleRemoveSlot = (slotId) => {
-    const updated = scheduleSlots.filter(s => s.id !== slotId);
-    setScheduleSlots(updated);
-    if (onUpdateTrainerSchedule) {
-      onUpdateTrainerSchedule(trainer.id, updated);
-    }
-  };
-
-  const filteredSlots = selectedDay === 'All'
-    ? scheduleSlots
-    : scheduleSlots.filter(s => s.day === selectedDay);
+  const filteredSlots =
+    selectedDay === 'All'
+      ? effectiveSlots
+      : effectiveSlots.filter((s) => s.day === selectedDay);
 
   const modalContent = (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150 overflow-y-auto">
@@ -101,7 +87,9 @@ export default function TrainerScheduleModal({
                   {trainer.employeeId}
                 </span>
               </div>
-              <p className="text-xs text-slate-500">{trainer.role} • {trainer.experience || 'Faculty'}</p>
+              <p className="text-xs text-slate-500">
+                {trainer.role} • Auto-synced from {assignedBatchObjects.length} assigned {assignedBatchObjects.length === 1 ? 'batch' : 'batches'}
+              </p>
             </div>
           </div>
           <button
@@ -123,10 +111,10 @@ export default function TrainerScheduleModal({
                 : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
             }`}
           >
-            All Days ({scheduleSlots.length})
+            All Days ({effectiveSlots.length})
           </button>
-          {DAYS_OF_WEEK.map(day => {
-            const count = scheduleSlots.filter(s => s.day === day).length;
+          {DAYS_OF_WEEK.map((day) => {
+            const count = effectiveSlots.filter((s) => s.day === day).length;
             const isSelected = selectedDay === day;
             return (
               <button
@@ -141,9 +129,11 @@ export default function TrainerScheduleModal({
               >
                 <span>{day.slice(0, 3)}</span>
                 {count > 0 && (
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                    isSelected ? 'bg-indigo-700 text-white' : 'bg-slate-100 text-slate-600'
-                  }`}>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                      isSelected ? 'bg-indigo-700 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
                     {count}
                   </span>
                 )}
@@ -154,89 +144,85 @@ export default function TrainerScheduleModal({
 
         {/* Schedule List */}
         <div className="p-6 overflow-y-auto space-y-3">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-xs font-bold text-slate-700">
-              {selectedDay === 'All' ? 'All Assigned Class Sessions' : `${selectedDay} Classes`}
-            </span>
-            <button
-              type="button"
-              onClick={handleAddSlot}
-              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg text-xs transition-colors border border-indigo-200 inline-flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Class Session</span>
-            </button>
-          </div>
+          {assignedBatchObjects.length > 0 && (
+            <div className="flex items-center justify-between text-[11px] bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2 text-indigo-800 font-medium">
+              <span>Schedules are automatically pulled from the trainer&rsquo;s assigned batches.</span>
+              <span className="font-bold">{assignedBatchObjects.length} Active</span>
+            </div>
+          )}
 
           {filteredSlots.length === 0 ? (
             <div className="py-10 text-center text-slate-400 space-y-2">
               <Calendar className="w-8 h-8 text-slate-300 mx-auto" />
               <p className="font-semibold text-slate-600 text-xs">No class sessions scheduled for this day</p>
-              <p className="text-[11px] text-slate-400">Click &ldquo;Add Class Session&rdquo; above to assign a timetable slot.</p>
+              <p className="text-[11px] text-slate-400">
+                Assign a batch to this trainer in Edit Profile or Batches to populate their timetable automatically.
+              </p>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredSlots.map((slot) => (
-                <div
-                  key={slot.id}
-                  className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-5 gap-2 items-center"
-                >
-                  <div>
-                    <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Day</label>
-                    <select
-                      value={slot.day}
-                      onChange={(e) => handleUpdateSlot(slot.id, 'day', e.target.value)}
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
-                      {DAYS_OF_WEEK.map(d => <option key={d} value={d}>{d}</option>)}
-                    </select>
-                  </div>
+              {filteredSlots.map((slot) => {
+                const isBatchDerived = Boolean(slot.batchId);
+                const displayTime = parseTimeRangeMinutes(slot.time)?.displayTime || slot.time;
+                return (
+                  <div
+                    key={slot.id}
+                    className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold">
+                          {slot.day}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-900">
+                          <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                          {displayTime}
+                        </span>
+                        {slot.batchCode && (
+                          <span className="text-[10px] font-mono font-bold text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200">
+                            {slot.batchCode}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                          <Layers className="w-3.5 h-3.5 text-slate-400" />
+                          {slot.batch || 'Batch Session'}
+                        </span>
+                        {slot.course && (
+                          <span className="inline-flex items-center gap-1 text-[11px]">
+                            <BookOpen className="w-3 h-3 text-slate-400" />
+                            {slot.course}
+                          </span>
+                        )}
+                        {(slot.mode || slot.room) && (
+                          <span className="inline-flex items-center gap-1 text-[11px]">
+                            <MapPin className="w-3 h-3 text-slate-400" />
+                            {[slot.mode, slot.room].filter(Boolean).join(' - ')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-                  <div>
-                    <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Time Slot</label>
-                    <select
-                      value={slot.time || '09:00 AM - 11:30 AM'}
-                      onChange={(e) => handleUpdateSlot(slot.id, 'time', e.target.value)}
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
-                      {TIME_SLOTS.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isBatchDerived ? (
+                        <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          Batch Synced
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLegacySlot(slot.id)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-transparent hover:border-rose-200"
+                          title="Remove Legacy Slot"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-
-                  <div>
-                    <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Batch / Course</label>
-                    <input
-                      type="text"
-                      value={slot.batch || ''}
-                      onChange={(e) => handleUpdateSlot(slot.id, 'batch', e.target.value)}
-                      placeholder="Batch / Course"
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Room / Lab</label>
-                    <input
-                      type="text"
-                      value={slot.room || ''}
-                      onChange={(e) => handleUpdateSlot(slot.id, 'room', e.target.value)}
-                      placeholder="Room / Lab"
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-end pt-2 sm:pt-0">
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSlot(slot.id)}
-                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-transparent hover:border-rose-200"
-                      title="Remove Slot"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -244,7 +230,7 @@ export default function TrainerScheduleModal({
         {/* Footer */}
         <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between shrink-0">
           <span className="text-xs text-slate-500 font-medium">
-            Total active timetable commitments: <strong className="text-slate-800">{scheduleSlots.length} sessions/week</strong>
+            Total weekly sessions: <strong className="text-slate-800">{effectiveSlots.length} sessions/week</strong>
           </span>
           <button
             type="button"
@@ -258,7 +244,5 @@ export default function TrainerScheduleModal({
     </div>
   );
 
-  return typeof document !== 'undefined'
-    ? createPortal(modalContent, document.body)
-    : null;
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : null;
 }

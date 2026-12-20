@@ -1,25 +1,90 @@
-import React, { useState, useEffect } from 'react';
-import { X, UserPlus, Shield, RefreshCw, CheckCircle2, Ban, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  UserPlus,
+  Shield,
+  RefreshCw,
+  CheckCircle2,
+  Ban,
+  AlertCircle,
+  Sparkles,
+  Eye,
+  EyeOff,
+  Link2,
+} from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
-export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
+function inferAccountRoleFromStaff(staff) {
+  if (!staff) return 'counselor';
+  const roleStr = String(staff.role || '').toLowerCase();
+  const deptStr = String(staff.department || '').toLowerCase();
+  if (roleStr.includes('director') || deptStr.includes('director')) return 'director';
+  if (roleStr.includes('counsel') || deptStr.includes('counsel')) return 'counselor';
+  return 'trainer';
+}
+
+function formatStaffRoleLabel(staff) {
+  const inferred = inferAccountRoleFromStaff(staff);
+  if (inferred === 'director') return 'Director';
+  if (inferred === 'counselor') return 'Counselor';
+  return 'Trainer';
+}
+
+function generateTempPassword(length = 12) {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%';
+  const all = upper + lower + digits + symbols;
+  const pick = (pool) => pool[Math.floor(Math.random() * pool.length)];
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < length) {
+    chars.push(pick(all));
+  }
+  return chars.sort(() => Math.random() - 0.5).join('');
+}
+
+const INITIAL_FORM = {
+  staffKey: '',
+  name: '',
+  email: '',
+  password: '',
+  role: 'counselor',
+  trainer_id: null,
+};
+
+export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers = [] }) {
   const [users, setUsers] = useState([]);
+  const [staffDirectory, setStaffDirectory] = useState(() => (Array.isArray(trainers) ? trainers : []));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'counselor' });
+  const [successMsg, setSuccessMsg] = useState('');
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadUsers = async () => {
+  const loadData = async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await apiFetch('/api/admin/users');
-      const data = await res.json().catch(() => []);
-      if (!res.ok) {
-        setError(data.error || 'Failed to load staff users');
+      const [usersRes, trainersRes] = await Promise.all([
+        apiFetch('/api/admin/users'),
+        apiFetch('/api/trainers').catch(() => null),
+      ]);
+
+      const usersData = await usersRes.json().catch(() => []);
+      if (!usersRes.ok) {
+        setError(usersData.error || 'Failed to load staff users');
         return;
       }
-      setUsers(Array.isArray(data) ? data : []);
+      setUsers(Array.isArray(usersData) ? usersData : []);
+
+      if (trainersRes && trainersRes.ok) {
+        const trainersData = await trainersRes.json().catch(() => null);
+        if (trainersData?.success && Array.isArray(trainersData.data)) {
+          setStaffDirectory(trainersData.data);
+        }
+      }
     } catch {
       setError('Network error loading staff users');
     } finally {
@@ -28,30 +93,111 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
   };
 
   useEffect(() => {
+    if (Array.isArray(trainers) && trainers.length > 0 && staffDirectory.length === 0) {
+      setStaffDirectory(trainers);
+    }
+  }, [trainers, staffDirectory.length]);
+
+  useEffect(() => {
     if (isOpen) {
-      setForm({ name: '', email: '', password: '', role: 'counselor' });
-      loadUsers();
+      setSuccessMsg('');
+      setForm(INITIAL_FORM);
+      loadData();
     }
   }, [isOpen]);
 
+  const staffOptions = useMemo(() => {
+    const existingEmails = new Set(users.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean));
+    const existingTrainerIds = new Set(users.map((u) => Number(u.trainer_id)).filter(Boolean));
+
+    return (staffDirectory || []).map((staff) => {
+      const emailLower = String(staff.email || '').trim().toLowerCase();
+      const hasAccount =
+        (staff.id && existingTrainerIds.has(Number(staff.id))) ||
+        (emailLower && existingEmails.has(emailLower));
+      const inferredRole = inferAccountRoleFromStaff(staff);
+      return {
+        ...staff,
+        inferredRole,
+        roleLabel: formatStaffRoleLabel(staff),
+        hasAccount,
+      };
+    });
+  }, [staffDirectory, users]);
+
+  const selectedStaff = useMemo(() => {
+    if (!form.staffKey || form.staffKey === '__manual__') return null;
+    return staffOptions.find((s) => String(s.id) === String(form.staffKey)) || null;
+  }, [form.staffKey, staffOptions]);
+
   if (!isOpen) return null;
+
+  const handleStaffSelectChange = (value) => {
+    setError('');
+    setSuccessMsg('');
+
+    if (!value || value === '__manual__') {
+      setForm((prev) => ({
+        ...prev,
+        staffKey: value,
+        name: '',
+        email: '',
+        role: value === '__manual__' ? prev.role : 'director',
+        trainer_id: null,
+      }));
+      return;
+    }
+
+    const picked = staffOptions.find((s) => String(s.id) === String(value));
+    if (!picked) return;
+
+    const inferredRole = picked.inferredRole || 'trainer';
+    setForm((prev) => ({
+      ...prev,
+      staffKey: String(picked.id),
+      name: picked.name || '',
+      email: picked.email || '',
+      role: inferredRole,
+      trainer_id: inferredRole === 'trainer' && picked.id ? Number(picked.id) : null,
+    }));
+  };
+
+  const handleRoleSelectChange = (newRole) => {
+    setForm((prev) => ({
+      ...prev,
+      role: newRole,
+      trainer_id:
+        newRole === 'trainer' && selectedStaff?.id
+          ? Number(selectedStaff.id)
+          : null,
+    }));
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
     setSubmitting(true);
     setError('');
+    setSuccessMsg('');
     try {
+      const payload = {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        password: form.password,
+        role: form.role,
+        trainer_id: form.role === 'trainer' ? (form.trainer_id || null) : null,
+      };
       const res = await apiFetch('/api/admin/users', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || 'Could not create user');
         return;
       }
-      setForm({ name: '', email: '', password: '', role: 'counselor' });
-      await loadUsers();
+      setForm(INITIAL_FORM);
+      setSuccessMsg(`Account created for ${data.name} (${data.role}).`);
+      await loadData();
     } catch {
       setError('Network error creating user');
     } finally {
@@ -70,21 +216,35 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
       setError(data.error || 'Could not update user status');
       return;
     }
-    await loadUsers();
+    await loadData();
   };
 
   const handleRoleChange = async (user, role) => {
     setError('');
+    let matchedTrainerId = user.trainer_id ?? null;
+    if (role === 'trainer' && !matchedTrainerId) {
+      const emailLower = String(user.email || '').trim().toLowerCase();
+      const nameLower = String(user.name || '').trim().toLowerCase();
+      const match = staffDirectory.find(
+        (s) =>
+          (emailLower && String(s.email || '').trim().toLowerCase() === emailLower) ||
+          (nameLower && String(s.name || '').trim().toLowerCase() === nameLower)
+      );
+      if (match?.id) matchedTrainerId = Number(match.id);
+    }
     const res = await apiFetch(`/api/admin/users/${user.id}`, {
       method: 'PUT',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({
+        role,
+        ...(role === 'trainer' && matchedTrainerId ? { trainer_id: matchedTrainerId } : {}),
+      }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       setError(data.error || 'Could not update user role');
       return;
     }
-    await loadUsers();
+    await loadData();
   };
 
   const handleResetMfa = async (user) => {
@@ -97,7 +257,7 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
       setError(data.error || 'Could not reset MFA');
       return;
     }
-    await loadUsers();
+    await loadData();
   };
 
   return (
@@ -107,7 +267,7 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
           <div className="flex items-center gap-2.5">
             <Shield className="w-5 h-5 text-indigo-600" />
             <div>
-              <h2 className="text-base font-bold text-slate-900">Staff Access & Roles</h2>
+              <h2 className="text-base font-bold text-slate-900">Staff Access &amp; Roles</h2>
               <p className="text-xs text-slate-500">Create accounts, assign roles, and manage MFA</p>
             </div>
           </div>
@@ -124,64 +284,142 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
             </div>
           )}
 
-          <form onSubmit={handleCreate} autoComplete="off" className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-            <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-              <UserPlus className="w-4 h-4 text-indigo-600" />
-              Add New Staff Member
+          {successMsg && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{successMsg}</span>
             </div>
+          )}
+
+          <form onSubmit={handleCreate} className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                <UserPlus className="w-4 h-4 text-indigo-600" />
+                Add New Staff Member
+              </div>
+              {form.role === 'trainer' && form.trainer_id && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <Link2 className="w-3 h-3" />
+                  Linked to Trainer #{form.trainer_id}
+                </span>
+              )}
+            </div>
+
+            {/* Staff Directory Quick-Fill Dropdown */}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-slate-600">
+                Select Staff / Faculty from Directory (auto-fills Name, Email &amp; Role)
+              </label>
+              <select
+                value={form.staffKey}
+                onChange={(e) => handleStaffSelectChange(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">-- Choose a Trainer / Counselor to autofill --</option>
+                {staffOptions.map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.name} — {s.roleLabel}
+                    {s.employeeId ? ` (${s.employeeId})` : ''}
+                    {s.email ? ` • ${s.email}` : ' • No email'}
+                    {s.hasAccount ? ' [Account Exists]' : ''}
+                  </option>
+                ))}
+                <option value="__manual__">+ Custom / Manual Entry (e.g. New Director or Staff)</option>
+              </select>
+              {selectedStaff && selectedStaff.hasAccount && (
+                <p className="text-[11px] text-amber-700 font-medium">
+                  Note: A CRM login account already exists for {selectedStaff.name}.
+                </p>
+              )}
+              {selectedStaff && !selectedStaff.email && (
+                <p className="text-[11px] text-slate-500">
+                  No email is stored in the directory for {selectedStaff.name} — please enter an email address below.
+                </p>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                name="staff_full_name_new"
-                autoComplete="off"
-                required
-                placeholder="Full Name"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
-              />
-              <input
-                type="email"
-                name="staff_email_new"
-                autoComplete="off"
-                readOnly
-                onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
-                required
-                placeholder="Email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
-              />
-              <input
-                type="password"
-                name="staff_password_new"
-                autoComplete="new-password"
-                readOnly
-                onFocus={(e) => e.currentTarget.removeAttribute('readonly')}
-                required
-                minLength={10}
-                placeholder="Temporary Password (min 10 chars)"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
-              />
-              <div className="flex gap-2">
-                <select
-                  value={form.role}
-                  onChange={(e) => setForm({ ...form, role: e.target.value })}
-                  className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
-                >
-                  <option value="counselor">Counselor</option>
-                  <option value="trainer">Trainer</option>
-                  <option value="director">Director</option>
-                </select>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold"
-                >
-                  {submitting ? 'Adding...' : 'Add'}
-                </button>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Email</label>
+                <input
+                  type="email"
+                  required
+                  placeholder="Email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Temporary Password</label>
+                <div className="flex gap-1.5">
+                  <div className="relative flex-1">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={10}
+                      placeholder="Min 10 characters"
+                      value={form.password}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      className="w-full px-3 py-2 pr-8 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      title={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm((prev) => ({ ...prev, password: generateTempPassword() }));
+                      setShowPassword(true);
+                    }}
+                    className="px-2.5 py-2 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0"
+                    title="Generate strong temporary password"
+                  >
+                    <Sparkles className="w-3 h-3 text-indigo-600" />
+                    Generate
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Role</label>
+                <div className="flex gap-2">
+                  <select
+                    value={form.role}
+                    onChange={(e) => handleRoleSelectChange(e.target.value)}
+                    className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="counselor">Counselor</option>
+                    <option value="trainer">Trainer</option>
+                    <option value="director">Director</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold disabled:opacity-60"
+                  >
+                    {submitting ? 'Adding...' : 'Add'}
+                  </button>
+                </div>
               </div>
             </div>
           </form>
@@ -208,7 +446,14 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser }) {
                     return (
                       <tr key={u.id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5">
-                          <div className="font-semibold text-slate-800">{u.name} {isSelf && '(You)'}</div>
+                          <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                            <span>{u.name} {isSelf && '(You)'}</span>
+                            {u.role === 'trainer' && u.trainer_id && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Trainer #{u.trainer_id}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-slate-500">{u.email}</div>
                         </td>
                         <td className="px-4 py-2.5">
