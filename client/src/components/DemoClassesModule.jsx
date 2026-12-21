@@ -297,6 +297,11 @@ export default function DemoClassesModule({
     [demoClasses]
   );
 
+  const rescheduleRequestDemos = useMemo(
+    () => demoClasses.filter((d) => Boolean(d.rescheduleRequested)),
+    [demoClasses]
+  );
+
   const openScheduleModal = (existing = null) => {
     setFormConflictError('');
     if (existing) {
@@ -819,6 +824,9 @@ export default function DemoClassesModule({
           { id: 'list', label: `Demo Schedule (${filteredDemos.length})`, icon: Presentation },
           { id: 'calendar', label: 'Demo Calendar & Trainer Availability', icon: Calendar },
           { id: 'feedbacks', label: `Feedbacks (${feedbackDemos.length})`, icon: MessageSquare },
+          ...(!isTrainer
+            ? [{ id: 'reschedules', label: `Reschedule Requests (${rescheduleRequestDemos.length})`, icon: Clock }]
+            : []),
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -1238,6 +1246,88 @@ export default function DemoClassesModule({
                           className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold"
                         >
                           Edit Feedback
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 4: RESCHEDULE REQUESTS (Admin & Counsellor) */}
+      {subTab === 'reschedules' && !isTrainer && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-800 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-600" />
+            <span>Trainer Reschedule Requests ({rescheduleRequestDemos.length})</span>
+          </div>
+          {rescheduleRequestDemos.length === 0 ? (
+            <p className="p-8 text-center text-xs text-slate-400">
+              No pending trainer reschedule requests.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">Demo ID &amp; Lead</th>
+                    <th className="px-4 py-3">Trainer &amp; Counsellor</th>
+                    <th className="px-4 py-3">Current Schedule</th>
+                    <th className="px-4 py-3">Requested New Schedule</th>
+                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rescheduleRequestDemos.map((d) => (
+                    <tr key={d.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                            {d.demoCode}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${DEMO_STATUS_BADGES[d.demoStatus] || DEMO_STATUS_BADGES.Scheduled}`}>
+                            {d.demoStatus}
+                          </span>
+                        </div>
+                        <div className="font-bold text-slate-900 mt-1">{d.leadName}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{d.interestedCourse || 'General'}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-[11px]">
+                          <span className="text-slate-400">Trainer:</span> <strong className="text-slate-900">{d.trainerName}</strong>
+                        </div>
+                        <div className="text-[11px] mt-0.5">
+                          <span className="text-slate-400">Counsellor:</span> <span className="font-semibold text-slate-700">{d.assignedCounsellor}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-slate-800">{d.demoDate || '—'}</div>
+                        <div className="text-[10px] text-slate-500">{d.startTime || '—'} – {d.endTime || '—'}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[11px]">
+                          {d.rescheduleRequestedDate || '—'} {d.rescheduleRequestedTime || ''}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 max-w-[260px]">
+                        <p className="text-slate-700 whitespace-pre-wrap">{d.rescheduleRequestReason || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openScheduleModal({
+                            ...d,
+                            demoDate: d.rescheduleRequestedDate || d.demoDate,
+                            startTime: d.rescheduleRequestedTime || d.startTime,
+                            demoStatus: 'Rescheduled',
+                          })}
+                          className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold"
+                        >
+                          Reschedule
                         </button>
                       </td>
                     </tr>
