@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarDays,
   Clock,
@@ -727,8 +728,8 @@ export default function TrainerRequestsModule({ currentUser }) {
       )}
 
       {/* MODAL: Apply for Leave */}
-      {showLeaveModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6">
+      {showLeaveModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[110] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
               <div>
@@ -969,12 +970,13 @@ export default function TrainerRequestsModule({ currentUser }) {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL: New Batch Transfer Request */}
-      {showTransferModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+      {showTransferModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[110] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
@@ -1117,12 +1119,13 @@ export default function TrainerRequestsModule({ currentUser }) {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL: View Request Details */}
-      {viewingItem && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+      {viewingItem && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[110] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
@@ -1240,7 +1243,8 @@ export default function TrainerRequestsModule({ currentUser }) {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
