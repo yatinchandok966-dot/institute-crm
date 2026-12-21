@@ -906,7 +906,6 @@ export default function DemoClassesModule({
                   <tr>
                     <th className="px-4 py-3">Demo ID &amp; Lead</th>
                     <th className="px-4 py-3">Trainer &amp; Counsellor</th>
-                    <th className="px-4 py-3">Attendance &amp; Interest</th>
                     <th className="px-4 py-3">Feedback &amp; Follow-Up</th>
                     <th className="px-4 py-3">Admission</th>
                     <th className="px-4 py-3 text-right">Actions</th>
@@ -915,11 +914,11 @@ export default function DemoClassesModule({
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400">Loading demo classes...</td>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">Loading demo classes...</td>
                     </tr>
                   ) : paginatedDemos.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
                         {isTrainer
                           ? 'No demo classes assigned to you yet.'
                           : 'No demo classes match your filters.'}
@@ -957,28 +956,6 @@ export default function DemoClassesModule({
                               Reschedule Req: {d.rescheduleRequestedDate} {d.rescheduleRequestedTime}
                             </div>
                           )}
-                        </td>
-                        <td className="px-4 py-3 space-y-1.5">
-                          <div>
-                            <select
-                              value={d.attendanceStatus || 'Pending'}
-                              onChange={(e) => handleMarkAttendance(d.id, e.target.value)}
-                              className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer ${ATTENDANCE_BADGES[d.attendanceStatus] || ATTENDANCE_BADGES.Pending}`}
-                            >
-                              <option value="Pending">Attendance: Pending</option>
-                              <option value="Present">Present</option>
-                              <option value="Absent">Absent</option>
-                              <option value="Late">Late</option>
-                            </select>
-                          </div>
-                          <div>
-                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${INTEREST_BADGES[d.interestLevel] || INTEREST_BADGES.Warm}`}>
-                              {d.interestLevel === 'Hot' && <Flame className="w-3 h-3" />}
-                              {d.interestLevel === 'Warm' && <Sun className="w-3 h-3" />}
-                              {d.interestLevel === 'Cold' && <Snowflake className="w-3 h-3" />}
-                              {d.interestLevel}
-                            </span>
-                          </div>
                         </td>
                         <td className="px-4 py-3 max-w-[220px]">
                           {d.trainerFeedback ? (
