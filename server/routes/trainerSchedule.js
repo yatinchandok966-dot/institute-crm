@@ -625,73 +625,85 @@ const updateTrainerProfileSchema = z.object({
 });
 
 let requestsTablesEnsured = false;
+let requestsTablesPromise = null;
 
 async function ensureRequestsTables() {
   if (requestsTablesEnsured) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS trainer_profile_requests (
-      id BIGSERIAL PRIMARY KEY,
-      trainer_id INTEGER NOT NULL,
-      requested_by_user_id INTEGER,
-      payload JSONB NOT NULL,
-      status TEXT NOT NULL DEFAULT 'Pending',
-      reviewed_by INTEGER,
-      reviewed_at TIMESTAMPTZ,
-      admin_note TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS trainer_leave_requests (
-      id BIGSERIAL PRIMARY KEY,
-      trainer_id INTEGER NOT NULL,
-      trainer_name TEXT DEFAULT '',
-      leave_type TEXT NOT NULL DEFAULT 'Casual',
-      start_date DATE NOT NULL,
-      end_date DATE NOT NULL,
-      total_days INTEGER NOT NULL,
-      reason TEXT NOT NULL,
-      affected_batch_id INTEGER,
-      affected_batch_name TEXT DEFAULT '',
-      cover_note TEXT DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'Pending',
-      applied_on DATE NOT NULL DEFAULT CURRENT_DATE,
-      reviewed_by INTEGER,
-      reviewed_at TIMESTAMPTZ,
-      admin_note TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-    await pool.query(`
-    ALTER TABLE trainer_leave_requests
-      ADD COLUMN IF NOT EXISTS affected_scope TEXT NOT NULL DEFAULT 'All',
-      ADD COLUMN IF NOT EXISTS affected_batch_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS affected_batch_names JSONB NOT NULL DEFAULT '[]'::jsonb,
-      ADD COLUMN IF NOT EXISTS unavailability_details TEXT NOT NULL DEFAULT '';
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS trainer_batch_transfer_requests (
-      id BIGSERIAL PRIMARY KEY,
-      trainer_id INTEGER NOT NULL,
-      trainer_name TEXT DEFAULT '',
-      student_id INTEGER NOT NULL,
-      student_name TEXT NOT NULL,
-      current_batch_id INTEGER,
-      current_batch_name TEXT DEFAULT '',
-      requested_batch_id INTEGER NOT NULL,
-      requested_batch_name TEXT DEFAULT '',
-      reason TEXT NOT NULL,
-      requested_date DATE NOT NULL DEFAULT CURRENT_DATE,
-      approval_status TEXT NOT NULL DEFAULT 'Pending',
-      reviewed_by INTEGER,
-      reviewed_at TIMESTAMPTZ,
-      admin_note TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-  requestsTablesEnsured = true;
+  if (requestsTablesPromise) return requestsTablesPromise;
+  requestsTablesPromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS trainer_profile_requests (
+          id BIGSERIAL PRIMARY KEY,
+          trainer_id INTEGER NOT NULL,
+          requested_by_user_id INTEGER,
+          payload JSONB NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Pending',
+          reviewed_by INTEGER,
+          reviewed_at TIMESTAMPTZ,
+          admin_note TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS trainer_leave_requests (
+          id BIGSERIAL PRIMARY KEY,
+          trainer_id INTEGER NOT NULL,
+          trainer_name TEXT DEFAULT '',
+          leave_type TEXT NOT NULL DEFAULT 'Casual',
+          start_date DATE NOT NULL,
+          end_date DATE NOT NULL,
+          total_days INTEGER NOT NULL,
+          reason TEXT NOT NULL,
+          affected_batch_id INTEGER,
+          affected_batch_name TEXT DEFAULT '',
+          cover_note TEXT DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'Pending',
+          applied_on DATE NOT NULL DEFAULT CURRENT_DATE,
+          reviewed_by INTEGER,
+          reviewed_at TIMESTAMPTZ,
+          admin_note TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS trainer_batch_transfer_requests (
+          id BIGSERIAL PRIMARY KEY,
+          trainer_id INTEGER NOT NULL,
+          trainer_name TEXT DEFAULT '',
+          student_id INTEGER NOT NULL,
+          student_name TEXT NOT NULL,
+          current_batch_id INTEGER,
+          current_batch_name TEXT DEFAULT '',
+          requested_batch_id INTEGER NOT NULL,
+          requested_batch_name TEXT DEFAULT '',
+          reason TEXT NOT NULL,
+          requested_date DATE NOT NULL DEFAULT CURRENT_DATE,
+          approval_status TEXT NOT NULL DEFAULT 'Pending',
+          reviewed_by INTEGER,
+          reviewed_at TIMESTAMPTZ,
+          admin_note TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      const colCheck = await pool.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'trainer_leave_requests'
+           AND column_name IN ('affected_scope', 'affected_batch_ids', 'affected_batch_names', 'unavailability_details')`
+      );
+      if (colCheck.rows.length < 4) {
+        await pool.query(`
+          ALTER TABLE trainer_leave_requests
+            ADD COLUMN IF NOT EXISTS affected_scope TEXT NOT NULL DEFAULT 'All',
+            ADD COLUMN IF NOT EXISTS affected_batch_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS affected_batch_names JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS unavailability_details TEXT NOT NULL DEFAULT '';
+        `);
+      }
+      requestsTablesEnsured = true;
+    } finally {
+      requestsTablesPromise = null;
+    }
+  })();
+  return requestsTablesPromise;
 }
 
 function formatLeaveRequestRow(r) {
@@ -1143,132 +1155,129 @@ trainerScheduleRouter.get('/requests', async (req, res) => {
       });
     }
 
-    const trainerRes = await dbQuery(
-      req,
-      'SELECT id, name, assigned_batches FROM trainers WHERE id = $1 LIMIT 1',
-      [effectiveTrainerId]
-    );
-    const trainerName = trainerRes.rows[0]?.name || req.user?.name || 'Trainer';
-    const assignedBatchNames = Array.isArray(trainerRes.rows[0]?.assigned_batches)
-      ? trainerRes.rows[0].assigned_batches
-      : [];
-    const lowerNames = Array.from(
-      new Set(assignedBatchNames.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))
-    );
+    const runWithSingleClient = async (fn) =>
+      req?.user ? withDbContext(req.user, fn) : fn(pool);
 
-    const [leaveRes, transferRes, myBatchesRes, availableBatchesRes, studentsRes, approvedDaysRes] =
-      await Promise.all([
-        dbQuery(
-          req,
-          `SELECT * FROM trainer_leave_requests
-           WHERE trainer_id = $1
-           ORDER BY created_at DESC, id DESC`,
-          [effectiveTrainerId]
-        ),
-        dbQuery(
-          req,
-          `SELECT * FROM trainer_batch_transfer_requests
-           WHERE trainer_id = $1
-           ORDER BY created_at DESC, id DESC`,
-          [effectiveTrainerId]
-        ),
-        dbQuery(
-          req,
-          `SELECT b.id, b.batch_code, b.batch_name, b.status, c.name AS course_name
-           FROM batches b
-           LEFT JOIN courses c ON b.course_id = c.id
-           WHERE b.deleted_at IS NULL
-             AND (
-               b.trainer_id = $1
-               OR (CARDINALITY($2::text[]) > 0 AND LOWER(TRIM(b.batch_name)) = ANY($2::text[]))
-             )
-           ORDER BY b.id ASC`,
-          [effectiveTrainerId, lowerNames]
-        ),
-        dbQuery(
-          req,
-          `SELECT b.id, b.batch_code, b.batch_name, b.status, c.name AS course_name
-           FROM batches b
-           LEFT JOIN courses c ON b.course_id = c.id
-           WHERE b.deleted_at IS NULL
-             AND LOWER(COALESCE(b.status, 'ongoing')) NOT IN ('completed', 'cancelled')
-           ORDER BY b.id ASC`
-        ),
-        dbQuery(
-          req,
-          `SELECT s.id,
-                  TRIM(CONCAT_WS(' ', s.first_name, s.last_name)) AS student_name,
-                  e.batch_id,
-                  b.batch_name,
-                  c.name AS course_name
-           FROM enrollments e
-           JOIN students s ON s.id = e.student_id
-           JOIN batches b ON b.id = e.batch_id
-           LEFT JOIN courses c ON c.id = e.course_id
-           WHERE e.deleted_at IS NULL
-             AND s.deleted_at IS NULL
-             AND COALESCE(e.lifecycle_status, 'Active') IN ('Active', 'On Hold')
-             AND b.deleted_at IS NULL
-             AND (
-               b.trainer_id = $1
-               OR (CARDINALITY($2::text[]) > 0 AND LOWER(TRIM(b.batch_name)) = ANY($2::text[]))
-             )
-           ORDER BY s.first_name ASC, s.id ASC`,
-          [effectiveTrainerId, lowerNames]
-        ),
-        dbQuery(
-          req,
-          `SELECT COALESCE(SUM(total_days), 0)::int AS approved_days
-           FROM trainer_leave_requests
-           WHERE trainer_id = $1
-             AND status = 'Approved'
-             AND EXTRACT(YEAR FROM start_date) = EXTRACT(YEAR FROM CURRENT_DATE)`,
-          [effectiveTrainerId]
-        ),
-      ]);
+    const payload = await runWithSingleClient(async (client) => {
+      const trainerRes = await client.query(
+        'SELECT id, name, assigned_batches FROM trainers WHERE id = $1 LIMIT 1',
+        [effectiveTrainerId]
+      );
+      const trainerName = trainerRes.rows[0]?.name || req.user?.name || 'Trainer';
+      const assignedBatchNames = Array.isArray(trainerRes.rows[0]?.assigned_batches)
+        ? trainerRes.rows[0].assigned_batches
+        : [];
+      const lowerNames = Array.from(
+        new Set(assignedBatchNames.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))
+      );
 
-    const totalAllocation = 12;
-    const usedDays = Number(approvedDaysRes.rows[0]?.approved_days || 0);
-    const leaveBalance = Math.max(0, totalAllocation - usedDays);
+      const leaveRes = await client.query(
+        `SELECT * FROM trainer_leave_requests
+         WHERE trainer_id = $1
+         ORDER BY created_at DESC, id DESC`,
+        [effectiveTrainerId]
+      );
+      const transferRes = await client.query(
+        `SELECT * FROM trainer_batch_transfer_requests
+         WHERE trainer_id = $1
+         ORDER BY created_at DESC, id DESC`,
+        [effectiveTrainerId]
+      );
+      const myBatchesRes = await client.query(
+        `SELECT b.id, b.batch_code, b.batch_name, b.status, c.name AS course_name
+         FROM batches b
+         LEFT JOIN courses c ON b.course_id = c.id
+         WHERE b.deleted_at IS NULL
+           AND (
+             b.trainer_id = $1
+             OR (CARDINALITY($2::text[]) > 0 AND LOWER(TRIM(b.batch_name)) = ANY($2::text[]))
+           )
+         ORDER BY b.id ASC`,
+        [effectiveTrainerId, lowerNames]
+      );
+      const availableBatchesRes = await client.query(
+        `SELECT b.id, b.batch_code, b.batch_name, b.status, c.name AS course_name
+         FROM batches b
+         LEFT JOIN courses c ON b.course_id = c.id
+         WHERE b.deleted_at IS NULL
+           AND LOWER(COALESCE(b.status, 'ongoing')) NOT IN ('completed', 'cancelled')
+         ORDER BY b.id ASC`
+      );
+      const studentsRes = await client.query(
+        `SELECT s.id,
+                TRIM(CONCAT_WS(' ', s.first_name, s.last_name)) AS student_name,
+                e.batch_id,
+                b.batch_name,
+                c.name AS course_name
+         FROM enrollments e
+         JOIN students s ON s.id = e.student_id
+         JOIN batches b ON b.id = e.batch_id
+         LEFT JOIN courses c ON c.id = e.course_id
+         WHERE e.deleted_at IS NULL
+           AND s.deleted_at IS NULL
+           AND COALESCE(e.lifecycle_status, 'Active') IN ('Active', 'On Hold')
+           AND b.deleted_at IS NULL
+           AND (
+             b.trainer_id = $1
+             OR (CARDINALITY($2::text[]) > 0 AND LOWER(TRIM(b.batch_name)) = ANY($2::text[]))
+           )
+         ORDER BY s.first_name ASC, s.id ASC`,
+        [effectiveTrainerId, lowerNames]
+      );
+      const approvedDaysRes = await client.query(
+        `SELECT COALESCE(SUM(total_days), 0)::int AS approved_days
+         FROM trainer_leave_requests
+         WHERE trainer_id = $1
+           AND status = 'Approved'
+           AND EXTRACT(YEAR FROM start_date) = EXTRACT(YEAR FROM CURRENT_DATE)`,
+        [effectiveTrainerId]
+      );
 
-    const myBatches = myBatchesRes.rows.map((b) => ({
-      id: b.id,
-      batchCode: b.batch_code || `BATCH-${String(b.id).padStart(3, '0')}`,
-      name: b.batch_name,
-      course: b.course_name || '',
-      status: b.status || 'Ongoing',
-    }));
+      const totalAllocation = 12;
+      const usedDays = Number(approvedDaysRes.rows[0]?.approved_days || 0);
+      const leaveBalance = Math.max(0, totalAllocation - usedDays);
 
-    const availableBatches = availableBatchesRes.rows.map((b) => ({
-      id: b.id,
-      batchCode: b.batch_code || `BATCH-${String(b.id).padStart(3, '0')}`,
-      name: b.batch_name,
-      course: b.course_name || '',
-      status: b.status || 'Ongoing',
-    }));
+      const myBatches = myBatchesRes.rows.map((b) => ({
+        id: b.id,
+        batchCode: b.batch_code || `BATCH-${String(b.id).padStart(3, '0')}`,
+        name: b.batch_name,
+        course: b.course_name || '',
+        status: b.status || 'Ongoing',
+      }));
 
-    const myStudents = studentsRes.rows.map((s) => ({
-      id: s.id,
-      name: s.student_name || 'Student',
-      batchId: s.batch_id,
-      batchName: s.batch_name || 'No Batch',
-      currentBatch: s.batch_name || 'No Batch',
-      course: s.course_name || '',
-    }));
+      const availableBatches = availableBatchesRes.rows.map((b) => ({
+        id: b.id,
+        batchCode: b.batch_code || `BATCH-${String(b.id).padStart(3, '0')}`,
+        name: b.batch_name,
+        course: b.course_name || '',
+        status: b.status || 'Ongoing',
+      }));
 
-    return res.json({
-      success: true,
-      today: todayYMD,
-      trainerName,
-      leaveBalance,
-      leaveRequests: leaveRes.rows.map(formatLeaveRequestRow),
-      transferRequests: transferRes.rows.map(formatTransferRequestRow),
-      myBatches,
-      myStudents,
-      availableBatches,
+      const myStudents = studentsRes.rows.map((s) => ({
+        id: s.id,
+        name: s.student_name || 'Student',
+        batchId: s.batch_id,
+        batchName: s.batch_name || 'No Batch',
+        currentBatch: s.batch_name || 'No Batch',
+        course: s.course_name || '',
+      }));
+
+      return {
+        success: true,
+        today: todayYMD,
+        trainerName,
+        leaveBalance,
+        leaveRequests: leaveRes.rows.map(formatLeaveRequestRow),
+        transferRequests: transferRes.rows.map(formatTransferRequestRow),
+        myBatches,
+        myStudents,
+        availableBatches,
+      };
     });
+
+    return res.json(payload);
   } catch (err) {
-    console.error('Error fetching trainer requests:', err.message);
+    console.error('Error fetching trainer requests:', err);
     return res.status(500).json({ success: false, error: 'Failed to load requests' });
   }
 });
