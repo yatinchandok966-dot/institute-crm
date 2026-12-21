@@ -6,7 +6,71 @@ import { intIdParamSchema, validateBody, validateParams } from '../middleware/va
 import { recordAudit } from '../utils/audit.js';
 import { ensureDemoTables, resolveEffectiveTrainerId } from '../utils/demoTables.js';
 import { createNotification } from '../notificationHelper.js';
-import { sendDemoLifecycleEmail, isDeliverableEmail } from '../services/emailService.js';
+import { sendDemoLifecycleEmail, sendTrainerDemoScheduledEmail, isDeliverableEmail } from '../services/emailService.js';
+
+async function notifyTrainerAboutDemo({ demoClass, eventType = 'assigned', endTime12h = '' }) {
+  try {
+    let trainerRow = null;
+    if (demoClass.trainerId) {
+      const tr = await pool.query('SELECT id, name, email FROM trainers WHERE id = $1 LIMIT 1', [
+        demoClass.trainerId,
+      ]);
+      trainerRow = tr.rows[0] || null;
+    } else if (demoClass.trainerName && demoClass.trainerName !== 'Unassigned') {
+      const tr = await pool.query(
+        'SELECT id, name, email FROM trainers WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1',
+        [demoClass.trainerName]
+      );
+      trainerRow = tr.rows[0] || null;
+    }
+    const resolvedTrainerId = trainerRow?.id || demoClass.trainerId || null;
+    if (!resolvedTrainerId) return;
+
+    const titleMap = {
+      assigned: `New Demo Assigned: ${demoClass.leadName} (${demoClass.demoCode})`,
+      reassigned: `Demo Assigned to You: ${demoClass.leadName} (${demoClass.demoCode})`,
+      rescheduled: `Demo Rescheduled: ${demoClass.leadName} (${demoClass.demoCode})`,
+      cancelled: `Demo Cancelled: ${demoClass.leadName} (${demoClass.demoCode})`,
+    };
+
+    await createNotification({
+      type: 'demo_assigned',
+      title: titleMap[eventType] || titleMap.assigned,
+      description: `${demoClass.interestedCourse || 'Course Demo'} on ${demoClass.demoDate} at ${demoClass.demoTime} • Counsellor: ${demoClass.assignedCounsellor}`,
+      category: 'Demo Classes',
+      related_id: demoClass.id,
+      entity_type: 'demo_class',
+      event_key: `trainer_demo_${eventType}:${demoClass.id}:${resolvedTrainerId}:${demoClass.demoDate}:${demoClass.startTime}`,
+      metadata: {
+        targetRole: 'trainer',
+        trainerId: String(resolvedTrainerId),
+        trainerName: trainerRow?.name || demoClass.trainerName,
+        demoId: demoClass.id,
+        demoCode: demoClass.demoCode,
+        leadId: demoClass.leadId,
+        assignedCounsellor: demoClass.assignedCounsellor,
+      },
+    }).catch(() => null);
+
+    if (eventType !== 'cancelled' && isDeliverableEmail(trainerRow?.email)) {
+      await sendTrainerDemoScheduledEmail({
+        toEmail: trainerRow.email,
+        trainerName: trainerRow.name || demoClass.trainerName,
+        leadName: demoClass.leadName,
+        interestedCourse: demoClass.interestedCourse,
+        counselorName: demoClass.assignedCounsellor,
+        demoDate: demoClass.demoDate,
+        timeSlot: endTime12h ? `${demoClass.demoTime} - ${endTime12h}` : demoClass.demoTime,
+        demoMode: demoClass.demoMode,
+        locationOrLink: demoClass.meetingLocation || [demoClass.classroom, demoClass.branch].filter(Boolean).join(', '),
+        interestLevel: demoClass.interestLevel,
+        demoId: demoClass.id,
+      }).catch(() => null);
+    }
+  } catch {
+    // non-fatal
+  }
+}
 
 const demoClassesRouter = express.Router();
 
@@ -673,6 +737,12 @@ demoClassesRouter.post(
         },
       }).catch(() => null);
 
+      await notifyTrainerAboutDemo({
+        demoClass,
+        eventType: 'assigned',
+        endTime12h: formatMinutes12h(win.endMin),
+      });
+
       // Brevo Confirmation Email
       if (isDeliverableEmail(demoClass.leadEmail)) {
         await sendDemoLifecycleEmail({
@@ -1226,6 +1296,14 @@ demoClassesRouter.put(
             : `Demo updated (Status: ${demoClass.demoStatus}, Admission: ${demoClass.admissionStatus}).`;
 
       await logDemoActivity(id, actionType, req.user, detailSummary);
+
+      if (actionType === 'reassigned' || actionType === 'rescheduled' || actionType === 'cancelled') {
+        await notifyTrainerAboutDemo({
+          demoClass,
+          eventType: actionType,
+          endTime12h: formatMinutes12h(win.endMin),
+        });
+      }
 
       if ((isCancelledNow || isRescheduledNow) && isDeliverableEmail(demoClass.leadEmail)) {
         await sendDemoLifecycleEmail({

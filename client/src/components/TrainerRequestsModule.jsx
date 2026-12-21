@@ -728,9 +728,9 @@ export default function TrainerRequestsModule({ currentUser }) {
 
       {/* MODAL: Apply for Leave */}
       {showLeaveModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900">Apply for Leave</h3>
                 <p className="text-xs text-slate-500">
@@ -746,7 +746,8 @@ export default function TrainerRequestsModule({ currentUser }) {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitLeave} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleSubmitLeave} className="flex flex-col flex-1 min-h-0 text-xs">
+              <div className="p-5 space-y-3.5 overflow-y-auto flex-1">
               {leaveError && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -811,7 +812,7 @@ export default function TrainerRequestsModule({ currentUser }) {
                   Reason <span className="text-rose-500">*</span>
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   required
                   value={leaveForm.reason}
                   onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
@@ -942,7 +943,9 @@ export default function TrainerRequestsModule({ currentUser }) {
                 />
               </div>
 
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowLeaveModal(false)}
