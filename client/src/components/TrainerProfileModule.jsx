@@ -27,6 +27,8 @@ import {
   Loader2,
   LogOut,
   Trash2,
+  Send,
+  ArrowLeft,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -83,7 +85,13 @@ export default function TrainerProfileModule({
   onProfileUpdated,
   onLogout,
 }) {
-  const [activeTab, setActiveTab] = useState('personal'); // 'personal' | 'academics' | 'security'
+  const urlResetToken =
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('resetToken') ||
+         new URLSearchParams(window.location.search).get('token') ||
+         '')
+      : '';
+  const [activeTab, setActiveTab] = useState(urlResetToken ? 'security' : 'personal'); // 'personal' | 'academics' | 'security'
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -121,6 +129,19 @@ export default function TrainerProfileModule({
   const [pwError, setPwError] = useState('');
   const [pwSuccess, setPwSuccess] = useState('');
 
+  // Forgot password (email verification + reset link via Brevo)
+  const [isForgotMode, setIsForgotMode] = useState(Boolean(urlResetToken));
+  const [resetEmail, setResetEmail] = useState(currentUser?.email || '');
+  const [resetTokenSent, setResetTokenSent] = useState(false);
+  const [resetToken, setResetToken] = useState(urlResetToken);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetNew, setShowResetNew] = useState(false);
+  const [sendingToken, setSendingToken] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState('');
+
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => {
@@ -153,6 +174,7 @@ export default function TrainerProfileModule({
       }
       setProfile(json.profile);
       populateFormFromProfile(json.profile);
+      if (json.profile.email) setResetEmail(json.profile.email);
       setPendingProfileRequest(json.pendingProfileRequest || null);
     } catch (err) {
       setLoadError(err.message || 'Unable to load your profile right now.');
@@ -351,6 +373,85 @@ export default function TrainerProfileModule({
       setPwError('Network error while updating password.');
     } finally {
       setPwSubmitting(false);
+    }
+  };
+
+  const handleSendResetToken = async (e) => {
+    e.preventDefault();
+    setForgotError('');
+    setForgotSuccess('');
+
+    const targetEmail = String(resetEmail || profile?.email || currentUser?.email || '').trim();
+    if (!targetEmail) {
+      setForgotError('Please enter your email address.');
+      return;
+    }
+
+    try {
+      setSendingToken(true);
+      const res = await apiFetch('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ email: targetEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setForgotError(data?.error || 'Failed to send reset token.');
+        return;
+      }
+      setResetTokenSent(true);
+      setResetToken('');
+      setForgotSuccess(`Reset token sent to ${targetEmail} via Brevo email. Check your inbox.`);
+    } catch {
+      setForgotError('Network error while sending reset token.');
+    } finally {
+      setSendingToken(false);
+    }
+  };
+
+  const handleResetPasswordWithToken = async (e) => {
+    e.preventDefault();
+    setForgotError('');
+    setForgotSuccess('');
+
+    if (!resetToken.trim()) {
+      setForgotError('Please enter the reset token from your email.');
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setForgotError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setForgotError('New password and confirm password do not match.');
+      return;
+    }
+
+    try {
+      setResettingPassword(true);
+      const res = await apiFetch('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({ token: resetToken.trim(), newPassword: resetNewPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setForgotError(data?.error || 'Invalid or expired reset token.');
+        return;
+      }
+      setForgotSuccess('Password reset successfully! You can now use your new password.');
+      setResetToken('');
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      showToast('Password reset successfully', 'success');
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('resetToken');
+        url.searchParams.delete('token');
+        window.history.replaceState({}, '', url);
+      }
+    } catch {
+      setForgotError('Network error while resetting password.');
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -1048,17 +1149,23 @@ export default function TrainerProfileModule({
         </div>
       )}
 
-      {/* TAB 3: Security (Change Password) */}
+      {/* TAB 3: Security (Change Password / Forgot Password) */}
       {activeTab === 'security' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-6 max-w-xl space-y-5">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-6 w-full space-y-5">
           <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-100">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-[#4F46E5] flex items-center justify-center">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-200 text-[#4F46E5] flex items-center justify-center shrink-0">
                 <KeyRound className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Change Password</h3>
-                <p className="text-xs text-slate-500">Keep your EduPulse Trainer account secure.</p>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {isForgotMode ? 'Reset Password via Email' : 'Change Password'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isForgotMode
+                    ? 'Verify your email via Brevo to receive a reset token'
+                    : 'Keep your EduPulse Trainer account secure.'}
+                </p>
               </div>
             </div>
 
@@ -1066,7 +1173,7 @@ export default function TrainerProfileModule({
               <button
                 type="button"
                 onClick={onLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition-colors shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -1074,96 +1181,231 @@ export default function TrainerProfileModule({
             )}
           </div>
 
-          {pwError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{pwError}</span>
-            </div>
-          )}
+          {!isForgotMode ? (
+            <form onSubmit={handleChangePassword} className="space-y-4 text-xs">
+              {pwError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{pwError}</span>
+                </div>
+              )}
 
-          {pwSuccess && (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{pwSuccess}</span>
-            </div>
-          )}
+              {pwSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{pwSuccess}</span>
+                </div>
+              )}
 
-          <form onSubmit={handleChangePassword} className="space-y-4 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Current Password</label>
-              <div className="relative">
-                <input
-                  type={showCurrentPw ? 'text' : 'password'}
-                  required
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  Current Password <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type={showCurrentPw ? 'text' : 'password'}
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPw((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                    aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                  >
+                    {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    New Password <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNewPw ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPw((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                    >
+                      {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    Confirm New Password <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPw ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPw((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      aria-label={showConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                    >
+                      {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-1 space-y-2.5">
+                <button
+                  type="submit"
+                  disabled={pwSubmitting}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {pwSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  <span>{pwSubmitting ? 'Updating Password...' : 'Update Password'}</span>
+                </button>
+
                 <button
                   type="button"
-                  onClick={() => setShowCurrentPw((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  onClick={() => {
+                    setIsForgotMode(true);
+                    setForgotError('');
+                    setForgotSuccess('');
+                    setResetEmail(profile?.email || currentUser?.email || '');
+                  }}
+                  className="w-full text-center text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 py-1"
                 >
-                  {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  Forgot current password? Verify email &amp; reset
                 </button>
               </div>
-            </div>
+            </form>
+          ) : (
+            <div className="space-y-4 text-xs">
+              {forgotError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{forgotError}</span>
+                </div>
+              )}
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">New Password</label>
-              <div className="relative">
-                <input
-                  type={showNewPw ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              {forgotSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center gap-2 font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{forgotSuccess}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSendResetToken} className="space-y-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    Registered Email <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    readOnly
+                    value={resetEmail}
+                    placeholder="your.email@domain.com"
+                    className="w-full h-10 px-3 bg-slate-100 border border-slate-300 rounded-lg text-slate-600 cursor-not-allowed focus:outline-none"
+                  />
+                </div>
                 <button
-                  type="button"
-                  onClick={() => setShowNewPw((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  type="submit"
+                  disabled={sendingToken}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg flex items-center justify-center gap-2 disabled:opacity-50"
                 >
-                  {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {sendingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>{resetTokenSent ? 'Resend Verification Email' : 'Send Verification Email'}</span>
                 </button>
-              </div>
-            </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  We&apos;ll send an email via Brevo. Click <strong>&ldquo;Yes, it&apos;s me — Reset Password&rdquo;</strong> in your inbox to set a new password.
+                </p>
+              </form>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Confirm New Password</label>
-              <div className="relative">
-                <input
-                  type={showConfirmPw ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
-                  className="w-full px-3 py-2 pr-9 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPw((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
+              {resetToken && (
+                <form onSubmit={handleResetPasswordWithToken} className="space-y-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      New Password <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showResetNew ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="w-full h-10 pl-3 pr-10 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetNew((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      >
+                        {showResetNew ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
 
-            <div className="pt-2">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      Confirm New Password <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{resettingPassword ? 'Resetting Password...' : 'Set New Password'}</span>
+                  </button>
+                </form>
+              )}
+
               <button
-                type="submit"
-                disabled={pwSubmitting}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white font-bold shadow-xs transition-colors disabled:opacity-60"
+                type="button"
+                onClick={() => {
+                  setIsForgotMode(false);
+                  setForgotError('');
+                  setForgotSuccess('');
+                }}
+                className="w-full flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-500 hover:text-slate-700 py-1"
               >
-                {pwSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
-                <span>{pwSubmitting ? 'Updating...' : 'Update Password'}</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Change Password
               </button>
             </div>
-          </form>
+          )}
         </div>
       )}
     </div>
