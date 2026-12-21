@@ -186,11 +186,7 @@ export default function NewTrainerModal({
       const emailLower = String(u.email || '').trim().toLowerCase();
       const nameLower = String(u.name || '').trim().toLowerCase();
       const roleRaw = String(u.role || '').toLowerCase();
-      const roleLabel = roleRaw === 'director'
-        ? 'Director'
-        : roleRaw === 'counselor'
-          ? 'Counselor'
-          : 'Trainer';
+      const roleLabel = roleRaw === 'director' ? 'Director' : 'Trainer';
       const hasProfile =
         (u.trainer_id && existingIds.has(Number(u.trainer_id))) ||
         (emailLower && existingEmails.has(emailLower)) ||
@@ -199,8 +195,8 @@ export default function NewTrainerModal({
       return {
         ...u,
         roleLabel,
-        mappedRole: roleRaw === 'counselor' ? 'Admission Counsellor' : 'Technical Trainer',
-        mappedDept: roleRaw === 'counselor' ? 'Counseling & Admissions' : 'Academic Faculty',
+        mappedRole: 'Technical Trainer',
+        mappedDept: 'Academic Faculty',
         hasProfile
       };
     });
@@ -411,7 +407,7 @@ export default function NewTrainerModal({
                   onChange={(e) => handleExistingStaffSelect(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
-                  <option value="">-- Choose an existing Trainer / Counselor / Staff account --</option>
+                  <option value="">-- Choose an existing Trainer / Staff account --</option>
                   {staffUserOptions.map((u) => (
                     <option key={u.id} value={String(u.id)}>
                       {u.name} — {u.roleLabel}
@@ -469,24 +465,21 @@ export default function NewTrainerModal({
                   <label className="block font-semibold text-slate-700">
                     Designation / Role <span className="text-rose-500">*</span>
                   </label>
-                  <span className="text-[10px] text-indigo-600 font-bold">Trainer or Counsellor</span>
+                  <span className="text-[10px] text-indigo-600 font-bold">Technical Trainer</span>
                 </div>
                 <div className="space-y-1.5">
                   <select
                     value={formData.role}
                     onChange={(e) => {
-                      const selectedRole = e.target.value;
-                      const isCounselor = selectedRole === 'Admission Counsellor';
                       setFormData(prev => ({
                         ...prev,
-                        role: selectedRole,
-                        department: isCounselor ? 'Counseling & Admissions' : 'Academic Faculty'
+                        role: e.target.value,
+                        department: 'Academic Faculty'
                       }));
                     }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="Technical Trainer">Technical Trainer</option>
-                    <option value="Admission Counsellor">Admission Counsellor</option>
                   </select>
                 </div>
               </div>
@@ -502,7 +495,6 @@ export default function NewTrainerModal({
                 >
                   <option value="Academic Faculty">Academic Faculty</option>
                   <option value="Technical Training">Technical Training</option>
-                  <option value="Counseling & Admissions">Counseling & Admissions</option>
                 </select>
               </div>
 

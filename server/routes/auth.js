@@ -668,13 +668,13 @@ const createUserSchema = z.object({
   email: z.string().trim().email().max(150),
   name: z.string().trim().min(2).max(120),
   password: z.string().min(10).max(200),
-  role: z.enum(['director', 'counselor', 'trainer']),
+  role: z.enum(['director', 'trainer']),
   trainer_id: z.number().int().positive().nullable().optional(),
 });
 
 const updateUserSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
-  role: z.enum(['director', 'counselor', 'trainer']).optional(),
+  role: z.enum(['director', 'trainer']).optional(),
   is_active: z.boolean().optional(),
   trainer_id: z.number().int().positive().nullable().optional(),
 });
@@ -720,7 +720,7 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
     const passwordHash = await hashPassword(password);
     const created = await withDbContext(req.user, async (client) => {
       let resolvedTrainerId = trainer_id;
-      if ((role === 'trainer' || role === 'counselor') && resolvedTrainerId == null) {
+      if (role === 'trainer' && resolvedTrainerId == null) {
         const tMatch = await client.query(
           `SELECT id FROM trainers
            WHERE LOWER(TRIM(COALESCE(email, ''))) = $1
@@ -747,8 +747,8 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
             Number(countRes.rows[0]?.max_id || 0)
           ) + 1;
           const empId = `${empPrefix}${String(nextNum).padStart(3, '0')}`;
-          const mappedRole = role === 'counselor' ? 'Admission Counsellor' : 'Technical Trainer';
-          const mappedDept = role === 'counselor' ? 'Counseling & Admissions' : 'Academic Faculty';
+          const mappedRole = 'Technical Trainer';
+          const mappedDept = 'Academic Faculty';
           const joiningDate = new Date().toISOString().split('T')[0];
 
           const newTrainerRes = await client.query(

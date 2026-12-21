@@ -232,11 +232,6 @@ export default function TrainersModule({
             <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
               {trainers.length} Total Faculty
             </span>
-            {stats.counselors > 0 && (
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                {stats.counselors} Counsellors
-              </span>
-            )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
             Manage employee profiles, skills and expertise, assigned courses, batch allocations, and class schedules.
@@ -247,10 +242,10 @@ export default function TrainersModule({
           <button
             onClick={handleOpenAddTrainer}
             className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors"
-            title="Add a new Counsellor or Trainer"
+            title="Add a new Trainer"
           >
             <UserPlus className="w-4 h-4" />
-            <span>+ Add Counsellor & Trainer</span>
+            <span>+ Add Trainer</span>
           </button>
         </div>
       </div>
@@ -355,10 +350,10 @@ export default function TrainersModule({
 
         {/* Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100">
-          {/* Counsellor / Staff Filter Dropdown */}
+          {/* Staff Filter Dropdown */}
           <div>
             <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-              Counsellor / Staff Filter
+              Staff Filter
             </label>
             <select
               value={counselorFilter}
@@ -366,11 +361,7 @@ export default function TrainersModule({
               className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
             >
               <option value="All">All Staff ({trainers.length})</option>
-              <option value="only_counselors">Only Admission Counsellors ({stats.counselors})</option>
-              <option value="only_trainers">Only Technical Trainers ({stats.trainersCount})</option>
-              {uniqueCounselorsList.map(c => (
-                <option key={c} value={c}>{c} (Counsellor)</option>
-              ))}
+              <option value="only_trainers">Technical Trainers ({stats.trainersCount})</option>
             </select>
           </div>
 
