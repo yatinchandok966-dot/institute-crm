@@ -274,6 +274,53 @@ export default function NewTrainerModal({
     formData.assignedBatches.includes(b.name)
   );
 
+  // A batch already assigned to ANOTHER trainer must not be selectable.
+const isBatchOwnedByCurrentTrainer = (b) => {
+  if (!isEditMode || !trainerToEdit) return false;
+  if (b.trainerId != null && trainerToEdit.id != null &&
+      Number(b.trainerId) === Number(trainerToEdit.id)) return true;
+  const instructor = String(b.instructor || '').trim().toLowerCase();
+  const myName = String(trainerToEdit.name || '').trim().toLowerCase();
+  return Boolean(instructor && myName && instructor === myName);
+};
+
+const isBatchAssignedToAnotherTrainer = (b) => {
+  if (isBatchOwnedByCurrentTrainer(b)) return false;
+
+  const myId = isEditMode && trainerToEdit ? Number(trainerToEdit.id) : null;
+  const myName = isEditMode ? String(trainerToEdit?.name || '').trim().toLowerCase() : '';
+
+  // 1) Batch record itself has trainerId pointing to someone else
+  if (b.trainerId != null && Number(b.trainerId) !== myId) return true;
+
+  // 2) Batch record has instructor name of someone else
+  const instructor = String(b.instructor || '').trim().toLowerCase();
+  if (instructor && instructor !== myName) return true;
+
+  // 3) Cross-check existing trainers' assignedBatches
+  const takenByOther = (existingTrainers || []).some((t) => {
+    if (myId != null && Number(t.id) === myId) return false;
+    if (myName && String(t.name || '').trim().toLowerCase() === myName) return false;
+    const list = Array.isArray(t.assignedBatches) ? t.assignedBatches : [];
+    return list.some((ab) => {
+      if (typeof ab === 'string') {
+        return ab.trim().toLowerCase() === String(b.name || '').trim().toLowerCase();
+      }
+      return ab && (
+        (ab.id != null && b.id != null && Number(ab.id) === Number(b.id)) ||
+        String(ab.name || '').trim().toLowerCase() === String(b.name || '').trim().toLowerCase()
+      );
+    });
+  });
+  return takenByOther;
+};
+
+// Only free batches + current trainer's own batches are shown
+const selectableBatches = (batches || []).filter(
+  (b) => !isBatchAssignedToAnotherTrainer(b)
+);
+const hiddenAssignedCount = (batches || []).length - selectableBatches.length;
+
   // Toggle assigned batch with overlap check + automatic schedule sync
   const handleToggleBatch = (batchName) => {
     const exists = formData.assignedBatches.includes(batchName);
@@ -747,10 +794,14 @@ export default function NewTrainerModal({
                       </span>
                     </span>
                     <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                      {batches.length === 0 ? (
-                        <p className="text-[11px] text-slate-400 italic">No batches created yet in Batches module.</p>
+                      {selectableBatches.length === 0 ? (
+                         <p className="text-[11px] text-slate-400 italic">
+    {batches.length === 0
+      ? 'No batches created yet in Batches module.'
+      : 'All batches are already assigned to other trainers.'}
+  </p>
                       ) : (
-                        batches.map((b) => {
+                        selectableBatches.map((b) => {
                           const isChecked = formData.assignedBatches.includes(b.name);
                           const conflict = !isChecked ? findBatchOverlapConflict(b, selectedBatchObjects) : null;
                           const isBlocked = Boolean(conflict);
