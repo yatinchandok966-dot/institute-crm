@@ -2391,9 +2391,45 @@ app.get('/api/courses', async (req, res) => {
   }
 });
 
+async function assignCourseToTrainer(req, { trainerId, trainerName, courseName }) {
+  const cName = String(courseName || '').trim();
+  if (!cName) return;
+  const parsedId = trainerId !== undefined && trainerId !== null && String(trainerId).trim() !== ''
+    ? parseInt(String(trainerId), 10)
+    : NaN;
+  const cleanName = String(trainerName || '').trim();
+  if (Number.isNaN(parsedId) && (!cleanName || cleanName.toLowerCase() === 'unassigned')) return;
+
+  const tRes = !Number.isNaN(parsedId)
+    ? await dbQuery(req, `SELECT id, assigned_courses FROM trainers WHERE id = $1 LIMIT 1`, [parsedId])
+    : await dbQuery(req, `SELECT id, assigned_courses FROM trainers WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`, [cleanName]);
+
+  const trainerRow = tRes.rows[0];
+  if (!trainerRow) return;
+
+  let existing = [];
+  if (Array.isArray(trainerRow.assigned_courses)) {
+    existing = trainerRow.assigned_courses;
+  } else if (typeof trainerRow.assigned_courses === 'string') {
+    try { existing = JSON.parse(trainerRow.assigned_courses) || []; } catch { existing = []; }
+  }
+
+  const alreadyHas = existing.some(
+    (c) => String(c || '').trim().toLowerCase() === cName.toLowerCase()
+  );
+  if (!alreadyHas) {
+    const updated = [...existing, cName];
+    await dbQuery(
+      req,
+      `UPDATE trainers SET assigned_courses = $1::jsonb WHERE id = $2`,
+      [JSON.stringify(updated), trainerRow.id]
+    );
+  }
+}
+
 app.post('/api/courses', async (req, res) => {
   try {
-    const { name, code, category, durationWeeks, fee, description } = req.body;
+    const { name, code, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
     if (!name) {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
@@ -2406,6 +2442,7 @@ app.post('/api/courses', async (req, res) => {
       [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '']
     );
     const r = result.rows[0];
+    await assignCourseToTrainer(req, { trainerId, trainerName, courseName: r.name });
     res.status(201).json({
       success: true,
       course: {
@@ -2415,7 +2452,9 @@ app.post('/api/courses', async (req, res) => {
         category: r.category,
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
-        description: r.description
+        description: r.description,
+        trainerId: trainerId || '',
+        trainerName: trainerName || 'Unassigned'
       }
     });
   } catch (err) {
@@ -2426,7 +2465,7 @@ app.post('/api/courses', async (req, res) => {
 app.put('/api/courses/:id', async (req, res) => {
   try {
     const courseId = parseInt(req.params.id, 10);
-    const { name, category, durationWeeks, fee, description } = req.body;
+    const { name, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
     const result = await dbQuery(req, 
       `UPDATE courses SET
         name = COALESCE($1, name),
@@ -2439,7 +2478,9 @@ app.put('/api/courses/:id', async (req, res) => {
       [name, category, durationWeeks ? Number(durationWeeks) : null, fee ? Number(fee) : null, description, courseId]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
-    res.json({ success: true, course: result.rows[0] });
+    const updatedCourse = result.rows[0];
+    await assignCourseToTrainer(req, { trainerId, trainerName, courseName: updatedCourse.name });
+    res.json({ success: true, course: updatedCourse });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
