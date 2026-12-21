@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CalendarDays, Plus, Clock, Search, MapPin, User, Edit3, Trash2, CheckCircle2, BookOpen, Users, Calendar } from 'lucide-react';
+import { isMatchCourse } from './CoursesModule';
 
 export default function BatchesModule({
   batches = [],
@@ -36,16 +37,22 @@ export default function BatchesModule({
 
         const targetTrainerId = matchedTrainer?.id != null ? Number(matchedTrainer.id) : userTrainerId;
         const targetTrainerName = String(matchedTrainer?.name || currentUser?.name || '').trim().toLowerCase();
+        const trainerAssignedCourses = Array.isArray(matchedTrainer?.assignedCourses)
+          ? matchedTrainer.assignedCourses.filter(Boolean)
+          : [];
 
         return (batches || []).filter((b) => {
           if (!b) return false;
-          if (targetTrainerId && b.trainerId != null && Number(b.trainerId) === targetTrainerId) {
-            return true;
+          const isTrainerBatch =
+            (targetTrainerId && b.trainerId != null && Number(b.trainerId) === targetTrainerId) ||
+            (targetTrainerName && String(b.instructor || '').trim().toLowerCase() === targetTrainerName);
+          if (!isTrainerBatch) return false;
+
+          // If trainer has assigned courses, ensure the batch's course is actually assigned to this trainer
+          if (trainerAssignedCourses.length > 0 && b.course) {
+            return trainerAssignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
           }
-          if (targetTrainerName && String(b.instructor || '').trim().toLowerCase() === targetTrainerName) {
-            return true;
-          }
-          return false;
+          return true;
         });
       })()
     : batches;

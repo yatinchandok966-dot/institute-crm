@@ -1070,15 +1070,22 @@ app.get('/api/dashboard/stats', async (req, res) => {
         .filter(Boolean)
     );
 
+    const currentTrainerAssignedCourses = Array.isArray(currentTrainerProfile?.assignedCourses)
+      ? currentTrainerProfile.assignedCourses.filter(Boolean)
+      : [];
+
     const scopedBatches = isTrainerRole
       ? batches.filter((b) => {
-          if (effectiveTrainerId && b.trainerId != null && Number(b.trainerId) === Number(effectiveTrainerId)) {
-            return true;
+          const isTrainerBatch =
+            (effectiveTrainerId && b.trainerId != null && Number(b.trainerId) === Number(effectiveTrainerId)) ||
+            (b.name && currentTrainerAssignedBatchSet.has(String(b.name).trim().toLowerCase())) ||
+            Boolean(currentTrainerNameLower && (b.instructor || '').trim().toLowerCase() === currentTrainerNameLower);
+          if (!isTrainerBatch) return false;
+
+          if (currentTrainerAssignedCourses.length > 0 && b.course) {
+            return currentTrainerAssignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
           }
-          if (b.name && currentTrainerAssignedBatchSet.has(String(b.name).trim().toLowerCase())) {
-            return true;
-          }
-          return Boolean(currentTrainerNameLower && (b.instructor || '').trim().toLowerCase() === currentTrainerNameLower);
+          return true;
         })
       : batches;
 
@@ -2566,17 +2573,25 @@ app.get('/api/batches', async (req, res) => {
 
     if (isTrainerRole) {
       if (effectiveTrainerId) {
-        const tRes = await dbQuery(req, 'SELECT assigned_batches FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
+        const tRes = await dbQuery(req, 'SELECT assigned_batches, assigned_courses FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
         const assignedSet = new Set(
           (Array.isArray(tRes.rows[0]?.assigned_batches) ? tRes.rows[0].assigned_batches : [])
             .map(n => String(n || '').trim().toLowerCase())
             .filter(Boolean)
         );
-        batches = batches.filter(
-          (b) =>
+        const assignedCourses = Array.isArray(tRes.rows[0]?.assigned_courses)
+          ? tRes.rows[0].assigned_courses.filter(Boolean)
+          : [];
+        batches = batches.filter((b) => {
+          const isTrainerBatch =
             Number(b.trainerId) === Number(effectiveTrainerId) ||
-            (b.name && assignedSet.has(String(b.name).trim().toLowerCase()))
-        );
+            (b.name && assignedSet.has(String(b.name).trim().toLowerCase()));
+          if (!isTrainerBatch) return false;
+          if (assignedCourses.length > 0 && b.course) {
+            return assignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
+          }
+          return true;
+        });
       } else {
         batches = [];
       }
