@@ -783,12 +783,11 @@ export default function DemoClassesModule({
 
       {/* Dashboard KPI Cards */}
       {isTrainer ? (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             { label: 'My Assigned', value: stats.total, color: 'text-slate-900', bg: 'bg-indigo-50 text-indigo-600', icon: Presentation },
             { label: 'Upcoming', value: stats.upcoming, color: 'text-indigo-700', bg: 'bg-indigo-50 text-indigo-600', icon: Calendar },
             { label: 'Completed', value: stats.completed, color: 'text-emerald-700', bg: 'bg-emerald-50 text-emerald-600', icon: CheckCircle2 },
-            { label: 'Attendance Rate', value: `${stats.attendanceRate}%`, color: 'text-sky-700', bg: 'bg-sky-50 text-sky-600', icon: Users },
             { label: 'Converted', value: `${stats.converted} (${stats.conversionRate}%)`, color: 'text-emerald-700', bg: 'bg-emerald-50 text-emerald-600', icon: UserCheck },
           ].map((k) => {
             const Icon = k.icon;
