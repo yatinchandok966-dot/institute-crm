@@ -26,7 +26,7 @@ import { apiFetch } from '../utils/api';
 const VIEW_MODES = [
   { id: 'today', label: 'Today' },
   { id: 'week', label: 'This Week' },
-  { id: 'upcoming', label: 'Upcoming' },
+  { id: 'upcoming', label: 'All' },
 ];
 
 const EVENT_TYPE_FILTERS = [
@@ -141,7 +141,7 @@ export default function TrainerScheduleModule({
   batches = [],
   onNavigate,
 }) {
-  const [timeframe, setTimeframe] = useState('today'); // 'today' | 'week' | 'upcoming'
+  const [timeframe, setTimeframe] = useState('upcoming'); // 'today' | 'week' | 'upcoming'
   const [layoutMode, setLayoutMode] = useState('list'); // 'list' | 'calendar'
   const [selectedDate, setSelectedDate] = useState('');
   const [batchFilter, setBatchFilter] = useState('all');
@@ -633,7 +633,7 @@ export default function TrainerScheduleModule({
               No classes or meetings scheduled for this period.
             </h3>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Switch to &ldquo;This Week&rdquo; or &ldquo;Upcoming&rdquo;, or adjust your date and event filters to inspect other sessions.
+              Switch to &ldquo;This Week&rdquo; or &ldquo;Today&rdquo;, or adjust your date and event filters to inspect other sessions.
             </p>
             {hasActiveFilters && (
               <button
