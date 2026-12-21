@@ -53,7 +53,7 @@ const INITIAL_FORM = {
   trainer_id: null,
 };
 
-export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers = [] }) {
+export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers = [], onStaffChanged }) {
   const [users, setUsers] = useState([]);
   const [staffDirectory, setStaffDirectory] = useState(() => (Array.isArray(trainers) ? trainers : []));
   const [loading, setLoading] = useState(false);
@@ -206,6 +206,7 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
       setUnlockPasswordInput(false);
       setSuccessMsg(`Account created for ${data.name} (${data.role}).`);
       await loadData();
+      if (onStaffChanged) onStaffChanged();
     } catch {
       setError('Network error creating user');
     } finally {

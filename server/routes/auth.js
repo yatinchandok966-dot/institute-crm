@@ -720,7 +720,7 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
     const passwordHash = await hashPassword(password);
     const created = await withDbContext(req.user, async (client) => {
       let resolvedTrainerId = trainer_id;
-      if (role === 'trainer' && resolvedTrainerId == null) {
+      if ((role === 'trainer' || role === 'counselor') && resolvedTrainerId == null) {
         const tMatch = await client.query(
           `SELECT id FROM trainers
            WHERE LOWER(TRIM(COALESCE(email, ''))) = $1
@@ -731,6 +731,38 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
         );
         if (tMatch.rows[0]?.id) {
           resolvedTrainerId = tMatch.rows[0].id;
+        } else {
+          // Automatically generate a linked Trainer / Counsellor profile card
+          const year = new Date().getFullYear();
+          const empPrefix = `EMP-${year}-`;
+          const maxEmpRes = await client.query(
+            `SELECT COALESCE(MAX(CAST(NULLIF(regexp_replace(employee_id, '[^0-9]', '', 'g'), '') AS INTEGER)), 0) AS max_seq
+             FROM trainers
+             WHERE employee_id LIKE $1`,
+            [`${empPrefix}%`]
+          );
+          const countRes = await client.query(`SELECT COALESCE(MAX(id), 0) AS max_id FROM trainers`);
+          const nextNum = Math.max(
+            Number(maxEmpRes.rows[0]?.max_seq || 0) % 10000,
+            Number(countRes.rows[0]?.max_id || 0)
+          ) + 1;
+          const empId = `${empPrefix}${String(nextNum).padStart(3, '0')}`;
+          const mappedRole = role === 'counselor' ? 'Admission Counsellor' : 'Technical Trainer';
+          const mappedDept = role === 'counselor' ? 'Counseling & Admissions' : 'Academic Faculty';
+          const joiningDate = new Date().toISOString().split('T')[0];
+
+          const newTrainerRes = await client.query(
+            `INSERT INTO trainers (
+               employee_id, name, role, department, phone, email, qualification, experience, bio,
+               status, skills, assigned_courses, assigned_batches, schedule, joining_date
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, $11)
+             RETURNING id`,
+            [empId, name.trim(), mappedRole, mappedDept, '', normalizedEmail, '', '2+ Years', '', 'Full Time', joiningDate]
+          );
+          if (newTrainerRes.rows[0]?.id) {
+            resolvedTrainerId = newTrainerRes.rows[0].id;
+          }
         }
       }
       const r = await client.query(
@@ -747,7 +779,7 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
       action: 'user_created',
       entityType: 'crm_users',
       entityId: created.id,
-      changes: { email: normalizedEmail, role, trainer_id },
+      changes: { email: normalizedEmail, role, trainer_id: created.trainer_id },
       req,
     });
     return res.status(201).json(created);
