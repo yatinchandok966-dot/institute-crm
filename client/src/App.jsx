@@ -2028,6 +2028,7 @@ export default function App() {
             students={instituteData.students}
             trainers={instituteData.trainers}
             userRole={authState.user?.role}
+            currentUser={authState.user}
             onOpenNewBatch={() => {
               setBatchToEdit(null);
               setIsBatchModalOpen(true);
