@@ -10,13 +10,18 @@ import {
   Calendar,
   BookOpen,
   CalendarDays,
-  Plus,
-  Trash2,
   Clock,
   MapPin,
   Check,
-  Award
+  Award,
+  AlertTriangle,
+  Layers
 } from 'lucide-react';
+import {
+  findBatchOverlapConflict,
+  deriveScheduleSlotsFromBatches,
+  parseTimeRangeMinutes
+} from '../utils/batchSchedule';
 
 const POPULAR_SKILLS = [
   'React.js',
@@ -93,6 +98,15 @@ export default function NewTrainerModal({
         const normalizedRole = (trainerToEdit.role && trainerToEdit.role.toLowerCase().includes('counsel'))
           ? 'Admission Counsellor'
           : 'Technical Trainer';
+        const linkedBatchNames = (batches || [])
+          .filter((b) => b.trainerId != null && trainerToEdit.id != null && Number(b.trainerId) === Number(trainerToEdit.id))
+          .map((b) => b.name)
+          .filter(Boolean);
+        const mergedBatches = Array.from(new Set([...(trainerToEdit.assignedBatches || []), ...linkedBatchNames]));
+        const matchedBatchObjs = (batches || []).filter((b) => mergedBatches.includes(b.name));
+        const autoSchedule = matchedBatchObjs.length > 0
+          ? deriveScheduleSlotsFromBatches(matchedBatchObjs)
+          : (trainerToEdit.schedule || []);
         setFormData({
           ...trainerToEdit,
           role: normalizedRole,
@@ -100,8 +114,8 @@ export default function NewTrainerModal({
           status: trainerToEdit.status || 'Full Time',
           skills: trainerToEdit.skills || [],
           assignedCourses: trainerToEdit.assignedCourses || [],
-          assignedBatches: trainerToEdit.assignedBatches || [],
-          schedule: trainerToEdit.schedule || []
+          assignedBatches: mergedBatches,
+          schedule: autoSchedule
         });
       } else {
         const nextNum = (existingTrainers.length + 1).toString().padStart(3, '0');
@@ -165,50 +179,36 @@ export default function NewTrainerModal({
     });
   };
 
-  // Toggle assigned batch
+  const selectedBatchObjects = (batches || []).filter((b) =>
+    formData.assignedBatches.includes(b.name)
+  );
+
+  // Toggle assigned batch with overlap check + automatic schedule sync
   const handleToggleBatch = (batchName) => {
+    const exists = formData.assignedBatches.includes(batchName);
+    if (!exists) {
+      const candidate = (batches || []).find((b) => b.name === batchName);
+      if (candidate) {
+        const conflict = findBatchOverlapConflict(candidate, selectedBatchObjects);
+        if (conflict) {
+          setError(`Cannot select "${candidate.name}": ${conflict.reason}.`);
+          return;
+        }
+      }
+    }
+
+    setError(null);
     setFormData(prev => {
-      const exists = prev.assignedBatches.includes(batchName);
+      const nextBatchNames = exists
+        ? prev.assignedBatches.filter(b => b !== batchName)
+        : [...prev.assignedBatches, batchName];
+      const nextBatchObjs = (batches || []).filter((b) => nextBatchNames.includes(b.name));
       return {
         ...prev,
-        assignedBatches: exists
-          ? prev.assignedBatches.filter(b => b !== batchName)
-          : [...prev.assignedBatches, batchName]
+        assignedBatches: nextBatchNames,
+        schedule: deriveScheduleSlotsFromBatches(nextBatchObjs)
       };
     });
-  };
-
-  // Add schedule slot
-  const handleAddScheduleSlot = () => {
-    const newSlot = {
-      id: Date.now(),
-      day: 'Monday',
-      time: '09:00 AM - 11:30 AM',
-      batch: '',
-      course: '',
-      room: '',
-      mode: 'Classroom'
-    };
-    setFormData(prev => ({
-      ...prev,
-      schedule: [...prev.schedule, newSlot]
-    }));
-  };
-
-  // Update schedule slot
-  const handleUpdateScheduleSlot = (slotId, field, value) => {
-    setFormData(prev => ({
-      ...prev,
-      schedule: prev.schedule.map(s => s.id === slotId ? { ...s, [field]: value } : s)
-    }));
-  };
-
-  // Remove schedule slot
-  const handleRemoveScheduleSlot = (slotId) => {
-    setFormData(prev => ({
-      ...prev,
-      schedule: prev.schedule.filter(s => s.id !== slotId)
-    }));
   };
 
   const handleSubmit = (e) => {
@@ -234,6 +234,10 @@ export default function NewTrainerModal({
       }
     }
 
+    const autoSyncedSchedule = isTrainer
+      ? deriveScheduleSlotsFromBatches(selectedBatchObjects)
+      : [];
+
     const payload = {
       id: isEditMode && trainerToEdit?.id ? trainerToEdit.id : Date.now(),
       employeeId: formData.employeeId.trim() || `EMP-${Date.now().toString().slice(-4)}`,
@@ -249,7 +253,7 @@ export default function NewTrainerModal({
       skills: formData.skills,
       assignedCourses: formData.assignedCourses,
       assignedBatches: formData.assignedBatches,
-      schedule: formData.schedule,
+      schedule: autoSyncedSchedule,
       joiningDate: isEditMode && trainerToEdit?.joiningDate ? trainerToEdit.joiningDate : new Date().toISOString().split('T')[0]
     };
 
@@ -625,27 +629,63 @@ export default function NewTrainerModal({
                         {formData.assignedBatches.length} Selected
                       </span>
                     </span>
-                    <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                    <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
                       {batches.length === 0 ? (
                         <p className="text-[11px] text-slate-400 italic">No batches created yet in Batches module.</p>
                       ) : (
                         batches.map((b) => {
                           const isChecked = formData.assignedBatches.includes(b.name);
+                          const conflict = !isChecked ? findBatchOverlapConflict(b, selectedBatchObjects) : null;
+                          const isBlocked = Boolean(conflict);
+                          const parsedTime = parseTimeRangeMinutes(b.timing);
+                          const displayTiming = parsedTime?.displayTime || b.timing || 'Timing TBD';
+
                           return (
                             <label
                               key={b.id || b.name}
-                              className={`flex items-center gap-2 p-2 rounded-lg border cursor-pointer transition-colors ${isChecked
-                                ? 'bg-indigo-50 text-indigo-900 border-indigo-200 font-semibold'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                }`}
+                              title={conflict ? conflict.reason : `${b.workingDays || 'Mon-Fri'} • ${displayTiming}`}
+                              className={`flex items-start gap-2 p-2 rounded-lg border transition-colors ${
+                                isChecked
+                                  ? 'bg-indigo-50 text-indigo-900 border-indigo-200 font-semibold cursor-pointer'
+                                  : isBlocked
+                                    ? 'bg-amber-50/50 text-slate-400 border-amber-200 cursor-not-allowed opacity-75'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
+                              }`}
                             >
                               <input
                                 type="checkbox"
                                 checked={isChecked}
+                                disabled={isBlocked}
                                 onChange={() => handleToggleBatch(b.name)}
-                                className="rounded text-indigo-600 focus:ring-indigo-500"
+                                className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                               />
-                              <span className="truncate text-xs">{b.name}</span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="truncate text-xs font-semibold">{b.name}</span>
+                                  {b.batchCode && (
+                                    <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                                      {b.batchCode}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <span>{b.workingDays || 'Mon-Fri'}</span>
+                                  <span>•</span>
+                                  <span className="font-medium text-slate-600">{displayTiming}</span>
+                                  {b.room && (
+                                    <>
+                                      <span>•</span>
+                                      <span>{b.room}</span>
+                                    </>
+                                  )}
+                                </div>
+                                {isBlocked && (
+                                  <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+                                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                                    <span>{conflict.reason}</span>
+                                  </div>
+                                )}
+                              </div>
                             </label>
                           );
                         })
@@ -655,92 +695,74 @@ export default function NewTrainerModal({
                 </div>
               </div>
 
-              {/* Section 4: Weekly Teaching Schedule */}
+              {/* Section 4: Auto-Fetched Batch Schedule */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-1">
                   <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                     <CalendarDays className="w-3.5 h-3.5 text-slate-400" />
-                    <span>4. Trainer Schedule & Class Slots</span>
+                    <span>4. Trainer Schedule (Auto-Fetched from Selected Batches)</span>
                   </h4>
-                  <button
-                    type="button"
-                    onClick={handleAddScheduleSlot}
-                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-lg text-xs transition-colors inline-flex items-center gap-1 border border-indigo-200"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add Class Slot</span>
-                  </button>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    {selectedBatchObjects.length} {selectedBatchObjects.length === 1 ? 'Batch' : 'Batches'} Synced
+                  </span>
                 </div>
 
-                {formData.schedule.length === 0 ? (
+                {selectedBatchObjects.length === 0 ? (
                   <div className="p-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center text-slate-400 text-xs space-y-1">
                     <Clock className="w-6 h-6 mx-auto text-slate-300" />
-                    <p className="font-semibold text-slate-600">No schedule slots configured yet.</p>
-                    <p className="text-[11px] text-slate-400">Click &ldquo;Add Class Slot&rdquo; above to assign timetable slots (e.g. Mon/Wed/Fri mornings).</p>
+                    <p className="font-semibold text-slate-600">No batches selected yet.</p>
+                    <p className="text-[11px] text-slate-400">
+                      Select one or more batches above — their timetable slots, working days, and rooms will appear here automatically.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {formData.schedule.map((slot, index) => (
-                      <div
-                        key={slot.id || index}
-                        className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-5 gap-2 items-center"
-                      >
-                        <div>
-                          <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Day</label>
-                          <select
-                            value={slot.day}
-                            onChange={(e) => handleUpdateScheduleSlot(slot.id, 'day', e.target.value)}
-                            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          >
-                            {DAYS_OF_WEEK.map(d => <option key={d} value={d}>{d}</option>)}
-                          </select>
+                    {selectedBatchObjects.map((batch) => {
+                      const parsedTime = parseTimeRangeMinutes(batch.timing);
+                      const displayTiming = parsedTime?.displayTime || batch.timing || 'Timing TBD';
+                      return (
+                        <div
+                          key={batch.id || batch.name}
+                          className="p-3 bg-indigo-50/40 border border-indigo-200/80 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-900">
+                                <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                                {batch.name}
+                              </span>
+                              {batch.batchCode && (
+                                <span className="text-[10px] font-mono font-bold text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200">
+                                  {batch.batchCode}
+                                </span>
+                              )}
+                              {batch.course && (
+                                <span className="text-[10px] font-semibold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
+                                  {batch.course}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                              <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
+                                <CalendarDays className="w-3.5 h-3.5" />
+                                {batch.workingDays || 'Mon-Fri'}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                                <Clock className="w-3.5 h-3.5 text-indigo-500" />
+                                {displayTiming}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                                {[batch.mode || 'Classroom', batch.room].filter(Boolean).join(' - ')}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 self-start sm:self-center shrink-0">
+                            Auto-Synced
+                          </span>
                         </div>
-
-                        <div>
-                          <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Time Slot</label>
-                          <select
-                            value={slot.time || '09:00 AM - 11:30 AM'}
-                            onChange={(e) => handleUpdateScheduleSlot(slot.id, 'time', e.target.value)}
-                            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          >
-                            {TIME_SLOTS.map(t => <option key={t} value={t}>{t}</option>)}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Batch / Course</label>
-                          <input
-                            type="text"
-                            value={slot.batch || ''}
-                            onChange={(e) => handleUpdateScheduleSlot(slot.id, 'batch', e.target.value)}
-                            placeholder="Batch / Course"
-                            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] text-slate-400 font-bold uppercase mb-0.5">Room / Lab</label>
-                          <input
-                            type="text"
-                            value={slot.room || ''}
-                            onChange={(e) => handleUpdateScheduleSlot(slot.id, 'room', e.target.value)}
-                            placeholder="Room / Lab"
-                            className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-end pt-3 sm:pt-0">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveScheduleSlot(slot.id)}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors border border-transparent hover:border-rose-200"
-                            title="Remove Slot"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

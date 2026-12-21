@@ -358,25 +358,25 @@ export default function Dashboard({
             </div>
           </div>
 
-          {/* Trainer KPI 4: Faculty & Schedule */}
+          {/* Trainer KPI 4: My Schedule */}
           <div
-            onClick={() => onNavigate && onNavigate('trainers')}
+            onClick={() => onNavigate && onNavigate('schedule')}
             className="bg-gradient-to-br from-white via-white to-amber-50/50 p-5 rounded-2xl border border-slate-200/80 shadow-[0_8px_24px_-6px_rgba(217,119,6,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(217,119,6,0.22)] hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer"
           >
             <div className="flex justify-between items-center mb-2.5 z-10">
-              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">Faculty Directory</h3>
+              <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider">My Schedule</h3>
               <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center shadow-sm">
-                <UserCheck className="w-4 h-4 text-white" />
+                <Calendar className="w-4 h-4 text-white" />
               </div>
             </div>
             <div className="flex items-baseline gap-2.5 z-10">
-              <span className="text-3xl font-black text-slate-900 tracking-tight">{Array.isArray(safeData.trainers) ? safeData.trainers.length : 0}</span>
-              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/80 border border-emerald-200/70 px-2 py-0.5 rounded-full">
-                Active Faculty
+              <span className="text-3xl font-black text-slate-900 tracking-tight">{batchesList.length}</span>
+              <span className="text-[11px] font-bold text-indigo-700 bg-indigo-100/80 border border-indigo-200/70 px-2 py-0.5 rounded-full">
+                Scheduled
               </span>
             </div>
             <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
-              <p className="text-[11px] text-slate-500 font-semibold">Click to view trainer schedules</p>
+              <p className="text-[11px] text-slate-500 font-semibold">Click to open your daily timetable</p>
             </div>
             <div className="absolute bottom-0 left-0 right-0 opacity-95">
               <Sparkline color="#d97706" />

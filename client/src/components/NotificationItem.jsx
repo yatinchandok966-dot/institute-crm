@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, ArrowRight } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -26,10 +26,16 @@ const TYPE_CONFIG = {
     chip: 'bg-red-100 text-red-700',
     label: 'Overdue',
   },
-  batch_assigned: {
+  demo: {
+    icon: Presentation,
+    color: 'text-purple-600 bg-purple-50',
+    chip: 'bg-purple-100 text-purple-700',
+    label: 'Demo Class',
+  },
+  batch: {
     icon: Layers,
-    color: 'text-violet-600 bg-violet-50',
-    chip: 'bg-violet-100 text-violet-700',
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
     label: 'Batch',
   },
   batch_full: {
@@ -57,10 +63,16 @@ const TYPE_CONFIG = {
     label: 'Dropout',
   },
   schedule: {
-    icon: Calendar,
-    color: 'text-indigo-600 bg-indigo-50',
-    chip: 'bg-indigo-100 text-indigo-700',
+    icon: CalendarDays,
+    color: 'text-amber-600 bg-amber-50',
+    chip: 'bg-amber-100 text-amber-700',
     label: 'Schedule',
+  },
+  meeting: {
+    icon: Users,
+    color: 'text-teal-600 bg-teal-50',
+    chip: 'bg-teal-100 text-teal-700',
+    label: 'Meeting',
   },
 };
 
