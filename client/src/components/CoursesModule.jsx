@@ -81,24 +81,48 @@ export default function CoursesModule({
     return Math.max(course.activeStudents || 0, uniqueKeys.size);
   };
 
-  const getCourseTrainer = (course) => {
-    if (!course) return 'Unassigned';
-    if (course.trainerName && course.trainerName !== 'Unassigned') {
-      return course.trainerName;
-    }
-    const matchingTrainer = (trainers || []).find(t => {
-      if (!t) return false;
+  const getCourseTrainersList = (course) => {
+    if (!course) return [];
+    const seen = new Set();
+    const names = [];
+    const addName = (raw) => {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned || cleaned.toLowerCase() === 'unassigned') return;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(cleaned);
+      }
+    };
+
+    (trainers || []).forEach(t => {
+      if (!t || !t.name) return;
       const assigned = Array.isArray(t.assignedCourses) ? t.assignedCourses : [];
-      return assigned.some(ac => isMatchCourse(ac, course));
+      if (assigned.some(ac => isMatchCourse(ac, course))) {
+        addName(t.name);
+      }
     });
-    return matchingTrainer?.name || course.trainerName || 'Unassigned';
+
+    if (course.trainerName) {
+      String(course.trainerName)
+        .split(',')
+        .forEach(addName);
+    }
+
+    return names;
+  };
+
+  const getCourseTrainer = (course) => {
+    const names = getCourseTrainersList(course);
+    return names.length > 0 ? names.join(', ') : 'Unassigned';
   };
 
   const filteredCourses = courses.filter(c => {
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      (c.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.trainerName || '').toLowerCase().includes(searchQuery.toLowerCase());
+      (c.name || '').toLowerCase().includes(q) ||
+      (c.code || '').toLowerCase().includes(q) ||
+      getCourseTrainer(c).toLowerCase().includes(q);
     return matchesSearch;
   });
 
@@ -192,8 +216,10 @@ export default function CoursesModule({
                       {course.name}
                     </h3>
                     <p className="text-[11px] text-indigo-600 mt-1 flex items-center gap-1 font-semibold">
-                      <User className="w-3.5 h-3.5 text-indigo-500" />
-                      <span>Trainer: {getCourseTrainer(course)}</span>
+                      <User className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span>
+                        {getCourseTrainersList(course).length > 1 ? 'Trainers' : 'Trainer'}: {getCourseTrainer(course)}
+                      </span>
                     </p>
                   </div>
 

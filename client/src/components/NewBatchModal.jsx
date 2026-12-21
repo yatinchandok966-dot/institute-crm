@@ -145,12 +145,14 @@ export default function NewBatchModal({ isOpen, onClose, onBatchCreated, courses
   };
 
   const availableTrainers = trainers.filter(t => {
-    if (!formData.course) return true;
+    if (!formData.course) return false;
     const assigned = Array.isArray(t.assignedCourses) ? t.assignedCourses : [];
     return assigned.some(c => isMatchCourseName(c, formData.course));
   });
 
-  const trainersToDisplay = availableTrainers.length > 0 ? availableTrainers : trainers;
+  const otherTrainers = formData.course
+    ? trainers.filter(t => !availableTrainers.some(at => String(at.id) === String(t.id)))
+    : [];
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -261,15 +263,27 @@ export default function NewBatchModal({ isOpen, onClose, onBatchCreated, courses
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
               >
                 <option value="">-- Select Trainer --</option>
-                {trainersToDisplay && trainersToDisplay.map(t => (
-                  <option key={t.id} value={t.id}>{t.name} ({t.role})</option>
-                ))}
+                {formData.course && availableTrainers.length > 0 ? (
+                  <>
+                    <optgroup label={`Assigned to ${formData.course}`}>
+                      {availableTrainers.map(t => (
+                        <option key={t.id} value={t.id}>{t.name} ({t.role})</option>
+                      ))}
+                    </optgroup>
+                    {otherTrainers.length > 0 && (
+                      <optgroup label="All Other Trainers">
+                        {otherTrainers.map(t => (
+                          <option key={t.id} value={t.id}>{t.name} ({t.role})</option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </>
+                ) : (
+                  trainers.map(t => (
+                    <option key={t.id} value={t.id}>{t.name} ({t.role})</option>
+                  ))
+                )}
               </select>
-              {availableTrainers.length === 0 && formData.course && (
-                <p className="text-[10px] text-amber-600 mt-1">
-                  No specific trainer assigned to this course. Showing all trainers.
-                </p>
-              )}
             </div>
           </div>
 

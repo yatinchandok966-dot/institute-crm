@@ -15,18 +15,16 @@ import {
 import { apiFetch } from '../utils/api';
 
 function inferAccountRoleFromStaff(staff) {
-  if (!staff) return 'counselor';
+  if (!staff) return 'trainer';
   const roleStr = String(staff.role || '').toLowerCase();
   const deptStr = String(staff.department || '').toLowerCase();
   if (roleStr.includes('director') || deptStr.includes('director')) return 'director';
-  if (roleStr.includes('counsel') || deptStr.includes('counsel')) return 'counselor';
   return 'trainer';
 }
 
 function formatStaffRoleLabel(staff) {
   const inferred = inferAccountRoleFromStaff(staff);
   if (inferred === 'director') return 'Director';
-  if (inferred === 'counselor') return 'Counselor';
   return 'Trainer';
 }
 
@@ -49,7 +47,7 @@ const INITIAL_FORM = {
   name: '',
   email: '',
   password: '',
-  role: 'counselor',
+  role: 'trainer',
   trainer_id: null,
 };
 
@@ -327,7 +325,7 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                 onChange={(e) => handleStaffSelectChange(e.target.value)}
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                <option value="">-- Choose a Trainer / Counselor to autofill --</option>
+                <option value="">-- Choose a Trainer / Faculty to autofill --</option>
                 {staffOptions.map((s) => (
                   <option key={s.id} value={String(s.id)}>
                     {s.name} — {s.roleLabel}
@@ -440,7 +438,6 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                     onChange={(e) => handleRoleSelectChange(e.target.value)}
                     className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
-                    <option value="counselor">Counselor</option>
                     <option value="trainer">Trainer</option>
                     <option value="director">Director</option>
                   </select>
@@ -496,7 +493,6 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                             className="px-2 py-1 bg-white border border-slate-300 rounded text-xs disabled:opacity-60"
                           >
                             <option value="director">Director</option>
-                            <option value="counselor">Counselor</option>
                             <option value="trainer">Trainer</option>
                           </select>
                         </td>
