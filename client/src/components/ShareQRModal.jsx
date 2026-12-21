@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   QrCode,
@@ -75,13 +75,32 @@ export default function ShareQRModal({ isOpen, onClose, courses }) {
   const [isShareSheetOpen, setIsShareSheetOpen] = useState(false);
   const [copiedFullMessage, setCopiedFullMessage] = useState(false);
   const [activeTab, setActiveTab] = useState('qr'); // 'qr' | 'standee'
+  const [partnerColleges, setPartnerColleges] = useState([]);
+  const [selectedCollege, setSelectedCollege] = useState('');
   const printRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetch('/api/public/colleges', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (active && Array.isArray(list)) setPartnerColleges(list);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  // Compute public form inquiry URL
+  // Compute public form inquiry URL (optionally tagged with a Partner College for college visits)
   const baseUrl = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : 'http://localhost:3000';
-  const publicInquiryUrl = `${baseUrl.replace(/\/$/, '')}/#inquire`;
+  const cleanBase = baseUrl.replace(/\/$/, '');
+  const publicInquiryUrl = selectedCollege
+    ? `${cleanBase}/?college=${encodeURIComponent(selectedCollege)}#inquire`
+    : `${cleanBase}/#inquire`;
 
   // High-res QR code URL using standard public QR generator API with high error correction
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(publicInquiryUrl)}&margin=10`;
@@ -894,6 +913,23 @@ EduPulse`;
 
               {/* URL & Instant Actions */}
               <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Select College (Optional)
+                  </label>
+                  <select
+                    value={selectedCollege}
+                    onChange={(e) => setSelectedCollege(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">General QR / Link (Student selects college in form)</option>
+                    {partnerColleges.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}{c.city ? ` (${c.city})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Direct Public Inquiry URL

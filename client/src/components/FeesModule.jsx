@@ -6,6 +6,7 @@ import { CreditCard, Search, Plus, Printer, AlertCircle, Eye, X, FileText, Check
 export default function FeesModule({ feeTransactions, financialAdjustments = [], stats, students, currentUser = null, onOpenPayment, onOpenReceipt, focusedRecord = null }) {
   const isDirector = (currentUser?.role || '').toLowerCase() === 'director';
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
   const [selectedStudentForDetails, setSelectedStudentForDetails] = useState(null);
 
   useEffect(() => {
@@ -61,6 +62,7 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
       });
 
       const latestTx = payments[0] || null;
+      const paymentDate = latestTx?.date || student.date || null;
       const calculatedPaid =
         student.feePaid !== undefined && student.feePaid !== null
           ? Number(student.feePaid)
@@ -79,16 +81,41 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
         student,
         payments,
         adjustments,
+        paymentDate,
         totalPaid: calculatedPaid,
         remaining: calculatedDue,
         totalFees: calculatedTotal
       };
     })
     .filter(row => row.totalFees > 0 || row.totalPaid > 0 || row.payments.length > 0 || row.adjustments.length > 0)
-    .filter(row =>
-      (row.student.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (row.student.studentId || '').toLowerCase().includes(searchQuery.toLowerCase())
-    );
+    .filter(row => {
+      let localYmd = '';
+      let disp = '';
+      let dmy = '';
+      let dmySlash = '';
+      if (row.paymentDate) {
+        const d = new Date(row.paymentDate);
+        if (!isNaN(d.getTime())) {
+          const pad = (n) => String(n).padStart(2, '0');
+          localYmd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          dmy = `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
+          dmySlash = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+          disp = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toLowerCase();
+        }
+      }
+
+      if (dateFilter && localYmd !== dateFilter) {
+        return false;
+      }
+
+      const q = (searchQuery || '').trim().toLowerCase();
+      if (!q) return true;
+      const nameMatch = (row.student.name || '').toLowerCase().includes(q);
+      const idMatch = (row.student.studentId || '').toLowerCase().includes(q);
+      const receiptMatch = q.length >= 3 && (row.payments || []).some(p => (p.receiptNo || '').toLowerCase().includes(q));
+      const dateMatch = Boolean(disp && (disp.includes(q) || dmy.includes(q) || dmySlash.includes(q) || localYmd.includes(q)));
+      return nameMatch || idMatch || receiptMatch || dateMatch;
+    });
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
@@ -143,10 +170,28 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
       </div>
 
       <div className="bg-white rounded-xl border shadow-xs overflow-hidden">
-        <div className="p-4 border-b flex justify-between items-center bg-slate-50">
-           <div className="relative w-full max-w-md">
+        <div className="p-4 border-b flex flex-wrap justify-between items-center gap-3 bg-slate-50">
+          <div className="relative flex-1 min-w-[240px] max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input type="text" placeholder="Search receipts..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-3 py-1.5 border rounded-lg text-xs" />
+            <input type="text" placeholder="Search by student, ID, receipt, or date (e.g. 18 Dec)..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-3 py-1.5 bg-white border rounded-lg text-xs" />
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-slate-500 font-semibold">Payment Date:</span>
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800 font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            {dateFilter && (
+              <button
+                type="button"
+                onClick={() => setDateFilter('')}
+                className="px-2 py-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 rounded-lg font-semibold"
+              >
+                Clear
+              </button>
+            )}
           </div>
         </div>
         <table className="w-full text-left text-xs">
@@ -165,11 +210,12 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
               <th className="px-4 py-3">Total Paid Fees</th>
               <th className="px-4 py-3">Remaining Amount</th>
               <th className="px-4 py-3">Total Fees</th>
+              <th className="px-4 py-3">Payment Date</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y">
-            {studentFeeRows.map(({ student, payments, totalPaid, remaining, totalFees }) => (
+            {studentFeeRows.map(({ student, payments, paymentDate, totalPaid, remaining, totalFees }) => (
               <tr key={student.studentId || student.id} className="hover:bg-slate-50 transition-colors">
 
                 {/* Student */}
@@ -195,6 +241,18 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
                 {/* Total Fees */}
                 <td className="px-4 py-4 font-bold text-slate-800 font-mono">
                   ₹{totalFees.toLocaleString('en-IN')}
+                </td>
+
+                {/* Payment Date */}
+                <td className="px-4 py-4 font-medium text-slate-600 whitespace-nowrap">
+                  {paymentDate
+                    ? (() => {
+                        const d = new Date(paymentDate);
+                        return isNaN(d.getTime())
+                          ? String(paymentDate)
+                          : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                      })()
+                    : '—'}
                 </td>
 
                 {/* Action */}

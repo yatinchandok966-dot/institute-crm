@@ -67,13 +67,109 @@ function formatDateOnly(val) {
   }
 }
 
-function serializeCollege(row, visitList = []) {
+export function normalizeCollegeName(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[.,'"`&()\-_/]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function doesLeadMatchCollege(leadCollege, partnerCollege, partnerCity = '') {
+  const normLead = normalizeCollegeName(leadCollege);
+  const normPartner = normalizeCollegeName(partnerCollege);
+  if (!normLead || !normPartner) return false;
+  if (normLead === normPartner) return true;
+  if (partnerCity) {
+    const withCity = normalizeCollegeName(`${partnerCollege} ${partnerCity}`);
+    if (normLead === withCity) return true;
+  }
+  if (normPartner.length >= 5 && normLead.includes(normPartner)) return true;
+  if (normLead.length >= 5 && normPartner.includes(normLead)) return true;
+  return false;
+}
+
+function isQrOrLinkLeadSource(source) {
+  const s = String(source || '').toLowerCase();
+  return s.includes('qr') || s.includes('link') || s.includes('reception') || s.includes('form');
+}
+
+export function computeCollegeAndVisitLeadStats(collegesRows = [], visitsRows = [], leadsRows = []) {
+  const visitAutoCounts = new Map();
+  const visitQrCounts = new Map();
+  const collegeMatchedCounts = new Map();
+  const collegeQrCounts = new Map();
+
+  const visitsByCollege = new Map();
+  for (const v of visitsRows) {
+    const cid = Number(v.college_id);
+    if (!visitsByCollege.has(cid)) visitsByCollege.set(cid, []);
+    visitsByCollege.get(cid).push(v);
+  }
+  for (const list of visitsByCollege.values()) {
+    list.sort((a, b) => {
+      const da = formatDateOnly(a.visit_date);
+      const db = formatDateOnly(b.visit_date);
+      if (da !== db) return da.localeCompare(db);
+      return Number(a.id) - Number(b.id);
+    });
+  }
+
+  for (const lead of leadsRows) {
+    const matchedCollege = collegesRows.find((c) =>
+      doesLeadMatchCollege(lead.college_university, c.name, c.city)
+    );
+    if (!matchedCollege) continue;
+
+    const cid = Number(matchedCollege.id);
+    const isQr = isQrOrLinkLeadSource(lead.lead_source);
+    collegeMatchedCounts.set(cid, (collegeMatchedCounts.get(cid) || 0) + 1);
+    if (isQr) {
+      collegeQrCounts.set(cid, (collegeQrCounts.get(cid) || 0) + 1);
+    }
+
+    const cVisits = visitsByCollege.get(cid) || [];
+    if (cVisits.length === 0) continue;
+
+    const leadDate = formatDateOnly(lead.created_at || lead.created_date);
+    let targetVisit = null;
+    if (leadDate) {
+      for (const v of cVisits) {
+        const vDate = formatDateOnly(v.visit_date);
+        if (vDate && vDate <= leadDate) {
+          targetVisit = v;
+        }
+      }
+    }
+    if (!targetVisit) {
+      targetVisit = cVisits[cVisits.length - 1];
+    }
+
+    const vid = Number(targetVisit.id);
+    visitAutoCounts.set(vid, (visitAutoCounts.get(vid) || 0) + 1);
+    if (isQr) {
+      visitQrCounts.set(vid, (visitQrCounts.get(vid) || 0) + 1);
+    }
+  }
+
+  return {
+    visitAutoCounts,
+    visitQrCounts,
+    collegeMatchedCounts,
+    collegeQrCounts,
+  };
+}
+
+function serializeCollege(row, visitList = [], stats = null) {
   const collegeVisits = visitList.filter((v) => Number(v.collegeId) === Number(row.id));
   const upcomingVisits = collegeVisits
     .filter((v) => v.status === 'Scheduled' || v.status === 'Rescheduled')
     .sort((a, b) => String(a.visitDate).localeCompare(String(b.visitDate)));
   const completedVisits = collegeVisits.filter((v) => v.status === 'Completed');
-  const totalLeadsGenerated = collegeVisits.reduce((sum, v) => sum + Number(v.leadsGenerated || 0), 0);
+  const visitsLeadsSum = collegeVisits.reduce((sum, v) => sum + Number(v.leadsGenerated || 0), 0);
+  const autoLeadsCount = stats?.collegeMatchedCounts?.get(Number(row.id)) || 0;
+  const qrLeadsCount = stats?.collegeQrCounts?.get(Number(row.id)) || 0;
+  const totalLeadsGenerated = Math.max(visitsLeadsSum, autoLeadsCount);
 
   return {
     id: row.id,
@@ -97,13 +193,20 @@ function serializeCollege(row, visitList = []) {
     upcomingVisitsCount: upcomingVisits.length,
     completedVisitsCount: completedVisits.length,
     nextVisitDate: upcomingVisits[0]?.visitDate || '',
+    autoLeadsCount,
+    qrLeadsCount,
     totalLeadsGenerated,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
 }
 
-function serializeVisit(row) {
+function serializeVisit(row, stats = null) {
+  const autoLeadsCount = stats?.visitAutoCounts?.get(Number(row.id)) || 0;
+  const qrLeadsCount = stats?.visitQrCounts?.get(Number(row.id)) || 0;
+  const storedLeads = Number(row.leads_generated || 0);
+  const leadsGenerated = Math.max(storedLeads, autoLeadsCount);
+
   return {
     id: row.id,
     collegeId: row.college_id,
@@ -117,7 +220,9 @@ function serializeVisit(row) {
     targetCourse: row.target_course || '',
     status: row.status || 'Scheduled',
     expectedStudents: Number(row.expected_students || 0),
-    leadsGenerated: Number(row.leads_generated || 0),
+    leadsGenerated,
+    autoLeadsCount,
+    qrLeadsCount,
     outcomeNotes: row.outcome_notes || '',
     nextFollowUpDate: formatDateOnly(row.next_follow_up_date),
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
@@ -130,7 +235,7 @@ collegesRouter.use(requireAuth, requireRole('director', 'superadmin', 'counselor
 collegesRouter.get('/', async (_req, res) => {
   try {
     await ensureCollegeTables();
-    const [collegesRes, visitsRes] = await Promise.all([
+    const [collegesRes, visitsRes, leadsRes] = await Promise.all([
       pool.query('SELECT * FROM partner_colleges ORDER BY id DESC'),
       pool.query(`
         SELECT v.*, c.name AS college_name, c.city AS college_city
@@ -138,10 +243,20 @@ collegesRouter.get('/', async (_req, res) => {
         JOIN partner_colleges c ON v.college_id = c.id
         ORDER BY v.visit_date DESC, v.id DESC
       `),
+      pool
+        .query(
+          `SELECT id, college_university, lead_source, created_date, created_at
+           FROM leads
+           WHERE deleted_at IS NULL
+             AND college_university IS NOT NULL
+             AND TRIM(college_university) <> ''`
+        )
+        .catch(() => ({ rows: [] })),
     ]);
 
-    const visits = visitsRes.rows.map(serializeVisit);
-    const colleges = collegesRes.rows.map((row) => serializeCollege(row, visits));
+    const stats = computeCollegeAndVisitLeadStats(collegesRes.rows, visitsRes.rows, leadsRes.rows);
+    const visits = visitsRes.rows.map((row) => serializeVisit(row, stats));
+    const colleges = collegesRes.rows.map((row) => serializeCollege(row, visits, stats));
 
     return res.json({
       success: true,
@@ -157,15 +272,28 @@ collegesRouter.get('/', async (_req, res) => {
 collegesRouter.get('/visits', async (_req, res) => {
   try {
     await ensureCollegeTables();
-    const visitsRes = await pool.query(`
-      SELECT v.*, c.name AS college_name, c.city AS college_city
-      FROM college_visits v
-      JOIN partner_colleges c ON v.college_id = c.id
-      ORDER BY v.visit_date DESC, v.id DESC
-    `);
+    const [collegesRes, visitsRes, leadsRes] = await Promise.all([
+      pool.query('SELECT id, name, city FROM partner_colleges'),
+      pool.query(`
+        SELECT v.*, c.name AS college_name, c.city AS college_city
+        FROM college_visits v
+        JOIN partner_colleges c ON v.college_id = c.id
+        ORDER BY v.visit_date DESC, v.id DESC
+      `),
+      pool
+        .query(
+          `SELECT id, college_university, lead_source, created_date, created_at
+           FROM leads
+           WHERE deleted_at IS NULL
+             AND college_university IS NOT NULL
+             AND TRIM(college_university) <> ''`
+        )
+        .catch(() => ({ rows: [] })),
+    ]);
+    const stats = computeCollegeAndVisitLeadStats(collegesRes.rows, visitsRes.rows, leadsRes.rows);
     return res.json({
       success: true,
-      visits: visitsRes.rows.map(serializeVisit),
+      visits: visitsRes.rows.map((row) => serializeVisit(row, stats)),
     });
   } catch (err) {
     console.error('Load college visits error:', err.message);

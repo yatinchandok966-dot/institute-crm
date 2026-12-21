@@ -914,3 +914,486 @@ export async function sendPasswordChangedEmail({
     relatedEntityId: userId,
   });
 }
+
+export async function sendBatchAssignedTrainerEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  course = '',
+  startDate = '',
+  schedule = '',
+  mode = '',
+  batchId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeBatch = batchName || batchCode || 'New Batch';
+  const subject = `New Batch Assigned: ${safeBatch}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `You have been assigned a new batch: ${safeBatch}.`,
+    batchCode ? `Batch Code: ${batchCode}` : null,
+    course ? `Course: ${course}` : null,
+    startDate ? `Start Date: ${startDate}` : null,
+    schedule ? `Schedule: ${schedule}` : null,
+    mode ? `Mode: ${mode}` : null,
+    '',
+    'Please log in to EduPulse CRM to view your batch and student roster.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    batchCode ? `<li><strong>Batch Code:</strong> ${escapeHtml(batchCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    startDate ? `<li><strong>Start Date:</strong> ${escapeHtml(startDate)}</li>` : '',
+    schedule ? `<li><strong>Schedule:</strong> ${escapeHtml(schedule)}</li>` : '',
+    mode ? `<li><strong>Mode:</strong> ${escapeHtml(mode)}</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>You have been assigned a new batch in <strong>EduPulse CRM</strong>: <strong>${escapeHtml(safeBatch)}</strong>.</p>
+    ${detailsRows ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>` : ''}
+    <p>Please log in to your Trainer portal to view the batch schedule and assigned students.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Batch Assigned',
+      bodyHtml,
+    }),
+    emailType: 'batch_assigned',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId || batchCode || safeBatch,
+  });
+}
+
+export async function sendDemoLifecycleEmail({
+  kind = 'confirmation', // 'confirmation' | 'rescheduled' | 'cancelled' | 'reminder_24h' | 'reminder_1h'
+  eventKey = null,
+  toEmail,
+  studentName = 'Student',
+  demoCode = '',
+  course = '',
+  demoTopic = '',
+  trainerName = '',
+  demoDate = '',
+  startTime = '',
+  endTime = '',
+  demoMode = 'Online',
+  meetingLocation = '',
+  classroom = '',
+  branch = '',
+  instructions = '',
+  reason = '',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+  if (eventKey && (await hasSentEmailForEvent(eventKey))) {
+    return { sent: false, skipped: true, reason: 'Demo email already sent for this eventKey' };
+  }
+
+  const safeName = studentName || 'Student';
+  const program = course || 'Demo Class';
+  const codeTag = demoCode ? ` (${demoCode})` : '';
+  const timeRange = endTime ? `${startTime} – ${endTime}` : startTime;
+
+  const subjectMap = {
+    confirmation: `Demo Class Confirmed${codeTag} — ${program}`,
+    rescheduled: `Demo Class Rescheduled${codeTag} — ${program}`,
+    cancelled: `Demo Class Cancelled${codeTag} — ${program}`,
+    reminder_24h: `Reminder: Your Demo Class is Tomorrow${codeTag} — ${program}`,
+    reminder_1h: `Reminder: Your Demo Class Starts in ~1 Hour${codeTag} — ${program}`,
+  };
+  const headingMap = {
+    confirmation: 'Demo Class Confirmed',
+    rescheduled: 'Demo Class Rescheduled',
+    cancelled: 'Demo Class Cancelled',
+    reminder_24h: '24-Hour Demo Reminder',
+    reminder_1h: '1-Hour Demo Reminder',
+  };
+  const introMap = {
+    confirmation: `Your ${demoMode} demo session for ${program} has been scheduled! Here are your session details:`,
+    rescheduled: `Your demo session for ${program} has been rescheduled. Please note the updated date and time below:`,
+    cancelled: `We regret to inform you that your demo session for ${program}${demoDate ? ` scheduled on ${demoDate}` : ''} has been cancelled.${reason ? ` Reason: ${reason}` : ''}`,
+    reminder_24h: `Friendly reminder that your demo class for ${program} is scheduled for tomorrow (${demoDate}).`,
+    reminder_1h: `Your demo class for ${program} is starting shortly (${demoDate}${timeRange ? ` at ${timeRange}` : ''}).`,
+  };
+
+  const subject = subjectMap[kind] || subjectMap.confirmation;
+  const heading = headingMap[kind] || headingMap.confirmation;
+  const intro = introMap[kind] || introMap.confirmation;
+
+  const detailLines = [
+    demoCode ? `Demo ID: ${demoCode}` : null,
+    `Course: ${program}`,
+    demoTopic ? `Topic: ${demoTopic}` : null,
+    trainerName ? `Trainer: ${trainerName}` : null,
+    kind !== 'cancelled' && demoDate ? `Date: ${demoDate}` : null,
+    kind !== 'cancelled' && timeRange ? `Time: ${timeRange}` : null,
+    kind !== 'cancelled' ? `Mode: ${demoMode}` : null,
+    kind !== 'cancelled' && demoMode === 'Online' && meetingLocation ? `Meeting Link: ${meetingLocation}` : null,
+    kind !== 'cancelled' && demoMode === 'Offline' && (classroom || branch)
+      ? `Location: ${[classroom, branch].filter(Boolean).join(', ')}`
+      : null,
+    kind !== 'cancelled' && instructions ? `Instructions: ${instructions}` : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Dear ${safeName},`,
+    '',
+    intro,
+    '',
+    ...detailLines,
+    '',
+    'Warm regards,',
+    process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+  ].join('\n');
+
+  const detailsHtml = detailLines
+    .map((line) => {
+      const idx = line.indexOf(':');
+      const k = line.slice(0, idx);
+      const v = line.slice(idx + 1).trim();
+      return `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</li>`;
+    })
+    .join('');
+
+  const bodyHtml = `
+    <p>Dear <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>${escapeHtml(intro)}</p>
+    ${detailsHtml ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>` : ''}
+    <p style="margin-top:20px;">Warm regards,<br /><strong>${escapeHtml(process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk')}</strong></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading, bodyHtml }),
+    emailType: `demo_${kind}`,
+    relatedEntityType: 'demo_class',
+    relatedEntityId: demoId || demoCode,
+    eventKey,
+  });
+}
+
+export async function sendCourseAssignedTrainerEmail({
+  toEmail,
+  trainerName,
+  courseName,
+  courseCode = '',
+  category = '',
+  durationWeeks = '',
+  courseId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeCourse = courseName || courseCode || 'New Course';
+  const subject = `New Course Assigned: ${safeCourse}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `You have been assigned to teach a new course: ${safeCourse}.`,
+    `Course Name: ${safeCourse}`,
+    courseCode ? `Course Code: ${courseCode}` : null,
+    category ? `Category: ${category}` : null,
+    durationWeeks ? `Duration: ${durationWeeks} Weeks` : null,
+    '',
+    'Please log in to EduPulse CRM to view the course details.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    `<li><strong>Course Name:</strong> ${escapeHtml(safeCourse)}</li>`,
+    courseCode ? `<li><strong>Course Code:</strong> ${escapeHtml(courseCode)}</li>` : '',
+    category ? `<li><strong>Category:</strong> ${escapeHtml(category)}</li>` : '',
+    durationWeeks ? `<li><strong>Duration:</strong> ${escapeHtml(String(durationWeeks))} Weeks</li>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>You have been assigned to a course in <strong>EduPulse CRM</strong>: <strong>${escapeHtml(safeCourse)}</strong>.</p>
+    ${detailsRows ? `<ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>` : ''}
+    <p>Please log in to your Trainer portal to view your assigned course and batches.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Course Assigned',
+      bodyHtml,
+    }),
+    emailType: 'course_assigned',
+    relatedEntityType: 'course',
+    relatedEntityId: courseId || courseCode || safeCourse,
+  });
+}
+
+export async function sendBatchFullTrainerEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  course = '',
+  enrolledCount = 0,
+  maxCapacity = 0,
+  batchId = null,
+  eventKey = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeTrainer = trainerName || 'Trainer';
+  const safeBatch = batchName || batchCode || 'Batch';
+  const subject = `Batch Seats Full: ${safeBatch}`;
+
+  const textContent = [
+    `Hello ${safeTrainer},`,
+    '',
+    `All seats for your batch "${safeBatch}" are now full (${enrolledCount}/${maxCapacity}).`,
+    batchCode ? `Batch Code: ${batchCode}` : null,
+    course ? `Course: ${course}` : null,
+    `Capacity: ${enrolledCount} / ${maxCapacity} students`,
+    '',
+    'Please log in to EduPulse CRM to view the updated batch roster.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const detailsRows = [
+    `<li><strong>Batch:</strong> ${escapeHtml(safeBatch)}</li>`,
+    batchCode ? `<li><strong>Batch Code:</strong> ${escapeHtml(batchCode)}</li>` : '',
+    course ? `<li><strong>Course:</strong> ${escapeHtml(course)}</li>` : '',
+    `<li><strong>Seats Filled:</strong> ${escapeHtml(String(enrolledCount))} / ${escapeHtml(String(maxCapacity))}</li>`,
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeTrainer)}</strong>,</p>
+    <p>All seats for your batch <strong>${escapeHtml(safeBatch)}</strong> are now full.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsRows}</ul>
+    <p>Please log in to your Trainer portal to view the complete student roster for this batch.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeTrainer,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Batch Seats Full',
+      bodyHtml,
+    }),
+    emailType: 'batch_full',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId || batchCode || safeBatch,
+    eventKey,
+  });
+}
+
+export async function sendTrainerBatchAssignedEmail({
+  toEmail,
+  trainerName,
+  batchName,
+  batchCode = '',
+  courseName = '',
+  startDate = '',
+  timing = '',
+  workingDays = '',
+  mode = '',
+  room = '',
+  batchId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeName = trainerName || 'Trainer';
+  const subject = `New Batch Assigned: ${batchName}${batchCode ? ` (${batchCode})` : ''}`;
+  const details = [
+    { label: 'Batch', value: batchName },
+    batchCode ? { label: 'Batch Code', value: batchCode } : null,
+    courseName ? { label: 'Course', value: courseName } : null,
+    startDate ? { label: 'Start Date', value: startDate } : null,
+    timing ? { label: 'Timing', value: timing } : null,
+    workingDays ? { label: 'Schedule Days', value: workingDays } : null,
+    mode || room ? { label: 'Mode / Location', value: [mode, room].filter(Boolean).join(' - ') } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    `You have been assigned to a new batch in EduPulse CRM: "${batchName}".`,
+    ...details.map((d) => `${d.label}: ${d.value}`),
+    '',
+    'This batch now appears in your My Schedule calendar.',
+  ].join('\n');
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>You have been assigned to a new training batch in <strong>EduPulse CRM</strong>. The sessions are now visible in your <strong>My Schedule</strong> view.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Batch Assignment',
+      bodyHtml,
+    }),
+    emailType: 'trainer_batch_assigned',
+    relatedEntityType: 'batch',
+    relatedEntityId: batchId,
+  });
+}
+
+export async function sendTrainerDemoScheduledEmail({
+  toEmail,
+  trainerName,
+  leadName,
+  interestedCourse = '',
+  counselorName = '',
+  demoDate = '',
+  timeSlot = '',
+  demoMode = 'Online',
+  locationOrLink = '',
+  interestLevel = 'Warm',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid trainer email provided' };
+  }
+
+  const safeName = trainerName || 'Trainer';
+  const subject = `Demo Class Scheduled: ${leadName}${interestedCourse ? ` - ${interestedCourse}` : ''}`;
+  const details = [
+    { label: 'Lead Name', value: leadName },
+    interestedCourse ? { label: 'Interested Course', value: interestedCourse } : null,
+    counselorName ? { label: 'Assigned Counsellor', value: counselorName } : null,
+    demoDate ? { label: 'Demo Date', value: demoDate } : null,
+    timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
+    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    interestLevel ? { label: 'Interest Level', value: interestLevel } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    `A new demo class has been scheduled for you by ${counselorName || 'Admissions Desk'}.`,
+    ...details.map((d) => `${d.label}: ${d.value}`),
+  ].join('\n');
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>A new demo class has been scheduled for you.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading: 'Demo Class Scheduled', bodyHtml }),
+    emailType: 'trainer_demo_scheduled',
+    relatedEntityType: 'demo',
+    relatedEntityId: demoId,
+  });
+}
+
+export async function sendLeadDemoScheduledEmail({
+  toEmail,
+  leadName,
+  interestedCourse = '',
+  trainerName = '',
+  counselorName = '',
+  demoDate = '',
+  timeSlot = '',
+  demoMode = 'Online',
+  locationOrLink = '',
+  demoId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid lead email provided' };
+  }
+
+  const safeName = leadName || 'Learner';
+  const subject = `Your Demo Class is Confirmed${interestedCourse ? ` - ${interestedCourse}` : ''}`;
+  const details = [
+    interestedCourse ? { label: 'Course', value: interestedCourse } : null,
+    trainerName ? { label: 'Faculty / Trainer', value: trainerName } : null,
+    demoDate ? { label: 'Date', value: demoDate } : null,
+    timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
+    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    counselorName ? { label: 'Counsellor', value: counselorName } : null,
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hi ${safeName},`,
+    '',
+    'Your live demo session at EduPulse Academy has been scheduled!',
+    ...details.map((d) => `${d.label}: ${d.value}`),
+  ].join('\n');
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+  const bodyHtml = `
+    <p>Hi <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>Your demo class at <strong>EduPulse Academy</strong> has been confirmed.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({ subject, heading: 'Demo Class Confirmation', bodyHtml }),
+    emailType: 'lead_demo_scheduled',
+    relatedEntityType: 'demo',
+    relatedEntityId: demoId,
+  });
+}

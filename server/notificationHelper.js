@@ -1,10 +1,15 @@
-import { pool } from './db.js';
+import { pool, withDbContext } from './db.js';
 import {
   sendFeeInstallmentAlertEmail,
   sendLeadCourseReminderEmail,
+  sendDemoLifecycleEmail,
+  sendBatchFullTrainerEmail,
+  hasSentEmailForEvent,
   isDeliverableEmail,
 } from './services/emailService.js';
 import { ensureEmailTables } from './utils/emailTables.js';
+import { ensureTimelineTables } from './utils/timelineTables.js';
+import { ensureDemoTables } from './utils/demoTables.js';
 
 const IST_TIMEZONE = 'Asia/Kolkata';
 
@@ -12,6 +17,7 @@ const TERMINAL_LEAD_STATUSES = new Set([
   'converted',
   'admitted',
   'lead confirmed (admitted)',
+  'converted / lost',
   'lost',
   'closed',
   'not interested',
@@ -81,6 +87,12 @@ export function isConvertedLeadStatus(status) {
   if (!status) return false;
   const s = String(status).trim().toLowerCase();
   return s === 'converted' || s === 'admitted' || s === 'lead confirmed (admitted)';
+}
+
+export function isLostLeadStatus(status) {
+  if (!status) return false;
+  const s = String(status).trim().toLowerCase();
+  return s === 'converted / lost' || s === 'lost';
 }
 
 export function isTerminalLeadStatus(status) {
@@ -650,6 +662,20 @@ export async function syncDueAndOverdueNotifications(force = false) {
       await ensureNotificationsTable();
       const todayYmd = getTodayISTDateStr();
 
+      // 0. Automatically mark active leads with due-today or overdue follow-up as 'Follow-up Required'
+      await pool.query(
+        `UPDATE leads
+         SET lead_status = 'Follow-up Required'
+         WHERE deleted_at IS NULL
+           AND converted_at IS NULL
+           AND next_follow_up_date IS NOT NULL
+           AND TO_CHAR(next_follow_up_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= $1
+           AND LOWER(TRIM(COALESCE(lead_status, ''))) NOT IN (
+             'follow-up required', 'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
+           )`,
+        [todayYmd]
+      ).catch(() => null);
+
       // 1. Check all active leads with a scheduled follow-up date today or earlier
       const leadsRes = await pool.query(`
         SELECT l.*
@@ -658,7 +684,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
           AND l.converted_at IS NULL
           AND l.next_follow_up_date IS NOT NULL
           AND LOWER(COALESCE(l.lead_status, '')) NOT IN (
-            'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+            'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
           )
           AND NOT EXISTS (
             SELECT 1 FROM admissions a
@@ -765,6 +791,9 @@ export async function syncDueAndOverdueNotifications(force = false) {
       // 3. Automated priority-based course follow-up emails (Hot=2d, Warm=4d, Cold=14d)
       await syncLeadPriorityCourseFollowUps(nowMs);
 
+      // 4. Automated Demo Class 24h & 1h reminders
+      await syncDemoClassReminders(nowMs);
+
       lastSyncAt = Date.now();
     } catch (err) {
       console.warn('Due & overdue notification sync warning:', err.message);
@@ -869,7 +898,7 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
         AND TRIM(l.email) <> ''
         AND LOWER(TRIM(COALESCE(l.priority, ''))) IN ('hot', 'warm', 'cold')
         AND LOWER(TRIM(COALESCE(l.lead_status, ''))) NOT IN (
-          'converted', 'admitted', 'lead confirmed (admitted)', 'lost', 'closed', 'not interested', 'junk', 'dead'
+          'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
         )
         AND NOT EXISTS (
           SELECT 1 FROM admissions a
@@ -919,6 +948,33 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
               messageId: mailRes.messageId || null,
             },
           });
+          await ensureTimelineTables().catch(() => false);
+          await pool
+            .query(
+              `INSERT INTO lead_timeline_messages (
+                 lead_id, direction, channel, subject, message, category, urgency,
+                 sender_name, sender_email, recipient_name, recipient_email, template_id,
+                 email_delivered, delivery_provider, delivery_message_id
+               )
+               VALUES ($1, 'sent', 'Email', $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12)`,
+              [
+                lead.id,
+                `Course Follow-up Sent (${eligibility.priorityLabel})${lead.interested_course ? ` — ${lead.interested_course}` : ''}`.slice(0, 255),
+                `Automated ${eligibility.delayDays}-day (${eligibility.priorityLabel}) course follow-up email sent to ${lead.full_name || 'Student'} (${lead.email})${
+                  lead.interested_course ? ` regarding ${lead.interested_course}` : ''
+                }.`,
+                'Course Follow-up',
+                eligibility.priorityLabel === 'Hot' ? 'Urgent' : eligibility.priorityLabel === 'Cold' ? 'Low' : 'Medium',
+                process.env.BREVO_SENDER_NAME || 'EduPulse Admissions Desk',
+                process.env.BREVO_SENDER_EMAIL || process.env.MAIL_FROM_EMAIL || '',
+                lead.full_name || '',
+                lead.email,
+                eligibility.eventKey,
+                mailRes.provider || 'brevo',
+                mailRes.messageId || null,
+              ]
+            )
+            .catch(() => null);
         }
       } catch (mailErr) {
         console.warn(`Priority course follow-up email warning for lead ${lead.id}:`, mailErr.message);
@@ -926,5 +982,459 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
     }
   } catch (err) {
     console.warn('Priority course follow-up sync warning:', err.message);
+  }
+}
+
+function parseDemoStartTimeHHMM(timeStr) {
+  const raw = String(timeStr || '').trim();
+  const m12 = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let hh = Number(m12[1]);
+    const mm = Number(m12[2]);
+    const ap = m12[3].toUpperCase();
+    if (ap === 'PM' && hh < 12) hh += 12;
+    if (ap === 'AM' && hh === 12) hh = 0;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+  const m24 = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (m24) {
+    return `${String(Number(m24[1])).padStart(2, '0')}:${m24[2]}`;
+  }
+  return '11:00';
+}
+
+export async function syncDemoClassReminders(nowMs = Date.now()) {
+  try {
+    await ensureDemoTables().catch(() => false);
+    const res = await pool.query(`
+      SELECT *
+      FROM demo_classes
+      WHERE demo_status IN ('Scheduled', 'Rescheduled')
+        AND demo_date >= CURRENT_DATE - 1
+        AND demo_date <= CURRENT_DATE + 2
+        AND lead_email IS NOT NULL
+        AND TRIM(lead_email) <> ''
+    `);
+
+    for (const demo of res.rows) {
+      if (!isDeliverableEmail(demo.lead_email)) continue;
+      const dateStr = toISTDateStr(demo.demo_date);
+      if (!dateStr) continue;
+      const hhmm = parseDemoStartTimeHHMM(demo.start_time || demo.demo_time);
+      const demoMs = new Date(`${dateStr}T${hhmm}:00+05:30`).getTime();
+      if (Number.isNaN(demoMs)) continue;
+
+      const diffHours = (demoMs - nowMs) / (60 * 60 * 1000);
+      if (diffHours <= 0) continue;
+
+      let kind = null;
+      let eventKey = null;
+      if (diffHours <= 1.25) {
+        kind = 'reminder_1h';
+        eventKey = `demo_rem_1h:${demo.id}:${dateStr}:${hhmm}`;
+      } else if (diffHours <= 24.5) {
+        kind = 'reminder_24h';
+        eventKey = `demo_rem_24h:${demo.id}:${dateStr}`;
+      }
+      if (!kind) continue;
+
+      const mailRes = await sendDemoLifecycleEmail({
+        kind,
+        eventKey,
+        toEmail: demo.lead_email,
+        studentName: demo.lead_name,
+        demoCode: demo.demo_code || `DEMO-${demo.id}`,
+        course: demo.interested_course || '',
+        demoTopic: demo.demo_topic || '',
+        trainerName: demo.trainer_name || '',
+        demoDate: dateStr,
+        startTime: demo.demo_time || hhmm,
+        endTime: demo.end_time || '',
+        demoMode: demo.demo_mode || 'Online',
+        meetingLocation: demo.meeting_location || '',
+        classroom: demo.classroom || '',
+        branch: demo.branch || '',
+        instructions: demo.instructions || '',
+        demoId: demo.id,
+      }).catch(() => null);
+
+      if (mailRes?.sent) {
+        await pool
+          .query(
+            `INSERT INTO demo_activity_logs (demo_id, action_type, actor_name, actor_role, details)
+             VALUES ($1, $2, 'System Automation', 'system', $3)`,
+            [
+              demo.id,
+              kind,
+              `Automatic ${kind === 'reminder_1h' ? '1-hour' : '24-hour'} Brevo reminder email sent to ${demo.lead_email}.`,
+            ]
+          )
+          .catch(() => null);
+      }
+    }
+  } catch (err) {
+    console.warn('Demo reminder sync warning:', err.message);
+  }
+}
+
+export async function notifyTrainerStudentDropped({
+  enrollmentId = null,
+  studentId = null,
+  courseId = null,
+  courseName = '',
+  batchId = null,
+  batchName = '',
+  withdrawalReason = '',
+  withdrawalDate = '',
+}) {
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const numericStudentId =
+      studentId !== null && studentId !== undefined && Number.isFinite(Number(studentId))
+        ? Number(studentId)
+        : null;
+    const numericCourseId =
+      courseId !== null && courseId !== undefined && Number.isFinite(Number(courseId))
+        ? Number(courseId)
+        : null;
+    const numericBatchId =
+      batchId !== null && batchId !== undefined && Number.isFinite(Number(batchId))
+        ? Number(batchId)
+        : null;
+
+    let studentName = 'A student';
+    let studentIdCode = '';
+    let admissionNo = '';
+    let resolvedCourseName = String(courseName || '').trim();
+
+    if (numericStudentId) {
+      const stuRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, first_name, last_name, student_id_code, admission_no, course
+           FROM students
+           WHERE id = $1
+           LIMIT 1`,
+          [numericStudentId]
+        )
+      );
+      if (stuRes.rows[0]) {
+        const s = stuRes.rows[0];
+        const full = [s.first_name, s.last_name].filter(Boolean).join(' ').trim();
+        if (full) studentName = full;
+        studentIdCode = s.student_id_code || '';
+        admissionNo = s.admission_no || '';
+        if (!resolvedCourseName && s.course) {
+          resolvedCourseName = String(s.course).trim();
+        }
+      }
+    }
+
+    let resolvedCourseId = numericCourseId;
+    let resolvedTrainerId = null;
+    let resolvedTrainerName = null;
+    let resolvedBatchId = numericBatchId;
+    let resolvedBatchName = String(batchName || '').trim();
+
+    if (numericCourseId || resolvedCourseName) {
+      const cRes = await pool.query(
+        `SELECT id, name, trainer_id
+         FROM courses
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericCourseId, resolvedCourseName]
+      );
+      if (cRes.rows[0]) {
+        resolvedCourseId = cRes.rows[0].id;
+        resolvedCourseName = cRes.rows[0].name || resolvedCourseName;
+        resolvedTrainerId = cRes.rows[0].trainer_id || null;
+      }
+    }
+
+    if (numericBatchId || resolvedBatchName) {
+      const bRes = await pool.query(
+        `SELECT id, batch_name, course_id, trainer_id, instructor_name
+         FROM batches
+         WHERE ($1::int IS NOT NULL AND id = $1)
+            OR ($2::text <> '' AND LOWER(TRIM(batch_name)) = LOWER(TRIM($2)))
+         ORDER BY (id = $1) DESC NULLS LAST
+         LIMIT 1`,
+        [numericBatchId, resolvedBatchName]
+      );
+      if (bRes.rows[0]) {
+        resolvedBatchId = bRes.rows[0].id;
+        resolvedBatchName = bRes.rows[0].batch_name || resolvedBatchName;
+        if (!resolvedCourseId && bRes.rows[0].course_id) {
+          resolvedCourseId = bRes.rows[0].course_id;
+          const c2Res = await pool.query('SELECT name, trainer_id FROM courses WHERE id = $1 LIMIT 1', [resolvedCourseId]);
+          if (c2Res.rows[0]) {
+            resolvedCourseName = resolvedCourseName || c2Res.rows[0].name;
+            if (!resolvedTrainerId) resolvedTrainerId = c2Res.rows[0].trainer_id || null;
+          }
+        }
+        if (!resolvedTrainerId && bRes.rows[0].trainer_id) {
+          resolvedTrainerId = bRes.rows[0].trainer_id;
+        }
+        if (!resolvedTrainerName && bRes.rows[0].instructor_name) {
+          resolvedTrainerName = bRes.rows[0].instructor_name;
+        }
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName && resolvedCourseName) {
+      const tRes = await pool.query('SELECT id, name, assigned_courses FROM trainers ORDER BY id ASC');
+      const matchedTrainer = (tRes.rows || []).find(
+        (t) =>
+          Array.isArray(t.assigned_courses) &&
+          t.assigned_courses.some((c) => String(c || '').trim().toLowerCase() === resolvedCourseName.toLowerCase())
+      );
+      if (matchedTrainer) {
+        resolvedTrainerId = matchedTrainer.id;
+        resolvedTrainerName = matchedTrainer.name;
+      }
+    }
+
+    if (!resolvedTrainerId && !resolvedTrainerName) return;
+
+    let trainerEmail = null;
+    let trainerName = resolvedTrainerName || 'Trainer';
+    if (resolvedTrainerId) {
+      const trRes = await pool.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [resolvedTrainerId]);
+      if (trRes.rows[0]) {
+        trainerEmail = trRes.rows[0].email ? String(trRes.rows[0].email).trim() : null;
+        trainerName = trRes.rows[0].name || trainerName;
+      }
+    }
+
+    let matchedUsersRes = { rows: [] };
+    if (resolvedTrainerId) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+           ORDER BY id DESC`,
+          [resolvedTrainerId]
+        )
+      );
+    }
+    if (matchedUsersRes.rows.length === 0) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer'
+             AND (
+               ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+               OR ($2::text IS NOT NULL AND (
+                 LOWER(name) = LOWER($2)
+                 OR LOWER(name) LIKE LOWER($2 || ' %')
+                 OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+               ))
+             )
+           ORDER BY id DESC`,
+          [trainerEmail || null, trainerName || null]
+        )
+      );
+    }
+
+    const targetIds = matchedUsersRes.rows.map((u) => u.id);
+    if (targetIds.length === 0) return;
+
+    const displayCourse = resolvedCourseName || 'the course';
+    const cleanReason = String(withdrawalReason || '').trim();
+    const description = `${studentName} has dropped out of ${displayCourse}${
+      resolvedBatchName ? ` • Batch: ${resolvedBatchName}` : ''
+    }${cleanReason ? ` (${cleanReason})` : ''}`;
+
+    const metadata = {
+      enrollmentId: enrollmentId || null,
+      studentId: numericStudentId,
+      studentIdCode,
+      studentName,
+      courseId: resolvedCourseId || null,
+      courseName: resolvedCourseName || '',
+      batchId: resolvedBatchId || null,
+      batchName: resolvedBatchName || '',
+      admissionNo,
+      withdrawalReason: cleanReason,
+      withdrawalDate: withdrawalDate || '',
+    };
+
+    for (const targetUserId of targetIds) {
+      const eventKey = `student_dropped:${enrollmentId || numericStudentId || studentName}:course:${
+        resolvedCourseId || displayCourse.toLowerCase()
+      }:trainer:${targetUserId}`;
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata, target_user_id)
+         VALUES ('student_dropped', $1, $2, 'Classes/Students', $3, 'student', $4, $5::jsonb, $6)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [
+          `Student Dropped Out: ${studentName}`,
+          description,
+          numericStudentId,
+          eventKey,
+          JSON.stringify(metadata),
+          targetUserId,
+        ]
+      );
+    }
+  } catch (err) {
+    console.warn('Student dropped trainer notification warning:', err.message);
+  }
+}
+
+export async function checkAndNotifyTrainerBatchFull({ batchId = null, batchName = '' }) {
+  const numericBatchId =
+    batchId !== null && batchId !== undefined && Number.isFinite(Number(batchId)) ? Number(batchId) : null;
+  const cleanBatchName = String(batchName || '').trim();
+  if (!numericBatchId && !cleanBatchName) return;
+
+  try {
+    await ensureNotificationsTable();
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+
+    const bRes = await pool.query(
+      `SELECT b.id, b.batch_name, b.batch_code, b.course_id, b.trainer_id, b.instructor_name,
+              b.max_capacity, b.current_enrolled,
+              c.name AS course_name, c.trainer_id AS course_trainer_id
+       FROM batches b
+       LEFT JOIN courses c ON b.course_id = c.id
+       WHERE ($1::int IS NOT NULL AND b.id = $1)
+          OR ($2::text <> '' AND LOWER(TRIM(b.batch_name)) = LOWER(TRIM($2)))
+       ORDER BY (b.id = $1) DESC NULLS LAST
+       LIMIT 1`,
+      [numericBatchId, cleanBatchName]
+    );
+    const batch = bRes.rows[0];
+    if (!batch) return;
+
+    const maxCapacity = Number(batch.max_capacity || 0);
+    if (!Number.isFinite(maxCapacity) || maxCapacity <= 0) return;
+
+    const colCheck = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'enrollments' AND column_name = 'lifecycle_status'
+       LIMIT 1`
+    );
+    const hasLifecycle = colCheck.rows.length > 0;
+
+    const countSql = hasLifecycle
+      ? `SELECT COUNT(*)::int AS cnt
+         FROM enrollments e
+         WHERE e.batch_id = $1
+           AND e.deleted_at IS NULL
+           AND COALESCE(e.lifecycle_status, 'Active') IN ('Active', 'On Hold')`
+      : `SELECT COUNT(*)::int AS cnt
+         FROM enrollments e
+         WHERE e.batch_id = $1
+           AND e.deleted_at IS NULL`;
+    const countRes = await pool.query(countSql, [batch.id]);
+    const enrolledCount = Number(countRes.rows[0]?.cnt ?? batch.current_enrolled ?? 0);
+
+    if (enrolledCount < maxCapacity) return;
+
+    const resolvedTrainerId = batch.trainer_id || batch.course_trainer_id || null;
+    const resolvedTrainerName = batch.instructor_name || null;
+    if (!resolvedTrainerId && !resolvedTrainerName) return;
+
+    let trainerEmail = null;
+    let trainerName = resolvedTrainerName || 'Trainer';
+    if (resolvedTrainerId) {
+      const trRes = await pool.query('SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [resolvedTrainerId]);
+      if (trRes.rows[0]) {
+        trainerEmail = trRes.rows[0].email ? String(trRes.rows[0].email).trim() : null;
+        trainerName = trRes.rows[0].name || trainerName;
+      }
+    }
+
+    let matchedUsersRes = { rows: [] };
+    if (resolvedTrainerId) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer' AND trainer_id = $1
+           ORDER BY id DESC`,
+          [resolvedTrainerId]
+        )
+      );
+    }
+    if (matchedUsersRes.rows.length === 0) {
+      matchedUsersRes = await withDbContext({ id: 0, role: 'director' }, (client) =>
+        client.query(
+          `SELECT id, name, email
+           FROM crm_users
+           WHERE LOWER(role) = 'trainer'
+             AND (
+               ($1::text IS NOT NULL AND LOWER(email) = LOWER($1))
+               OR ($2::text IS NOT NULL AND (
+                 LOWER(name) = LOWER($2)
+                 OR LOWER(name) LIKE LOWER($2 || ' %')
+                 OR LOWER(SPLIT_PART(name, ' ', 1)) = LOWER($2)
+               ))
+             )
+           ORDER BY id DESC`,
+          [trainerEmail || null, trainerName || null]
+        )
+      );
+    }
+
+    const targetIds = matchedUsersRes.rows.map((u) => u.id);
+    const emailRecipients = new Set();
+    if (trainerEmail && isDeliverableEmail(trainerEmail)) emailRecipients.add(trainerEmail);
+    for (const u of matchedUsersRes.rows) {
+      if (u.email && isDeliverableEmail(u.email)) emailRecipients.add(String(u.email).trim());
+    }
+
+    const courseName = batch.course_name || '';
+    const title = `Batch Seats Full: ${batch.batch_name}`;
+    const description = `All ${maxCapacity} seats in batch ${batch.batch_name}${
+      courseName ? ` (${courseName})` : ''
+    } are now filled (${enrolledCount}/${maxCapacity}).`;
+    const metadata = {
+      batchId: batch.id,
+      batchCode: batch.batch_code || '',
+      batchName: batch.batch_name,
+      courseName,
+      enrolledCount,
+      maxCapacity,
+    };
+
+    for (const targetUserId of targetIds) {
+      const eventKey = `batch_full:${batch.id}:cap:${maxCapacity}:trainer:${targetUserId}`;
+      await pool.query(
+        `INSERT INTO notifications (type, title, description, category, related_id, entity_type, event_key, metadata, target_user_id)
+         VALUES ('batch_full', $1, $2, 'Batches', $3, 'batch', $4, $5::jsonb, $6)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [title, description, batch.id, eventKey, JSON.stringify(metadata), targetUserId]
+      );
+    }
+
+    for (const recipientEmail of emailRecipients) {
+      const emailEventKey = `batch_full:${batch.id}:cap:${maxCapacity}:${recipientEmail.toLowerCase()}`;
+      const alreadySent = await hasSentEmailForEvent(emailEventKey).catch(() => false);
+      if (alreadySent) continue;
+      await sendBatchFullTrainerEmail({
+        toEmail: recipientEmail,
+        trainerName,
+        batchName: batch.batch_name,
+        batchCode: batch.batch_code || '',
+        course: courseName,
+        enrolledCount,
+        maxCapacity,
+        batchId: batch.id,
+        eventKey: emailEventKey,
+      }).catch((emailErr) => console.warn('Batch full trainer email warning:', emailErr.message));
+    }
+  } catch (err) {
+    console.warn('Batch full trainer notification warning:', err.message);
   }
 }

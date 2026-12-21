@@ -17,9 +17,13 @@ import TrainersModule from './components/TrainersModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
 import AccountSettingsModule from './components/AccountSettingsModule';
+import TrainerScheduleModule from './components/TrainerScheduleModule';
+import TrainerProfileModule from './components/TrainerProfileModule';
 import AssignStudentsModal from './components/AssignStudentsModal';
 import BatchCalendarModal from './components/BatchCalendarModal';
 import BatchAlerts from './components/BatchAlerts';
+import TrainerRequestsModule from './components/TrainerRequestsModule';
+import AdminRequestsModule from './components/AdminRequestsModule';
 
 // Modals
 import NewLeadModal from "./components/NewLeadModal";
@@ -38,17 +42,44 @@ import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./co
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
 
 // Deepak : Change mock data to original data
-import { initialInstituteData } from "./data/constants";
+import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from "./data/constants";
+import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests'];
 const PATH_TABS = new Set(['courses', 'colleges']);
+const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
+const TRAINER_TAB_PATHS = {
+  dashboard: '/trainer/dashboard',
+  batches: '/trainer/batches',
+  students: '/trainer/students',
+  schedule: '/trainer/schedule',
+  'demo-classes': '/trainer/demo-classes',
+  'leave-management': '/trainer/requests',
+  profile: '/trainer/profile',
+  'account-settings': '/trainer/profile',
+};
+const TRAINER_PATH_TO_TAB = {
+  '/trainer': 'dashboard',
+  '/trainer/dashboard': 'dashboard',
+  '/trainer/batches': 'batches',
+  '/trainer/students': 'students',
+  '/trainer/schedule': 'schedule',
+  '/trainer/demo-classes': 'demo-classes',
+  '/trainer/requests': 'leave-management',
+  '/trainer/leave-management': 'leave-management',
+  '/trainer/profile': 'profile',
+};
 
 const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
   try {
-    if (window.location.pathname === '/leads/recycle-bin') {
+    const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (normalizedPath === '/leads/recycle-bin') {
       return 'leads';
+    }
+    if (TRAINER_PATH_TO_TAB[normalizedPath]) {
+      return TRAINER_PATH_TO_TAB[normalizedPath];
     }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
@@ -128,7 +159,11 @@ export default function App() {
     setOnUnauthorized(() => {
       clearCsrfToken();
       setAuthState({ checked: true, user: null });
-      if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
+      if (
+        typeof window !== 'undefined' &&
+        window.location.hash !== '#inquire' &&
+        window.location.pathname !== '/reset-password'
+      ) {
         window.history.replaceState({}, '', '/login');
       }
     });
@@ -171,9 +206,18 @@ export default function App() {
       }
 
       if (!authState.user) {
-        if (authState.checked && (window.location.pathname !== '/login' || window.location.search !== '')) {
+        const isResetRoute = window.location.pathname === '/reset-password';
+        if (authState.checked && !isResetRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
           window.history.replaceState({}, '', '/login');
         }
+        return;
+      }
+
+      if (
+        authState.user.role === 'trainer' &&
+        !TRAINER_ALLOWED_TABS.includes(activeTab)
+      ) {
+        setActiveTab('dashboard');
         return;
       }
 
@@ -184,7 +228,14 @@ export default function App() {
           return;
         }
         const url = new URL(window.location.href);
-        if (PATH_TABS.has(activeTab)) {
+        if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
+          const expectedPath = TRAINER_TAB_PATHS[activeTab];
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
+            window.history.replaceState({}, '', url);
+          }
+        } else if (PATH_TABS.has(activeTab)) {
           const expectedPath = `/${activeTab}`;
           if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
             url.pathname = expectedPath;
@@ -207,9 +258,12 @@ export default function App() {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
       const paramTab = params.get('tab');
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       const pathTab = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
       const timelineId = params.get('timeline');
-      const targetTab = (paramTab && VALID_TABS.includes(paramTab))
+      const targetTab = TRAINER_PATH_TO_TAB[normalizedPath]
+        ? TRAINER_PATH_TO_TAB[normalizedPath]
+        : (paramTab && VALID_TABS.includes(paramTab))
         ? paramTab
         : (pathTab && VALID_TABS.includes(pathTab))
         ? pathTab
@@ -359,21 +413,23 @@ export default function App() {
         if (result.success) {
           setInstituteData(prev => {
             const serverLeads = Array.isArray(result.recentLeads) ? result.recentLeads : [];
-            const allAdmissions = Array.isArray(result.admissions) ? result.admissions : [];
-            const admittedPhones = new Set(allAdmissions.map(a => String(a.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean));
-            const admittedNames = new Set(allAdmissions.map(a => (a.studentName || a.student_name || '').trim().toLowerCase()).filter(Boolean));
             const leadMap = new Map();
             serverLeads.forEach(l => {
               if (!l) return;
-              if (l.status === 'Lead Confirmed (Admitted)' || l.status === 'Admitted' || l.status === 'Converted') return;
               const cleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-              if (cleanPhone && admittedPhones.has(cleanPhone)) return;
-              const cleanName = (l.name || '').trim().toLowerCase();
-              if (cleanName && admittedNames.has(cleanName)) return;
-
               const key = cleanPhone ? `phone_${cleanPhone}` : `id_${l.id}`;
               if (!leadMap.has(key)) {
-                leadMap.set(key, l);
+                const normalizedStatus = isLostLeadStatus(l.status) ? 'Lost' : l.status;
+                const normalizedPriority = isConvertedLeadStatus(normalizedStatus) ? 'Admitted' : l.priority;
+                const autoFollowUpRequired =
+                  !isConvertedLeadStatus(normalizedStatus) &&
+                  !isLostLeadStatus(normalizedStatus) &&
+                  isFollowUpDue(l.nextFollowUpDate);
+                leadMap.set(key, {
+                  ...l,
+                  status: autoFollowUpRequired ? 'Follow-up Required' : normalizedStatus,
+                  priority: normalizedPriority,
+                });
               }
             });
             const mergedLeads = Array.from(leadMap.values()).map(l => {
@@ -412,7 +468,8 @@ export default function App() {
             const totalStuds = mergedStudents.length;
             const totalAdms = mergedAdmissions.length;
             const totalLds = mergedLeads.length;
-            const convRate = (totalLds + totalAdms) > 0 ? `${Math.round((totalAdms / (totalLds + totalAdms)) * 100)}%` : '0%';
+            const unconvertedLds = mergedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            const convRate = (unconvertedLds + totalAdms) > 0 ? `${Math.round((totalAdms / (unconvertedLds + totalAdms)) * 100)}%` : '0%';
             const collRate = (totalRev + totalPend > 0)
               ? `${Math.round((totalRev / (totalRev + totalPend)) * 100)}%`
               : '100%';
@@ -441,6 +498,9 @@ export default function App() {
               trainers: mergedTrainers,
               admissions: mergedAdmissions,
               students: mergedStudents,
+              demos: Array.isArray(result.demos) ? result.demos : [],
+              meetings: Array.isArray(result.meetings) ? result.meetings : [],
+              currentTrainerId: result.currentTrainerId || null,
               feeTransactions: mergedFees,
               financialAdjustments: Array.isArray(result.financialAdjustments) ? result.financialAdjustments : (prev.financialAdjustments || []),
               revenueTimeline: result.revenueTimeline && result.revenueTimeline.length > 0 ? result.revenueTimeline : prev.revenueTimeline,
@@ -475,7 +535,13 @@ export default function App() {
     if (!res.ok || !data?.success) {
       throw new Error(data?.error || data?.message || 'Failed to save lead. Please try again.');
     }
-    const leadToAdd = data.lead || newLead;
+    const rawLeadToAdd = data.lead || newLead;
+    const leadToAdd =
+      !isConvertedLeadStatus(rawLeadToAdd.status) &&
+      !isLostLeadStatus(rawLeadToAdd.status) &&
+      isFollowUpDue(rawLeadToAdd.nextFollowUpDate)
+        ? { ...rawLeadToAdd, status: 'Follow-up Required' }
+        : rawLeadToAdd;
 
     setInstituteData((prev) => {
       const cleanNewPhone = String(leadToAdd.phone || '').replace(/\D/g, '').slice(-10);
@@ -498,14 +564,22 @@ export default function App() {
   };
 
   const handleLeadUpdated = (updatedLead) => {
+    const existingLead = (instituteData.recentLeads || []).find(l => l.id === updatedLead.id);
+    const wasConverted = existingLead && isConvertedLeadStatus(existingLead.status);
+    const safeUpdatedLead = wasConverted
+      ? { ...updatedLead, status: existingLead.status, priority: 'Admitted', nextFollowUpDate: '' }
+      : (!isConvertedLeadStatus(updatedLead.status) && !isLostLeadStatus(updatedLead.status) && isFollowUpDue(updatedLead.nextFollowUpDate)
+          ? { ...updatedLead, status: 'Follow-up Required' }
+          : updatedLead);
+
     setInstituteData(prev => ({
       ...prev,
-      recentLeads: prev.recentLeads.map(l => (l.id === updatedLead.id ? updatedLead : l))
+      recentLeads: prev.recentLeads.map(l => (l.id === safeUpdatedLead.id ? safeUpdatedLead : l))
     }));
-    apiFetch(`/api/leads/${updatedLead.id}`, {
+    apiFetch(`/api/leads/${safeUpdatedLead.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updatedLead)
+      body: JSON.stringify(safeUpdatedLead)
     })
       .then(() => triggerNotificationsRefresh())
       .catch(() => null);
@@ -513,7 +587,7 @@ export default function App() {
 
   const handleLeadDeleted = (leadId) => {
     setInstituteData(prev => {
-      const updatedLeads = prev.recentLeads.filter(l => l.id !== leadId);
+      const updatedLeads = prev.recentLeads.filter(l => String(l.id) !== String(leadId));
       return {
         ...prev,
         recentLeads: updatedLeads,
@@ -526,6 +600,28 @@ export default function App() {
     apiFetch(`/api/leads/${leadId}`, {
       method: 'DELETE'
     }).catch(() => null);
+  };
+
+  const handleLeadPermanentlyDeleted = (deletedLead) => {
+    if (!deletedLead) return;
+    const delPhone = String(deletedLead.phone || '').replace(/\D/g, '').slice(-10);
+    setInstituteData(prev => {
+      const updatedLeads = (prev.recentLeads || []).filter(l => {
+        if (!l) return false;
+        if (String(l.id) === String(deletedLead.id)) return false;
+        const lPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
+        if (delPhone && lPhone && lPhone === delPhone) return false;
+        return true;
+      });
+      return {
+        ...prev,
+        recentLeads: updatedLeads,
+        stats: {
+          ...prev.stats,
+          newLeadsThisMonth: updatedLeads.length
+        }
+      };
+    });
   };
 
   const handleBatchLeadsImported = async (newLeads) => {
@@ -563,10 +659,21 @@ export default function App() {
   };
 
   const handleUpdateLeadStatus = (leadId, newStatus) => {
+    const targetLead = (instituteData.recentLeads || []).find(l => l.id === leadId);
+    if (targetLead && isConvertedLeadStatus(targetLead.status)) {
+      return;
+    }
+    const clearFollowUp = isConvertedLeadStatus(newStatus);
     setInstituteData((prev) => ({
       ...prev,
       recentLeads: prev.recentLeads.map((l) =>
-        l.id === leadId ? { ...l, status: newStatus } : l,
+        l.id === leadId
+          ? {
+              ...l,
+              status: newStatus,
+              ...(clearFollowUp ? { nextFollowUpDate: '' } : {}),
+            }
+          : l,
       ),
     }));
     apiFetch(`/api/leads/${leadId}`, {
@@ -637,14 +744,21 @@ export default function App() {
   };
 
   const handleLogLeadCall = (leadId, call, nextFollowUp) => {
+    const nextIsDue = Boolean(nextFollowUp && isFollowUpDue(nextFollowUp));
     setInstituteData(prev => ({
       ...prev,
       recentLeads: prev.recentLeads.map(l => {
         if (l.id === leadId) {
           const callHistory = [call, ...(l.callHistory || [])];
+          const canAutoChangeStatus = !isConvertedLeadStatus(l.status) && !isLostLeadStatus(l.status);
+          const shouldPromoteToContacted = !l.status || l.status === 'New' || l.status === 'New Inquiry';
+          const nextStatus = canAutoChangeStatus
+            ? (nextIsDue ? 'Follow-up Required' : (shouldPromoteToContacted ? 'Contacted' : l.status))
+            : l.status;
           return {
             ...l,
             callHistory,
+            status: nextStatus,
             ...(nextFollowUp ? { nextFollowUpDate: nextFollowUp } : {})
           };
         }
@@ -671,6 +785,7 @@ export default function App() {
         return {
           ...l,
           name: updates.name || l.name,
+          status: updates.status || l.status,
           priority: updates.priority || l.priority,
           urgency: updates.urgency || l.urgency,
           category: updates.category || l.category,
@@ -688,6 +803,7 @@ export default function App() {
       return {
         ...prev,
         name: updates.name || prev.name,
+        status: updates.status || prev.status,
         priority: updates.priority || prev.priority,
         urgency: updates.urgency || prev.urgency,
         category: updates.category || prev.category,
@@ -759,14 +875,18 @@ export default function App() {
       const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
       const targetLeadName = (safeAdmission.studentName || leadForConversion?.name || '').trim().toLowerCase();
 
-      const updatedLeads = (prev.recentLeads || []).filter((l) => {
-        if (!l) return false;
-        if (targetLeadId && l.id === targetLeadId) return false;
-        if (leadForConversion && (l.id === leadForConversion.id || l.name === leadForConversion.name)) return false;
+      const updatedLeads = (prev.recentLeads || []).map((l) => {
+        if (!l) return l;
         const lCleanPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-        if (leadPhone && lCleanPhone && leadPhone === lCleanPhone) return false;
-        if (l.name && targetLeadName && l.name.trim().toLowerCase() === targetLeadName) return false;
-        return true;
+        const isMatched = Boolean(
+          (targetLeadId && String(l.id) === String(targetLeadId)) ||
+          (leadForConversion?.id && String(l.id) === String(leadForConversion.id)) ||
+          (leadPhone && lCleanPhone && leadPhone === lCleanPhone) ||
+          (!targetLeadId && !leadPhone && l.name && targetLeadName && l.name.trim().toLowerCase() === targetLeadName)
+        );
+        return isMatched
+          ? { ...l, status: 'Lead Confirmed (Admitted)', priority: 'Admitted', nextFollowUpDate: '' }
+          : l;
       });
 
       const existingStudents = prev.students || [];
@@ -823,27 +943,28 @@ export default function App() {
           totalStudents: updatedStudents.length,
           monthlyRevenue: totalRevenue,
           pendingFees: totalPending,
-          leadConversionRate:
-            updatedLeads.length + updatedAdmissions.length > 0 ?
-              `${Math.round((updatedAdmissions.length / (updatedLeads.length + updatedAdmissions.length)) * 100)}%`
-            : "0%",
+          leadConversionRate: (() => {
+            const unconvertedCount = updatedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            return unconvertedCount + updatedAdmissions.length > 0
+              ? `${Math.round((updatedAdmissions.length / (unconvertedCount + updatedAdmissions.length)) * 100)}%`
+              : "0%";
+          })(),
         },
       };
     });
 
-    const leadIdToDelete = safeAdmission.leadId || leadForConversion?.id;
-    if (leadIdToDelete) {
-      apiFetch(`/api/leads/${leadIdToDelete}`, { method: 'DELETE' }).catch(() => null);
-    }
-    const leadPhoneToDelete = String(safeAdmission.phone || leadForConversion?.phone || '').replace(/\D/g, '').slice(-10);
-    if (leadPhoneToDelete) {
-      apiFetch(`/api/leads/by-phone/${leadPhoneToDelete}`, { method: 'DELETE' }).catch(() => null);
+    const targetLeadId = safeAdmission.leadId || leadForConversion?.id;
+    if (!safeAdmission._persisted && targetLeadId) {
+      apiFetch(`/api/leads/${targetLeadId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Lead Confirmed (Admitted)' })
+      }).catch(() => null);
     }
 
     setLeadForConversion(null);
     setIsAdmissionModalOpen(false);
     handleTabChange('admissions');
-    setConfirmedAdmissionLetter(safeAdmission);
 
     // Send ONLY Admission Confirmation WhatsApp from Admissions Pipeline
     if (safeAdmission.phone) {
@@ -897,6 +1018,8 @@ export default function App() {
   const handleDeleteAdmission = (admissionId) => {
     if (!admissionId) return;
 
+    const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
+
     setInstituteData((prev) => {
       const targetAdm = (prev.admissions || []).find(
         (a) =>
@@ -908,6 +1031,27 @@ export default function App() {
       const targetPhone = targetAdm?.phone
         ? String(targetAdm.phone).replace(/\D/g, '').slice(-10)
         : '';
+      const targetName = (targetAdm?.studentName || targetAdm?.student_name || '').trim().toLowerCase();
+
+      const updatedLeads = (prev.recentLeads || []).map((l) => {
+        if (!l || !isConvertedLeadStatus(l.status)) return l;
+        const lPhone = l.phone ? String(l.phone).replace(/\D/g, '').slice(-10) : '';
+        const lName = (l.name || '').trim().toLowerCase();
+        const matchesAdm = Boolean(
+          (targetAdm?.leadId && String(l.id) === String(targetAdm.leadId)) ||
+          (targetPhone && lPhone && lPhone === targetPhone) ||
+          (!targetPhone && targetName && lName && lName === targetName)
+        );
+        return matchesAdm
+          ? {
+              ...l,
+              status: 'Lost',
+              priority: 'Cold',
+              urgency: 'Low',
+              nextFollowUpDate: coldFollowUpDate,
+            }
+          : l;
+      });
 
       const updatedAdmissions = (prev.admissions || []).filter(
         (a) =>
@@ -940,16 +1084,19 @@ export default function App() {
       return {
         ...prev,
         admissions: updatedAdmissions,
+        recentLeads: updatedLeads,
         students: updatedStudents,
         stats: {
           ...prev.stats,
           confirmedAdmissions: updatedAdmissions.length,
           totalRevenue,
           pendingFees: totalPending,
-          conversionRate:
-            (prev.recentLeads || []).length + updatedAdmissions.length > 0
-              ? `${Math.round((updatedAdmissions.length / ((prev.recentLeads || []).length + updatedAdmissions.length)) * 100)}%`
-              : "0%",
+          conversionRate: (() => {
+            const unconvertedCount = updatedLeads.filter(l => !isConvertedLeadStatus(l?.status)).length;
+            return unconvertedCount + updatedAdmissions.length > 0
+              ? `${Math.round((updatedAdmissions.length / (unconvertedCount + updatedAdmissions.length)) * 100)}%`
+              : "0%";
+          })(),
           collectionRate:
             totalRevenue + totalPending > 0
               ? `${Math.round((totalRevenue / (totalRevenue + totalPending)) * 100)}%`
@@ -960,7 +1107,9 @@ export default function App() {
 
     apiFetch(`/api/admissions/${admissionId}`, {
       method: "DELETE",
-    }).catch((err) => console.warn("Failed to delete admission from server:", err));
+    })
+      .then(() => triggerNotificationsRefresh())
+      .catch((err) => console.warn("Failed to delete admission from server:", err));
   };
 
   const handleDeleteStudent = async (student) => {
@@ -1371,7 +1520,9 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTrainer)
-    }).catch(() => null);
+    })
+      .then(() => fetchDashboardData())
+      .catch(() => null);
   };
 
   const handleTrainerUpdated = (updatedTrainer) => {
@@ -1394,7 +1545,9 @@ export default function App() {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updatedTrainer)
-    }).catch(err => console.warn('Failed to update trainer on server:', err));
+    })
+      .then(() => fetchDashboardData())
+      .catch(err => console.warn('Failed to update trainer on server:', err));
   };
 
   const handleTrainerDeleted = (trainerId) => {
@@ -1573,6 +1726,56 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
+    if (entityType === 'course' || nType === 'course_assigned') {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      handleTabChange(isTrainerUser ? 'batches' : 'courses');
+      if (meta.courseName || meta.courseCode) {
+        setGlobalSearch(meta.courseName || meta.courseCode);
+      }
+      return;
+    }
+
+    if (entityType === 'batch' || nType === 'batch_assigned' || nType === 'batch_full' || nType === 'batch') {
+      handleTabChange('batches');
+      if (meta.batchName || meta.batchCode) {
+        setGlobalSearch(meta.batchName || meta.batchCode);
+      }
+      return;
+    }
+
+    if (entityType === 'student' || nType === 'student_enrolled' || nType === 'student_dropped') {
+      const matchedStu = (instituteData.students || []).find((s) => {
+        if (!s) return false;
+        if ((meta.studentId || notification.related_id) && String(s.id) === String(meta.studentId || notification.related_id)) return true;
+        if (meta.studentIdCode && s.studentId && s.studentId.toLowerCase() === String(meta.studentIdCode).toLowerCase()) return true;
+        if (meta.admissionNo && s.admissionNo && s.admissionNo.toLowerCase() === String(meta.admissionNo).toLowerCase()) return true;
+        if (inferredName && s.name && s.name.trim().toLowerCase() === inferredName.toLowerCase()) return true;
+        return false;
+      });
+      if (matchedStu) {
+        handleOpenStudentProfile(matchedStu);
+        handleTabChange('students');
+      } else {
+        setSelectedStudentForProfile(null);
+        handleTabChange('students');
+        if (meta.studentName || meta.studentIdCode || inferredName) {
+          setGlobalSearch(meta.studentName || meta.studentIdCode || inferredName);
+        }
+      }
+      return;
+    }
+
+    if (entityType === 'schedule' || nType === 'schedule' || nType === 'meeting') {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      handleTabChange(isTrainerUser ? 'schedule' : 'trainers');
+      return;
+    }
+
+    if (entityType === 'demo' || ['demo', 'class', 'session'].includes(nType)) {
+      handleTabChange('demo-classes');
+      return;
+    }
+
     if (entityType === 'lead' || nType === 'lead') {
       const matchedLead = (instituteData.recentLeads || []).find((l) => {
         if (!l) return false;
@@ -1713,6 +1916,7 @@ export default function App() {
               userRole={authState.user?.role}
               onBack={closeLeadsRecycleBin}
               onLeadRestored={handleLeadRestored}
+              onLeadPermanentlyDeleted={handleLeadPermanentlyDeleted}
             />
           );
         }
@@ -1825,6 +2029,7 @@ export default function App() {
             admissions={instituteData.admissions}
             students={instituteData.students}
             trainers={instituteData.trainers}
+            userRole={authState.user?.role}
             onOpenNewBatch={() => {
               setBatchToEdit(null);
               setIsBatchModalOpen(true);
@@ -1923,6 +2128,23 @@ export default function App() {
           />
         );
       case 'account-settings':
+      case 'profile':
+        if (authState.user?.role === 'trainer') {
+          return (
+            <TrainerProfileModule
+              currentUser={authState.user}
+              onNavigate={handleTabChange}
+              onLogout={handleLogout}
+              onProfileUpdated={(updated) => {
+                setAuthState((prev) => ({
+                  ...prev,
+                  user: prev.user ? { ...prev.user, ...updated } : prev.user,
+                }));
+                fetchDashboardData();
+              }}
+            />
+          );
+        }
         return (
           <AccountSettingsModule
             currentUser={authState.user}
@@ -1930,6 +2152,50 @@ export default function App() {
             onLogout={handleLogout}
           />
         );
+      case 'schedule':
+        return (
+          <TrainerScheduleModule
+            currentUser={authState.user}
+            batches={instituteData.batches}
+            onNavigate={handleTabChange}
+          />
+        );
+            case 'demo-classes': {
+        return (
+          <div className="p-6 md:p-8 max-w-4xl mx-auto">
+            <div className="bg-white rounded-xl border border-slate-200 p-8 shadow-2xs text-center space-y-3">
+              <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                /trainer/demo-classes
+              </span>
+              <h2 className="text-xl font-bold text-slate-900">Demo Classes</h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                This Trainer Panel route is reserved for the dedicated Demo Classes module.
+              </p>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('schedule')}
+                  className="px-4 py-2 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
+                >
+                  Back to My Schedule
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'leave-management':
+        return <TrainerRequestsModule currentUser={authState.user} />;
+
+      case 'requests':
+        return (
+          <AdminRequestsModule
+            currentUser={authState.user}
+            onRefresh={fetchDashboardData}
+          />
+        );
+      
       default:
         return authState.user?.role === 'trainer' ? (
           <TrainerDashboard
@@ -2031,7 +2297,10 @@ export default function App() {
     setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
-      if (PATH_TABS.has(tab)) {
+      if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
+        url.pathname = TRAINER_TAB_PATHS[tab];
+        url.searchParams.delete('tab');
+      } else if (PATH_TABS.has(tab)) {
         url.pathname = `/${tab}`;
         url.searchParams.delete('tab');
       } else {
@@ -2078,6 +2347,7 @@ export default function App() {
           data={instituteData}
           onNavigate={handleTabChange}
           onOpenNotificationRecord={handleOpenNotificationRecord}
+          currentUser={authState.user}
         />
 
         <BatchAlerts
@@ -2146,6 +2416,7 @@ export default function App() {
         }}
         batch={batchForCalendar}
         onReschedule={handleRescheduleClass}
+        readOnly={authState.user?.role === 'trainer'}
       />
 
       <AssignStudentsModal
@@ -2192,6 +2463,7 @@ export default function App() {
         isOpen={isUsersAdminOpen}
         onClose={() => setIsUsersAdminOpen(false)}
         currentUser={authState.user}
+        trainers={instituteData.trainers}
       />
     </div>
   );

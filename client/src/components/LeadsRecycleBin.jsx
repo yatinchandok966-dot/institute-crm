@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
-export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadRestored }) {
+export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadRestored, onLeadPermanentlyDeleted }) {
   const isDirector = userRole === 'director';
   const [deletedLeads, setDeletedLeads] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -119,6 +119,9 @@ export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadR
         return;
       }
       setDeletedLeads((prev) => prev.filter((item) => item.id !== target.id));
+      if (onLeadPermanentlyDeleted) {
+        onLeadPermanentlyDeleted(target);
+      }
     } catch {
       setError('Network error while deleting lead permanently');
     } finally {
@@ -165,6 +168,15 @@ export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadR
       .slice(0, 2)
       .map((p) => p[0]?.toUpperCase() || '')
       .join('') || 'L';
+
+    // Auto-purge countdown: 30 days from deletedAt
+  const getDaysRemaining = (deletedAt) => {
+    if (!deletedAt) return null;
+    const ms = new Date(deletedAt).getTime();
+    if (isNaN(ms)) return null;
+    const elapsedDays = Math.floor((Date.now() - ms) / (24 * 60 * 60 * 1000));
+    return Math.max(0, 30 - elapsedDays);
+  };
 
   return (
     <div className="p-4 sm:p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
@@ -418,15 +430,34 @@ export default function LeadsRecycleBin({ userRole = 'director', onBack, onLeadR
                     </td>
 
                     <td className="px-4 py-3.5">
-                      <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
-                        <Clock className="w-3 h-3 text-slate-400 shrink-0" />
-                        <span>{formatDateTime(lead.deletedAt)}</span>
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-0.5">
-                        <User className="w-3 h-3 text-slate-400 shrink-0" />
-                        <span>By {lead.deletedByName || 'Staff'}</span>
-                      </div>
-                    </td>
+  <div className="flex items-center gap-1.5 text-slate-700 font-semibold">
+    <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+    <span>{formatDateTime(lead.deletedAt)}</span>
+  </div>
+  <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-0.5">
+    <User className="w-3 h-3 text-slate-400 shrink-0" />
+    <span>By {lead.deletedByName || 'Staff'}</span>
+  </div>
+  {/* NEW: auto-delete countdown */}
+    {/* Auto-delete countdown */}
+  {(() => {
+    const days = getDaysRemaining(lead.deletedAt);
+    if (days === null) return null;
+    return (
+      <div
+        className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+          days <= 3
+            ? 'bg-rose-50 text-rose-700 border-rose-200'
+            : days <= 7
+            ? 'bg-amber-50 text-amber-700 border-amber-200'
+            : 'bg-slate-50 text-slate-600 border-slate-200'
+        }`}
+      >
+        {days === 0 ? 'Auto-deletes today' : `Auto-deletes in ${days}d`}
+      </div>
+    );
+  })()}
+</td>
 
                     <td className="px-4 py-3.5 text-right">
                       <div className="inline-flex items-center gap-2">

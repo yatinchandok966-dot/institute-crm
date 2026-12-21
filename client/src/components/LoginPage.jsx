@@ -394,48 +394,40 @@ export default function LoginPage({ onLoginSuccess }) {
                 {showForgotNote && (
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5 text-xs">
                     <p className="text-[11px] text-slate-600 leading-relaxed">
-                      Enter your staff email to receive a single-use password reset link via Brevo.
+                      We&apos;ll send a verification link via Brevo to your staff email above.
                     </p>
-                    <div className="flex gap-2">
-                      <input
-                        type="email"
-                        value={forgotEmail}
-                        onChange={(e) => setForgotEmail(e.target.value)}
-                        placeholder="you@edupulse.org"
-                        className="flex-1 px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#6344e6]/20 focus:border-[#6344e6]"
-                      />
-                      <button
-                        type="button"
-                        disabled={forgotSending || !forgotEmail.trim()}
-                        onClick={async () => {
-                          setForgotSending(true);
-                          setForgotStatus({ type: '', text: '' });
-                          try {
-                            const res = await fetch('/api/auth/forgot-password', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ email: forgotEmail.trim() }),
+                    <button
+                      type="button"
+                      disabled={forgotSending || !(email.trim() || forgotEmail.trim())}
+                      onClick={async () => {
+                        const targetEmail = (email.trim() || forgotEmail.trim());
+                        setForgotSending(true);
+                        setForgotStatus({ type: '', text: '' });
+                        try {
+                          const res = await fetch('/api/auth/forgot-password', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ email: targetEmail }),
+                          });
+                          const data = await res.json().catch(() => ({}));
+                          if (!res.ok) {
+                            setForgotStatus({ type: 'error', text: data.error || 'Could not send reset email.' });
+                          } else {
+                            setForgotStatus({
+                              type: 'success',
+                              text: data.message || 'If an active account matches that email, a reset link has been sent.',
                             });
-                            const data = await res.json().catch(() => ({}));
-                            if (!res.ok) {
-                              setForgotStatus({ type: 'error', text: data.error || 'Could not send reset email.' });
-                            } else {
-                              setForgotStatus({
-                                type: 'success',
-                                text: data.message || 'If an active account matches that email, a reset link has been sent.',
-                              });
-                            }
-                          } catch {
-                            setForgotStatus({ type: 'error', text: 'Network error sending reset email.' });
-                          } finally {
-                            setForgotSending(false);
                           }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-[#6344e6] hover:bg-[#5335d4] disabled:opacity-50 text-white text-[11px] font-semibold shrink-0"
-                      >
-                        {forgotSending ? 'Sending...' : 'Send Link'}
-                      </button>
-                    </div>
+                        } catch {
+                          setForgotStatus({ type: 'error', text: 'Network error sending reset email.' });
+                        } finally {
+                          setForgotSending(false);
+                        }
+                      }}
+                      className="w-full py-2 rounded-lg bg-[#6344e6] hover:bg-[#5335d4] disabled:opacity-50 text-white text-xs font-semibold"
+                    >
+                      {forgotSending ? 'Sending...' : 'Send Email Verification'}
+                    </button>
                     {forgotStatus.text && (
                       <p className={`text-[11px] font-medium ${forgotStatus.type === 'error' ? 'text-rose-600' : 'text-emerald-700'}`}>
                         {forgotStatus.text}

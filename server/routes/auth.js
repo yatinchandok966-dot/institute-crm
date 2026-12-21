@@ -683,9 +683,25 @@ adminRouter.get('/users', async (req, res) => {
   try {
     const rows = await withDbContext(req.user, async (client) => {
       const r = await client.query(
-        `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled, failed_login_attempts, locked_until, created_at
-         FROM crm_users
-         ORDER BY id ASC`
+        `SELECT DISTINCT ON (u.id)
+           u.id,
+           COALESCE(NULLIF(LOWER(TRIM(t.email)), ''), u.email) AS email,
+           COALESCE(NULLIF(TRIM(t.name), ''), u.name) AS name,
+           u.role,
+           COALESCE(u.trainer_id, t.id) AS trainer_id,
+           u.is_active,
+           u.mfa_enabled,
+           u.failed_login_attempts,
+           u.locked_until,
+           u.created_at
+         FROM crm_users u
+         LEFT JOIN trainers t
+           ON u.trainer_id = t.id
+           OR (u.role = 'trainer' AND u.trainer_id IS NULL AND (
+             LOWER(TRIM(u.email)) = LOWER(TRIM(COALESCE(t.email, '')))
+             OR LOWER(TRIM(u.name)) = LOWER(TRIM(COALESCE(t.name, '')))
+           ))
+         ORDER BY u.id ASC, (u.trainer_id = t.id) DESC NULLS LAST, t.id DESC`
       );
       return r.rows;
     });
@@ -703,11 +719,25 @@ adminRouter.post('/users', validateBody(createUserSchema), async (req, res) => {
   try {
     const passwordHash = await hashPassword(password);
     const created = await withDbContext(req.user, async (client) => {
+      let resolvedTrainerId = trainer_id;
+      if (role === 'trainer' && resolvedTrainerId == null) {
+        const tMatch = await client.query(
+          `SELECT id FROM trainers
+           WHERE LOWER(TRIM(COALESCE(email, ''))) = $1
+              OR LOWER(TRIM(COALESCE(name, ''))) = LOWER(TRIM($2))
+           ORDER BY (LOWER(TRIM(COALESCE(email, ''))) = $1) DESC, id DESC
+           LIMIT 1`,
+          [normalizedEmail, name]
+        );
+        if (tMatch.rows[0]?.id) {
+          resolvedTrainerId = tMatch.rows[0].id;
+        }
+      }
       const r = await client.query(
         `INSERT INTO crm_users (email, name, password_hash, role, trainer_id, is_active)
          VALUES ($1, $2, $3, $4, $5, TRUE)
          RETURNING id, email, name, role, trainer_id, is_active, mfa_enabled, created_at`,
-        [normalizedEmail, name, passwordHash, role, trainer_id]
+        [normalizedEmail, name, passwordHash, role, resolvedTrainerId]
       );
       return r.rows[0];
     });

@@ -60,6 +60,10 @@ export default function AdmissionModal({
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [discountMode, setDiscountMode] = useState('percent');
+  const [discountPercent, setDiscountPercent] = useState('');
+  const [selectedSlotKey, setSelectedSlotKey] = useState(null);
+  const [selectedSlotInfo, setSelectedSlotInfo] = useState(null);
   const [isTrainerDropdownOpen, setIsTrainerDropdownOpen] = useState(false);
   const [isBatchDropdownOpen, setIsBatchDropdownOpen] = useState(false);
   const trainerDropdownRef = useRef(null);
@@ -83,12 +87,17 @@ export default function AdmissionModal({
     if (!isOpen) {
       setIsTrainerDropdownOpen(false);
       setIsBatchDropdownOpen(false);
+      setSelectedSlotKey(null);
+      setSelectedSlotInfo(null);
     }
   }, [isOpen]);
 
   // When modal opens or lead is passed for conversion, pre-fill all student details
   useEffect(() => {
     if (!isOpen) return;
+
+    setSelectedSlotKey(null);
+    setSelectedSlotInfo(null);
 
     try {
       const safeCourses = Array.isArray(courses) ? courses : [];
@@ -395,6 +404,9 @@ export default function AdmissionModal({
     const fee = (courseObj && typeof courseObj === 'object' && courseObj.fee) ? courseObj.fee : (formData.totalCourseFee || 45000);
     const duration = (courseObj && typeof courseObj === 'object' && courseObj.durationWeeks) ? `${courseObj.durationWeeks} Weeks` : formData.duration;
 
+    setSelectedSlotKey(null);
+    setSelectedSlotInfo(null);
+
     setFormData(prev => ({
       ...prev,
       trainer: trainerName,
@@ -407,10 +419,15 @@ export default function AdmissionModal({
   };
 
   // Handler when user selects a Batch: auto-syncs associated course, fee, and duration
-  const handleBatchChange = (e) => {
+  const handleBatchChange = (e, options = {}) => {
     const batchName = e.target.value;
     const safeBatches = Array.isArray(batches) ? batches : [];
     const selectedBatch = trainerAvailableBatches.find(b => b.name === batchName) || safeBatches.find(b => b.name === batchName);
+
+    if (!options.preserveSlot) {
+      setSelectedSlotKey(null);
+      setSelectedSlotInfo(null);
+    }
 
     if (selectedBatch && selectedBatch.course) {
       const courseName = selectedBatch.course;
@@ -432,16 +449,43 @@ export default function AdmissionModal({
     }
   };
 
+  // Helper to build a stable key for a timetable slot or batch card
+  const getSlotKey = (slotOrBatch, idx, prefix = 'sched') => {
+    if (!slotOrBatch) return `${prefix}-${idx}`;
+    if (slotOrBatch.id !== undefined && slotOrBatch.id !== null && slotOrBatch.id !== '') {
+      return `${prefix}-${slotOrBatch.id}-${idx}`;
+    }
+    return `${prefix}-${idx}-${slotOrBatch.day || ''}-${slotOrBatch.time || slotOrBatch.timing || ''}-${slotOrBatch.batch || slotOrBatch.name || ''}`;
+  };
+
   // Helper to pick a single slot for the student from the timetable
-  const handlePickSlot = (slotOrBatch) => {
+  const handlePickSlot = (slotOrBatch, slotKey) => {
+    if (!slotOrBatch) return;
+    setSelectedSlotKey(slotKey);
+    const dayLabel = slotOrBatch.day || (slotOrBatch.name ? slotOrBatch.name : 'Mon-Fri');
+    const timeLabel = slotOrBatch.time || slotOrBatch.timing || '';
+    setSelectedSlotInfo({
+      key: slotKey,
+      day: dayLabel,
+      time: timeLabel,
+      label: [dayLabel, timeLabel].filter(Boolean).join(' • '),
+      batch: slotOrBatch.batch || slotOrBatch.name || '',
+      room: slotOrBatch.room || '',
+      mode: slotOrBatch.mode || ''
+    });
+
     const bName = slotOrBatch.batch || slotOrBatch.name;
     if (bName) {
-      handleBatchChange({ target: { value: bName } });
+      handleBatchChange({ target: { value: bName } }, { preserveSlot: true });
     }
   };
 
-  const isSlotSelected = (slotOrBatch) => {
-    if (!slotOrBatch || !formData.batch) return false;
+  const isSlotSelected = (slotOrBatch, slotKey) => {
+    if (!slotOrBatch) return false;
+    if (selectedSlotKey !== null) {
+      return selectedSlotKey === slotKey;
+    }
+    if (!formData.batch) return false;
     const bName = slotOrBatch.batch || slotOrBatch.name;
     return Boolean(bName && formData.batch.trim().toLowerCase() === bName.trim().toLowerCase());
   };
@@ -465,6 +509,7 @@ export default function AdmissionModal({
       trainer: typeof matchedTrainer === 'string' ? matchedTrainer : (matchedTrainer?.name || prev.trainer),
       duration: (selectedCourse && typeof selectedCourse === 'object' && selectedCourse.durationWeeks) ? `${selectedCourse.durationWeeks} Weeks` : prev.duration,
       totalCourseFee: fee,
+      discount: discountMode === 'percent' && discountPercent !== '' ? Math.round((fee * Math.min(100, Math.max(0, Number(discountPercent) || 0))) / 100) : prev.discount,
       admissionFeePaid: Math.round(fee * 0.3)
     }));
   };
@@ -472,6 +517,9 @@ export default function AdmissionModal({
   // Safe numerical calculations
   const totalFeeNum = Math.max(0, Number(formData.totalCourseFee) || 0);
   const scholarshipNum = Math.max(0, Number(formData.discount) || 0);
+  const effectiveDiscountPct = totalFeeNum > 0
+    ? Number(((scholarshipNum / totalFeeNum) * 100).toFixed(2))
+    : 0;
 
   // Net payable with scholarship real deduction
   const netPayable = Math.max(0, totalFeeNum - scholarshipNum);
@@ -671,8 +719,18 @@ export default function AdmissionModal({
       ? formatPhoneWithCountryCode(formData.guardianCountryCode, cleanGuardianPhone)
       : '';
 
+    const slotNoteSuffix = selectedSlotInfo?.label
+      ? `Selected Time Slot: ${selectedSlotInfo.label}`
+      : '';
+    const existingNotes = (formData.notes || '').trim();
+    const finalNotes = slotNoteSuffix && !existingNotes.includes(slotNoteSuffix)
+      ? [existingNotes, slotNoteSuffix].filter(Boolean).join(' | ')
+      : existingNotes;
+
     const payload = {
       ...formData,
+      notes: finalNotes,
+      timeSlot: selectedSlotInfo?.label || '',
       studentName: cleanStudentName,
       discount: scholarshipNum,
       phone: fullPhone,
@@ -1082,25 +1140,31 @@ export default function AdmissionModal({
                     <Clock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                     <span>{selectedTrainerObj.name}&apos;s Availability Timetable Slots</span>
                   </span>
-                  <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                    Pick 1 Slot for Student
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    selectedSlotInfo
+                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                      : 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                  }`}>
+                    {selectedSlotInfo ? `Selected: ${selectedSlotInfo.label}` : 'Pick 1 Slot for Student'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {Array.isArray(selectedTrainerObj.schedule) && selectedTrainerObj.schedule.length > 0 ? (
                     selectedTrainerObj.schedule.map((slot, idx) => {
-                      const selected = isSlotSelected(slot);
+                      const slotKey = getSlotKey(slot, idx, 'sched');
+                      const selected = isSlotSelected(slot, slotKey);
                       return (
                         <div
-                          key={slot.id || idx}
+                          key={slotKey}
                           role="button"
                           tabIndex={0}
-                          onClick={() => handlePickSlot(slot)}
+                          aria-pressed={selected}
+                          onClick={() => handlePickSlot(slot, slotKey)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              handlePickSlot(slot);
+                              handlePickSlot(slot, slotKey);
                             }
                           }}
                           className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
@@ -1148,17 +1212,19 @@ export default function AdmissionModal({
                     })
                   ) : (
                     trainerAvailableBatches.map((b, idx) => {
-                      const selected = isSlotSelected(b);
+                      const slotKey = getSlotKey(b, idx, 'batch');
+                      const selected = isSlotSelected(b, slotKey);
                       return (
                         <div
-                          key={b.id || idx}
+                          key={slotKey}
                           role="button"
                           tabIndex={0}
-                          onClick={() => handlePickSlot(b)}
+                          aria-pressed={selected}
+                          onClick={() => handlePickSlot(b, slotKey)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              handlePickSlot(b);
+                              handlePickSlot(b, slotKey);
                             }
                           }}
                           className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
@@ -1274,44 +1340,125 @@ export default function AdmissionModal({
                   type="number"
                   min="0"
                   value={formData.totalCourseFee}
-                  onChange={(e) => setFormData({ ...formData, totalCourseFee: Math.max(0, Number(e.target.value)) })}
+                  onChange={(e) => {
+                    const nextFee = Math.max(0, Number(e.target.value));
+                    const nextDiscount = discountMode === 'percent' && discountPercent !== ''
+                      ? Math.round((nextFee * Math.min(100, Math.max(0, Number(discountPercent) || 0))) / 100)
+                      : Math.min(nextFee, Number(formData.discount) || 0);
+                    setFormData({
+                      ...formData,
+                      totalCourseFee: nextFee,
+                      discount: formData.discount === '' && discountPercent === '' ? '' : nextDiscount,
+                    });
+                  }}
                   className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               <div>
-                <div className="flex items-center justify-between h-5 mb-1.5">
+                <div className="flex items-center justify-between h-5 mb-1.5 gap-1">
                   <label className="text-xs font-semibold text-slate-700 truncate">
-                    Scholarship / Discount (INR)
+                    Scholarship / Discount
                   </label>
-                  <span className="text-[10px] text-slate-400 font-medium shrink-0 ml-2">Non-negative</span>
+                  <div className="inline-flex rounded-md border border-slate-300 bg-slate-100 p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDiscountMode('percent')}
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold transition-colors cursor-pointer ${
+                        discountMode === 'percent'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      %
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDiscountMode('amount')}
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold transition-colors cursor-pointer ${
+                        discountMode === 'amount'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ₹
+                    </button>
+                  </div>
                 </div>
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={formData.discount === '' ? '' : formData.discount}
-                  onKeyDown={(e) => {
-                    if (['-', '+', 'e', 'E'].includes(e.key)) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw === '') {
-                      setFormData({ ...formData, discount: '' });
-                      return;
-                    }
-                    const num = Math.max(0, parseInt(raw, 10));
-                    if (isNaN(num)) {
-                      setFormData({ ...formData, discount: '' });
-                    } else {
-                      const clamped = Math.min(totalFeeNum, num);
-                      setFormData({ ...formData, discount: clamped });
-                    }
-                  }}
-                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+                {discountMode === 'percent' ? (
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      placeholder="e.g. 10%"
+                      value={discountPercent}
+                      onWheel={(e) => e.target.blur()}
+                      onKeyDown={(e) => {
+                        if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setDiscountPercent('');
+                          setFormData({ ...formData, discount: '' });
+                          return;
+                        }
+                        const num = Math.min(100, Math.max(0, Number(raw)));
+                        if (isNaN(num)) {
+                          setDiscountPercent('');
+                          setFormData({ ...formData, discount: '' });
+                        } else {
+                          setDiscountPercent(raw > 100 ? '100' : raw);
+                          const rupees = Math.round((totalFeeNum * num) / 100);
+                          setFormData({ ...formData, discount: rupees });
+                        }
+                      }}
+                      className="w-full h-10 pl-3 pr-20 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-emerald-700 pointer-events-none">
+                      {scholarshipNum > 0 ? `-₹${scholarshipNum.toLocaleString('en-IN')}` : '% off'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={formData.discount === '' ? '' : formData.discount}
+                      onWheel={(e) => e.target.blur()}
+                      onKeyDown={(e) => {
+                        if (['-', '+', 'e', 'E'].includes(e.key)) {
+                          e.preventDefault();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setDiscountPercent('');
+                          setFormData({ ...formData, discount: '' });
+                          return;
+                        }
+                        const num = Math.max(0, parseInt(raw, 10));
+                        if (isNaN(num)) {
+                          setDiscountPercent('');
+                          setFormData({ ...formData, discount: '' });
+                        } else {
+                          const clamped = Math.min(totalFeeNum, num);
+                          const pct = totalFeeNum > 0 ? Number(((clamped / totalFeeNum) * 100).toFixed(2)) : 0;
+                          setDiscountPercent(pct > 0 ? String(pct) : '');
+                          setFormData({ ...formData, discount: clamped });
+                        }
+                      }}
+                      className="w-full h-10 pl-3 pr-16 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-emerald-700 pointer-events-none">
+                      {effectiveDiscountPct > 0 ? `${effectiveDiscountPct}%` : 'INR'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1337,8 +1484,9 @@ export default function AdmissionModal({
                   max={netPayable}
                   required
                   value={formData.admissionFeePaid === '' ? '' : formData.admissionFeePaid}
+                  onWheel={(e) => e.target.blur()}
                   onKeyDown={(e) => {
-                    if (['-', '+', 'e', 'E'].includes(e.key)) e.preventDefault();
+                    if (['-', '+', 'e', 'E', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.preventDefault();
                   }}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -1349,8 +1497,15 @@ export default function AdmissionModal({
                     const num = Math.max(0, parseInt(val, 10));
                     setFormData({ ...formData, admissionFeePaid: isNaN(num) ? '' : num });
                   }}
-                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-emerald-700 text-xs font-black focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full h-10 px-3 bg-slate-50 border border-slate-300 rounded-lg text-emerald-700 text-xs font-black focus:outline-none focus:ring-2 focus:ring-indigo-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 />
+                {Number(netPayable || 0) > 0 &&
+                  (formData.admissionFeePaid === '' ||
+                    Number(formData.admissionFeePaid || 0) < Math.ceil(Number(netPayable || 0) * 0.3)) && (
+                    <p className="text-[11px] font-semibold text-rose-600 mt-1">
+                      Minimum 30% (₹{Math.ceil(Number(netPayable || 0) * 0.3).toLocaleString('en-IN')}) must be paid now.
+                    </p>
+                  )}
               </div>
 
               <div>
@@ -1385,7 +1540,7 @@ export default function AdmissionModal({
                   <span>Tuition: <strong>₹{totalFeeNum.toLocaleString('en-IN')}</strong></span>
                   {scholarshipNum > 0 && (
                     <span className="text-emerald-700 font-bold ml-1.5">
-                      − Scholarship: ₹{scholarshipNum.toLocaleString('en-IN')}
+                      − Scholarship: ₹{scholarshipNum.toLocaleString('en-IN')} ({effectiveDiscountPct}%)
                     </span>
                   )}
                   <span className="text-indigo-700 font-black ml-1.5">
@@ -1491,8 +1646,13 @@ export default function AdmissionModal({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition-all disabled:opacity-50"
+              disabled={
+                isSubmitting ||
+                (Number(netPayable || 0) > 0 &&
+                  (formData.admissionFeePaid === '' ||
+                    Number(formData.admissionFeePaid || 0) < Math.ceil(Number(netPayable || 0) * 0.3)))
+              }
+              className="flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-xs transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>{isSubmitting ? 'Processing Admission...' : 'Confirm Admission & Auto-Generate ID'}</span>
