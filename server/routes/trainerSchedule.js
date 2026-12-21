@@ -628,7 +628,7 @@ let requestsTablesEnsured = false;
 let requestsTablesPromise = null;
 
 async function ensureRequestsTables() {
-  if (requestsTablesEnsured) return;
+  if (requestsTablesEnsured) return true;
   if (requestsTablesPromise) return requestsTablesPromise;
   requestsTablesPromise = (async () => {
     try {
@@ -698,7 +698,29 @@ async function ensureRequestsTables() {
             ADD COLUMN IF NOT EXISTS unavailability_details TEXT NOT NULL DEFAULT '';
         `);
       }
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'crm_app_user') THEN
+            GRANT SELECT, INSERT, UPDATE, DELETE ON trainer_profile_requests, trainer_leave_requests, trainer_batch_transfer_requests TO crm_app_user;
+            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO crm_app_user;
+          END IF;
+        END
+        $$;
+      `).catch(() => null);
       requestsTablesEnsured = true;
+      return true;
+    } catch (err) {
+      try {
+        await pool.query('SELECT 1 FROM trainer_profile_requests LIMIT 1');
+        await pool.query('SELECT 1 FROM trainer_leave_requests LIMIT 1');
+        await pool.query('SELECT 1 FROM trainer_batch_transfer_requests LIMIT 1');
+        requestsTablesEnsured = true;
+        return true;
+      } catch {
+        console.warn('Trainer requests table check warning:', err.message);
+        return false;
+      }
     } finally {
       requestsTablesPromise = null;
     }
