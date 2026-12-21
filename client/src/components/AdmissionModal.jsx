@@ -62,6 +62,8 @@ export default function AdmissionModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [discountMode, setDiscountMode] = useState('percent');
   const [discountPercent, setDiscountPercent] = useState('');
+  const [selectedSlotKey, setSelectedSlotKey] = useState(null);
+  const [selectedSlotInfo, setSelectedSlotInfo] = useState(null);
   const [isTrainerDropdownOpen, setIsTrainerDropdownOpen] = useState(false);
   const [isBatchDropdownOpen, setIsBatchDropdownOpen] = useState(false);
   const trainerDropdownRef = useRef(null);
@@ -85,12 +87,17 @@ export default function AdmissionModal({
     if (!isOpen) {
       setIsTrainerDropdownOpen(false);
       setIsBatchDropdownOpen(false);
+      setSelectedSlotKey(null);
+      setSelectedSlotInfo(null);
     }
   }, [isOpen]);
 
   // When modal opens or lead is passed for conversion, pre-fill all student details
   useEffect(() => {
     if (!isOpen) return;
+
+    setSelectedSlotKey(null);
+    setSelectedSlotInfo(null);
 
     try {
       const safeCourses = Array.isArray(courses) ? courses : [];
@@ -397,6 +404,9 @@ export default function AdmissionModal({
     const fee = (courseObj && typeof courseObj === 'object' && courseObj.fee) ? courseObj.fee : (formData.totalCourseFee || 45000);
     const duration = (courseObj && typeof courseObj === 'object' && courseObj.durationWeeks) ? `${courseObj.durationWeeks} Weeks` : formData.duration;
 
+    setSelectedSlotKey(null);
+    setSelectedSlotInfo(null);
+
     setFormData(prev => ({
       ...prev,
       trainer: trainerName,
@@ -409,10 +419,15 @@ export default function AdmissionModal({
   };
 
   // Handler when user selects a Batch: auto-syncs associated course, fee, and duration
-  const handleBatchChange = (e) => {
+  const handleBatchChange = (e, options = {}) => {
     const batchName = e.target.value;
     const safeBatches = Array.isArray(batches) ? batches : [];
     const selectedBatch = trainerAvailableBatches.find(b => b.name === batchName) || safeBatches.find(b => b.name === batchName);
+
+    if (!options.preserveSlot) {
+      setSelectedSlotKey(null);
+      setSelectedSlotInfo(null);
+    }
 
     if (selectedBatch && selectedBatch.course) {
       const courseName = selectedBatch.course;
@@ -434,16 +449,43 @@ export default function AdmissionModal({
     }
   };
 
+  // Helper to build a stable key for a timetable slot or batch card
+  const getSlotKey = (slotOrBatch, idx, prefix = 'sched') => {
+    if (!slotOrBatch) return `${prefix}-${idx}`;
+    if (slotOrBatch.id !== undefined && slotOrBatch.id !== null && slotOrBatch.id !== '') {
+      return `${prefix}-${slotOrBatch.id}-${idx}`;
+    }
+    return `${prefix}-${idx}-${slotOrBatch.day || ''}-${slotOrBatch.time || slotOrBatch.timing || ''}-${slotOrBatch.batch || slotOrBatch.name || ''}`;
+  };
+
   // Helper to pick a single slot for the student from the timetable
-  const handlePickSlot = (slotOrBatch) => {
+  const handlePickSlot = (slotOrBatch, slotKey) => {
+    if (!slotOrBatch) return;
+    setSelectedSlotKey(slotKey);
+    const dayLabel = slotOrBatch.day || (slotOrBatch.name ? slotOrBatch.name : 'Mon-Fri');
+    const timeLabel = slotOrBatch.time || slotOrBatch.timing || '';
+    setSelectedSlotInfo({
+      key: slotKey,
+      day: dayLabel,
+      time: timeLabel,
+      label: [dayLabel, timeLabel].filter(Boolean).join(' • '),
+      batch: slotOrBatch.batch || slotOrBatch.name || '',
+      room: slotOrBatch.room || '',
+      mode: slotOrBatch.mode || ''
+    });
+
     const bName = slotOrBatch.batch || slotOrBatch.name;
     if (bName) {
-      handleBatchChange({ target: { value: bName } });
+      handleBatchChange({ target: { value: bName } }, { preserveSlot: true });
     }
   };
 
-  const isSlotSelected = (slotOrBatch) => {
-    if (!slotOrBatch || !formData.batch) return false;
+  const isSlotSelected = (slotOrBatch, slotKey) => {
+    if (!slotOrBatch) return false;
+    if (selectedSlotKey !== null) {
+      return selectedSlotKey === slotKey;
+    }
+    if (!formData.batch) return false;
     const bName = slotOrBatch.batch || slotOrBatch.name;
     return Boolean(bName && formData.batch.trim().toLowerCase() === bName.trim().toLowerCase());
   };
@@ -677,8 +719,18 @@ export default function AdmissionModal({
       ? formatPhoneWithCountryCode(formData.guardianCountryCode, cleanGuardianPhone)
       : '';
 
+    const slotNoteSuffix = selectedSlotInfo?.label
+      ? `Selected Time Slot: ${selectedSlotInfo.label}`
+      : '';
+    const existingNotes = (formData.notes || '').trim();
+    const finalNotes = slotNoteSuffix && !existingNotes.includes(slotNoteSuffix)
+      ? [existingNotes, slotNoteSuffix].filter(Boolean).join(' | ')
+      : existingNotes;
+
     const payload = {
       ...formData,
+      notes: finalNotes,
+      timeSlot: selectedSlotInfo?.label || '',
       studentName: cleanStudentName,
       discount: scholarshipNum,
       phone: fullPhone,
@@ -1088,25 +1140,31 @@ export default function AdmissionModal({
                     <Clock className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                     <span>{selectedTrainerObj.name}&apos;s Availability Timetable Slots</span>
                   </span>
-                  <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                    Pick 1 Slot for Student
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    selectedSlotInfo
+                      ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                      : 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                  }`}>
+                    {selectedSlotInfo ? `Selected: ${selectedSlotInfo.label}` : 'Pick 1 Slot for Student'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {Array.isArray(selectedTrainerObj.schedule) && selectedTrainerObj.schedule.length > 0 ? (
                     selectedTrainerObj.schedule.map((slot, idx) => {
-                      const selected = isSlotSelected(slot);
+                      const slotKey = getSlotKey(slot, idx, 'sched');
+                      const selected = isSlotSelected(slot, slotKey);
                       return (
                         <div
-                          key={slot.id || idx}
+                          key={slotKey}
                           role="button"
                           tabIndex={0}
-                          onClick={() => handlePickSlot(slot)}
+                          aria-pressed={selected}
+                          onClick={() => handlePickSlot(slot, slotKey)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              handlePickSlot(slot);
+                              handlePickSlot(slot, slotKey);
                             }
                           }}
                           className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
@@ -1154,17 +1212,19 @@ export default function AdmissionModal({
                     })
                   ) : (
                     trainerAvailableBatches.map((b, idx) => {
-                      const selected = isSlotSelected(b);
+                      const slotKey = getSlotKey(b, idx, 'batch');
+                      const selected = isSlotSelected(b, slotKey);
                       return (
                         <div
-                          key={b.id || idx}
+                          key={slotKey}
                           role="button"
                           tabIndex={0}
-                          onClick={() => handlePickSlot(b)}
+                          aria-pressed={selected}
+                          onClick={() => handlePickSlot(b, slotKey)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              handlePickSlot(b);
+                              handlePickSlot(b, slotKey);
                             }
                           }}
                           className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
