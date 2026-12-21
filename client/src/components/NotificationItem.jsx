@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
