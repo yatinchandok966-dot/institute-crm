@@ -1654,7 +1654,7 @@ export default function DemoClassesModule({
                 Cancel
               </button>
               <button type="submit" disabled={savingFeedback} className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg">
-                {savingFeedback ? 'Submitting...' : 'Submit Feedback & Notify Counsellor'}
+                {savingFeedback ? 'Submitting...' : 'Submit Feedback'}
               </button>
             </div>
           </form>
