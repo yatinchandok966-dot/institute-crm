@@ -1485,7 +1485,7 @@ export default function DemoClassesModule({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-3">
+              <div>
                 <label className="block font-bold text-slate-700 mb-1">
                   {editingDemo ? 'Lead Name *' : 'Add Lead / Student(s) *'}
                 </label>
@@ -1509,6 +1509,26 @@ export default function DemoClassesModule({
                       </option>
                     ))}
                 </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Student Phone</label>
+                <input
+                  type="text"
+                  value={scheduleForm.leadPhone}
+                  onChange={(e) => setScheduleForm((p) => ({ ...p, leadPhone: e.target.value }))}
+                  placeholder="Auto-filled on select"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Student Email (for Brevo)</label>
+                <input
+                  type="email"
+                  value={scheduleForm.leadEmail}
+                  onChange={(e) => setScheduleForm((p) => ({ ...p, leadEmail: e.target.value }))}
+                  placeholder="Auto-filled on select"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
               </div>
 
               {!editingDemo && selectedStudents.length > 0 && (
