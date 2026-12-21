@@ -2438,6 +2438,7 @@ export default function App() {
         onClose={() => setIsUsersAdminOpen(false)}
         currentUser={authState.user}
         trainers={instituteData.trainers}
+        onStaffChanged={fetchDashboardData}
       />
     </div>
   );
