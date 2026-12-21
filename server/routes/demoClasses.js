@@ -113,6 +113,16 @@ const createDemoSchema = z.object({
     .enum(['Pending', 'Converted', 'Follow-Up Required', 'Lost Lead'])
     .optional()
     .default('Pending'),
+  students: z
+    .array(
+      z.object({
+        leadId: z.coerce.number().int().positive().optional().nullable(),
+        leadName: z.string().trim().min(1).max(150),
+        leadPhone: z.string().trim().max(30).optional().default(''),
+        leadEmail: z.string().trim().max(150).optional().default(''),
+      })
+    )
+    .optional(),
 });
 
 const trainerFeedbackSchema = z.object({
@@ -606,175 +616,203 @@ demoClassesRouter.post(
         if (tRes.rows[0]?.name) resolvedTrainerName = tRes.rows[0].name;
       }
 
-      let resolvedLead = null;
-      if (b.leadId) {
-        const lRes = await pool.query('SELECT * FROM leads WHERE id = $1 AND deleted_at IS NULL LIMIT 1', [b.leadId]);
-        resolvedLead = lRes.rows[0] || null;
+      const rawEntries =
+        Array.isArray(b.students) && b.students.length > 0
+          ? b.students
+          : [{ leadId: b.leadId, leadName: b.leadName, leadPhone: b.leadPhone, leadEmail: b.leadEmail }];
+
+      const studentEntries = [];
+      for (const entry of rawEntries) {
+        let resolvedLead = null;
+        if (entry.leadId) {
+          const lRes = await pool.query('SELECT * FROM leads WHERE id = $1 AND deleted_at IS NULL LIMIT 1', [entry.leadId]);
+          resolvedLead = lRes.rows[0] || null;
+        }
+        const sName = (resolvedLead?.full_name || entry.leadName || '').trim();
+        if (!sName) continue;
+        studentEntries.push({
+          leadId: resolvedLead?.id || entry.leadId || null,
+          leadName: sName,
+          leadPhone: resolvedLead?.phone || entry.leadPhone || '',
+          leadEmail: resolvedLead?.email || entry.leadEmail || '',
+          leadCourse: resolvedLead?.interested_course || '',
+          leadCounsellor: resolvedLead?.assigned_counsellor || '',
+        });
       }
 
-      const leadName = (resolvedLead?.full_name || b.leadName).trim();
-      const leadPhone = resolvedLead?.phone || b.leadPhone || '';
-      const leadEmail = resolvedLead?.email || b.leadEmail || '';
-      const interestedCourse = b.interestedCourse || resolvedLead?.interested_course || '';
-      const assignedCounsellor = b.assignedCounsellor || resolvedLead?.assigned_counsellor || 'Admissions Desk';
+      if (studentEntries.length === 0) {
+        return res.status(400).json({ success: false, error: 'At least one student / lead is required.' });
+      }
+
+      const firstEntry = studentEntries[0];
+      const interestedCourse = b.interestedCourse || firstEntry.leadCourse || '';
+      const assignedCounsellor = b.assignedCounsellor || firstEntry.leadCounsellor || 'Admissions Desk';
+      const effectiveSessionType = studentEntries.length > 1 ? 'Group' : b.sessionType;
+      const effectiveCapacity = Math.max(Number(b.capacity) || 1, studentEntries.length);
 
       const win = computeTimeWindow(b.startTime, b.endTime, b.durationMinutes);
 
-      // Conflict detection across Trainer, Student, and Offline Classroom
+      // Conflict detection across Trainer, Student, and Offline Classroom (checked against existing demos before inserting)
       const sameDateRes = await pool.query(
         `SELECT * FROM demo_classes WHERE demo_date = $1::date AND demo_status <> 'Cancelled'`,
         [b.demoDate]
       );
-      const conflict = findDemoSchedulingConflicts(sameDateRes.rows, {
-        leadId: resolvedLead?.id || b.leadId || null,
-        leadPhone,
-        leadEmail,
-        trainerId: b.trainerId || null,
-        trainerName: resolvedTrainerName,
-        startTime: win.startTime,
-        endTime: win.endTime,
-        durationMinutes: win.durationMinutes,
-        demoMode: b.demoMode,
-        classroom: b.classroom,
-        branch: b.branch,
-        demoStatus: 'Scheduled',
-      });
-      if (conflict) {
-        return res.status(409).json({ success: false, conflictType: conflict.conflictType, error: conflict.error });
+      for (const entry of studentEntries) {
+        const conflict = findDemoSchedulingConflicts(sameDateRes.rows, {
+          leadId: entry.leadId,
+          leadPhone: entry.leadPhone,
+          leadEmail: entry.leadEmail,
+          trainerId: b.trainerId || null,
+          trainerName: resolvedTrainerName,
+          startTime: win.startTime,
+          endTime: win.endTime,
+          durationMinutes: win.durationMinutes,
+          demoMode: b.demoMode,
+          classroom: b.classroom,
+          branch: b.branch,
+          demoStatus: 'Scheduled',
+        });
+        if (conflict) {
+          return res.status(409).json({ success: false, conflictType: conflict.conflictType, error: conflict.error });
+        }
       }
 
-      const insRes = await pool.query(
-        `INSERT INTO demo_classes (
-           lead_id, lead_name, lead_phone, lead_email, interested_course,
-           assigned_counsellor, trainer_id, trainer_name, demo_date, demo_time,
-           start_time, end_time, duration_minutes, demo_mode, session_type,
-           meeting_location, classroom, branch, capacity, demo_topic, instructions, remarks,
-           demo_status, interest_level, trainer_feedback, recommended_course, next_follow_up_date,
-           batch_transfer_request, batch_transfer_notes, admission_status, created_by
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'Scheduled', $23, $24, $25, $26::date, $27, $28, $29, $30)
-         RETURNING *`,
-        [
-          resolvedLead?.id || b.leadId || null,
-          leadName,
-          leadPhone,
-          leadEmail,
-          interestedCourse,
-          assignedCounsellor,
-          b.trainerId || null,
-          resolvedTrainerName,
-          b.demoDate,
-          win.displayTime,
-          win.startTime,
-          win.endTime,
-          win.durationMinutes,
-          b.demoMode,
-          b.sessionType,
-          b.meetingLocation || '',
-          b.classroom || '',
-          b.branch || '',
-          b.capacity || 1,
-          b.demoTopic || '',
-          b.instructions || '',
-          b.remarks || '',
-          b.interestLevel,
-          b.trainerFeedback || '',
-          b.recommendedCourse || '',
-          b.nextFollowUpDate || null,
-          Boolean(b.batchTransferRequest),
-          b.batchTransferNotes || '',
-          b.admissionStatus || 'Pending',
-          req.user?.id ?? null,
-        ]
-      );
+      const createdDemos = [];
+      for (const entry of studentEntries) {
+        const insRes = await pool.query(
+          `INSERT INTO demo_classes (
+             lead_id, lead_name, lead_phone, lead_email, interested_course,
+             assigned_counsellor, trainer_id, trainer_name, demo_date, demo_time,
+             start_time, end_time, duration_minutes, demo_mode, session_type,
+             meeting_location, classroom, branch, capacity, demo_topic, instructions, remarks,
+             demo_status, interest_level, trainer_feedback, recommended_course, next_follow_up_date,
+             batch_transfer_request, batch_transfer_notes, admission_status, created_by
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'Scheduled', $23, $24, $25, $26::date, $27, $28, $29, $30)
+           RETURNING *`,
+          [
+            entry.leadId,
+            entry.leadName,
+            entry.leadPhone,
+            entry.leadEmail,
+            interestedCourse,
+            assignedCounsellor,
+            b.trainerId || null,
+            resolvedTrainerName,
+            b.demoDate,
+            win.displayTime,
+            win.startTime,
+            win.endTime,
+            win.durationMinutes,
+            b.demoMode,
+            effectiveSessionType,
+            b.meetingLocation || '',
+            b.classroom || '',
+            b.branch || '',
+            effectiveCapacity,
+            b.demoTopic || '',
+            b.instructions || '',
+            b.remarks || '',
+            b.interestLevel,
+            b.trainerFeedback || '',
+            b.recommendedCourse || '',
+            b.nextFollowUpDate || null,
+            Boolean(b.batchTransferRequest),
+            b.batchTransferNotes || '',
+            b.admissionStatus || 'Pending',
+            req.user?.id ?? null,
+          ]
+        );
 
-      const inserted = insRes.rows[0];
-      const generatedCode = `DEMO-${new Date().getFullYear()}-${String(inserted.id).padStart(4, '0')}`;
-      const codeUpd = await pool.query(
-        'UPDATE demo_classes SET demo_code = $1 WHERE id = $2 RETURNING *',
-        [generatedCode, inserted.id]
-      );
-      const demoClass = serializeDemoClass(codeUpd.rows[0] || inserted);
+        const inserted = insRes.rows[0];
+        const generatedCode = `DEMO-${new Date().getFullYear()}-${String(inserted.id).padStart(4, '0')}`;
+        const codeUpd = await pool.query(
+          'UPDATE demo_classes SET demo_code = $1 WHERE id = $2 RETURNING *',
+          [generatedCode, inserted.id]
+        );
+        const demoClass = serializeDemoClass(codeUpd.rows[0] || inserted);
+        createdDemos.push(demoClass);
 
-      if (demoClass.leadId) {
-        await pool
-          .query(
-            `UPDATE leads
-             SET lead_status = CASE
-                   WHEN LOWER(COALESCE(lead_status, '')) IN ('converted', 'admitted', 'lead confirmed (admitted)', 'lost')
-                   THEN lead_status
-                   ELSE 'Demo Scheduled'
-                 END,
-                 next_follow_up_date = COALESCE($2, next_follow_up_date)
-             WHERE id = $1 AND deleted_at IS NULL`,
-            [demoClass.leadId, b.nextFollowUpDate ? `${b.nextFollowUpDate}T11:00` : null]
-          )
-          .catch(() => null);
-      }
+        if (demoClass.leadId) {
+          await pool
+            .query(
+              `UPDATE leads
+               SET lead_status = CASE
+                     WHEN LOWER(COALESCE(lead_status, '')) IN ('converted', 'admitted', 'lead confirmed (admitted)', 'lost')
+                     THEN lead_status
+                     ELSE 'Demo Scheduled'
+                   END,
+                   next_follow_up_date = COALESCE($2, next_follow_up_date)
+               WHERE id = $1 AND deleted_at IS NULL`,
+              [demoClass.leadId, b.nextFollowUpDate ? `${b.nextFollowUpDate}T11:00` : null]
+            )
+            .catch(() => null);
+        }
 
-      await logDemoActivity(
-        demoClass.id,
-        'scheduled',
-        req.user,
-        `Scheduled ${demoClass.demoMode} (${demoClass.sessionType}) demo ${demoClass.demoCode} with ${demoClass.trainerName} on ${demoClass.demoDate} (${demoClass.startTime}-${demoClass.endTime}).`
-      );
+        await logDemoActivity(
+          demoClass.id,
+          'scheduled',
+          req.user,
+          `Scheduled ${demoClass.demoMode} (${demoClass.sessionType}) demo ${demoClass.demoCode} with ${demoClass.trainerName} on ${demoClass.demoDate} (${demoClass.startTime}-${demoClass.endTime}).`
+        );
 
-      await createNotification({
-        type: 'lead',
-        title: `Demo ${demoClass.demoCode} assigned to ${demoClass.trainerName}: ${demoClass.leadName}`,
-        description: `${demoClass.interestedCourse || 'Course Demo'} (${demoClass.demoMode}) on ${demoClass.demoDate} at ${demoClass.demoTime} • Counsellor: ${demoClass.assignedCounsellor}`,
-        category: 'Demo & Admissions',
-        related_id: demoClass.leadId || demoClass.id,
-        entity_type: 'demo_class',
-        event_key: `demo_assigned:${demoClass.id}`,
-        metadata: {
-          demoId: demoClass.id,
-          demoCode: demoClass.demoCode,
-          leadId: demoClass.leadId,
-          trainerId: demoClass.trainerId,
-          trainerName: demoClass.trainerName,
-          assignedCounsellor: demoClass.assignedCounsellor,
-        },
-      }).catch(() => null);
+        await createNotification({
+          type: 'lead',
+          title: `Demo ${demoClass.demoCode} assigned to ${demoClass.trainerName}: ${demoClass.leadName}`,
+          description: `${demoClass.interestedCourse || 'Course Demo'} (${demoClass.demoMode}) on ${demoClass.demoDate} at ${demoClass.demoTime} • Counsellor: ${demoClass.assignedCounsellor}`,
+          category: 'Demo & Admissions',
+          related_id: demoClass.leadId || demoClass.id,
+          entity_type: 'demo_class',
+          event_key: `demo_assigned:${demoClass.id}`,
+          metadata: {
+            demoId: demoClass.id,
+            demoCode: demoClass.demoCode,
+            leadId: demoClass.leadId,
+            trainerId: demoClass.trainerId,
+            trainerName: demoClass.trainerName,
+            assignedCounsellor: demoClass.assignedCounsellor,
+          },
+        }).catch(() => null);
 
-      await notifyTrainerAboutDemo({
-        demoClass,
-        eventType: 'assigned',
-        endTime12h: formatMinutes12h(win.endMin),
-      });
+        await notifyTrainerAboutDemo({
+          demoClass,
+          eventType: 'assigned',
+          endTime12h: formatMinutes12h(win.endMin),
+        });
 
-      // Brevo Confirmation Email
-      if (isDeliverableEmail(demoClass.leadEmail)) {
-        await sendDemoLifecycleEmail({
-          kind: 'confirmation',
-          toEmail: demoClass.leadEmail,
-          studentName: demoClass.leadName,
-          demoCode: demoClass.demoCode,
-          course: demoClass.interestedCourse,
-          demoTopic: demoClass.demoTopic,
-          trainerName: demoClass.trainerName,
-          demoDate: demoClass.demoDate,
-          startTime: demoClass.demoTime,
-          endTime: formatMinutes12h(win.endMin),
-          demoMode: demoClass.demoMode,
-          meetingLocation: demoClass.meetingLocation,
-          classroom: demoClass.classroom,
-          branch: demoClass.branch,
-          instructions: demoClass.instructions,
-          demoId: demoClass.id,
+        // Brevo Confirmation Email
+        if (isDeliverableEmail(demoClass.leadEmail)) {
+          await sendDemoLifecycleEmail({
+            kind: 'confirmation',
+            toEmail: demoClass.leadEmail,
+            studentName: demoClass.leadName,
+            demoCode: demoClass.demoCode,
+            course: demoClass.interestedCourse,
+            demoTopic: demoClass.demoTopic,
+            trainerName: demoClass.trainerName,
+            demoDate: demoClass.demoDate,
+            startTime: demoClass.demoTime,
+            endTime: formatMinutes12h(win.endMin),
+            demoMode: demoClass.demoMode,
+            meetingLocation: demoClass.meetingLocation,
+            classroom: demoClass.classroom,
+            branch: demoClass.branch,
+            instructions: demoClass.instructions,
+            demoId: demoClass.id,
+          }).catch(() => null);
+        }
+
+        await recordAudit(pool, {
+          actor: req.user,
+          action: 'demo_class_scheduled',
+          entityType: 'demo_classes',
+          entityId: demoClass.id,
+          changes: { demoCode: demoClass.demoCode, leadName: demoClass.leadName, trainerName: demoClass.trainerName },
+          req,
         }).catch(() => null);
       }
 
-      await recordAudit(pool, {
-        actor: req.user,
-        action: 'demo_class_scheduled',
-        entityType: 'demo_classes',
-        entityId: demoClass.id,
-        changes: { demoCode: demoClass.demoCode, leadName: demoClass.leadName, trainerName: demoClass.trainerName },
-        req,
-      }).catch(() => null);
-
-      return res.status(201).json({ success: true, demoClass });
+      return res.status(201).json({ success: true, demoClass: createdDemos[0], demoClasses: createdDemos });
     } catch (err) {
       console.error('Create demo class error:', err.message);
       return res.status(500).json({ success: false, error: 'Failed to schedule demo class' });

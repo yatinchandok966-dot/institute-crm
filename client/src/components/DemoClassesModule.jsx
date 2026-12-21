@@ -302,10 +302,13 @@ export default function DemoClassesModule({
     [demoClasses]
   );
 
+  const [selectedStudents, setSelectedStudents] = useState([]);
+
   const openScheduleModal = (existing = null) => {
     setFormConflictError('');
     if (existing) {
       setEditingDemo(existing);
+      setSelectedStudents([]);
       setScheduleForm({
         leadId: existing.leadId ? String(existing.leadId) : '',
         leadName: existing.leadName || '',
@@ -334,20 +337,16 @@ export default function DemoClassesModule({
       });
     } else {
       setEditingDemo(null);
-      const firstLead = availableLeads?.[0] || null;
-      const firstTrainer = trainers?.[0] || null;
+      setSelectedStudents([]);
       setScheduleForm({
-        leadId: firstLead?.id ? String(firstLead.id) : '',
-        leadName: firstLead?.name || '',
-        leadPhone: firstLead?.phone || '',
-        leadEmail: firstLead?.email || '',
-        interestedCourse: firstLead?.course || courses?.[0]?.name || '',
-        assignedCounsellor:
-          firstLead?.counselor && firstLead.counselor !== 'Unassigned'
-            ? firstLead.counselor
-            : currentUser?.name || 'Admissions Desk',
-        trainerId: firstTrainer?.id ? String(firstTrainer.id) : '',
-        trainerName: firstTrainer?.name || '',
+        leadId: '',
+        leadName: '',
+        leadPhone: '',
+        leadEmail: '',
+        interestedCourse: '',
+        assignedCounsellor: currentUser?.name || 'Admissions Desk',
+        trainerId: '',
+        trainerName: '',
         demoDate: new Date().toISOString().slice(0, 10),
         startTime: '11:00',
         endTime: '12:00',
@@ -362,7 +361,7 @@ export default function DemoClassesModule({
         instructions: '',
         remarks: '',
         demoStatus: 'Scheduled',
-        interestLevel: ['Hot', 'Warm', 'Cold'].includes(firstLead?.priority) ? firstLead.priority : 'Warm',
+        interestLevel: 'Warm',
         nextFollowUpDate: '',
       });
     }
@@ -372,20 +371,53 @@ export default function DemoClassesModule({
   const handleLeadSelect = (leadIdStr) => {
     const matched = availableLeads.find((l) => String(l.id) === String(leadIdStr));
     if (matched) {
-      setScheduleForm((prev) => ({
-        ...prev,
-        leadId: String(matched.id),
-        leadName: matched.name || '',
-        leadPhone: matched.phone || '',
-        leadEmail: matched.email || '',
-        interestedCourse: matched.course || '',
-        assignedCounsellor:
-          matched.counselor && matched.counselor !== 'Unassigned'
-            ? matched.counselor
-            : currentUser?.name || 'Admissions Desk',
-        interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : 'Warm',
-      }));
-    } else {
+      if (!editingDemo) {
+        setSelectedStudents((prev) => {
+          const exists = prev.some((s) => String(s.leadId) === String(matched.id));
+          const next = exists
+            ? prev
+            : [
+                ...prev,
+                {
+                  leadId: String(matched.id),
+                  leadName: matched.name || '',
+                  leadPhone: matched.phone || '',
+                  leadEmail: matched.email || '',
+                },
+              ];
+          setScheduleForm((formPrev) => ({
+            ...formPrev,
+            leadId: String(matched.id),
+            leadName: matched.name || '',
+            leadPhone: matched.phone || '',
+            leadEmail: matched.email || '',
+            interestedCourse: formPrev.interestedCourse || matched.course || '',
+            assignedCounsellor:
+              matched.counselor && matched.counselor !== 'Unassigned'
+                ? matched.counselor
+                : formPrev.assignedCounsellor || currentUser?.name || 'Admissions Desk',
+            interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : formPrev.interestLevel,
+            sessionType: next.length > 1 ? 'Group' : formPrev.sessionType,
+            capacity: next.length > 1 ? Math.max(Number(formPrev.capacity) || 1, next.length) : formPrev.capacity,
+          }));
+          return next;
+        });
+      } else {
+        setScheduleForm((prev) => ({
+          ...prev,
+          leadId: String(matched.id),
+          leadName: matched.name || '',
+          leadPhone: matched.phone || '',
+          leadEmail: matched.email || '',
+          interestedCourse: matched.course || '',
+          assignedCounsellor:
+            matched.counselor && matched.counselor !== 'Unassigned'
+              ? matched.counselor
+              : currentUser?.name || 'Admissions Desk',
+          interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : 'Warm',
+        }));
+      }
+    } else if (editingDemo) {
       setScheduleForm((prev) => ({
         ...prev,
         leadId: '',
@@ -394,6 +426,22 @@ export default function DemoClassesModule({
         leadEmail: '',
       }));
     }
+  };
+
+  const handleRemoveStudent = (leadIdToRemove) => {
+    setSelectedStudents((prev) => {
+      const next = prev.filter((s) => String(s.leadId) !== String(leadIdToRemove));
+      const last = next[next.length - 1] || null;
+      setScheduleForm((formPrev) => ({
+        ...formPrev,
+        leadId: last ? last.leadId : '',
+        leadName: last ? last.leadName : '',
+        leadPhone: last ? last.leadPhone : '',
+        leadEmail: last ? last.leadEmail : '',
+        sessionType: next.length > 1 ? 'Group' : 'Individual',
+      }));
+      return next;
+    });
   };
 
   const handleTrainerSelect = (trainerIdStr) => {
@@ -408,8 +456,17 @@ export default function DemoClassesModule({
   const handleSaveDemo = async (e) => {
     e.preventDefault();
     setFormConflictError('');
-    if (!scheduleForm.leadName.trim()) {
-      setFormConflictError('Please select or enter a Lead Name.');
+    const studentsPayload = !editingDemo && selectedStudents.length > 0
+      ? selectedStudents.map((s) => ({
+          leadId: s.leadId ? Number(s.leadId) : null,
+          leadName: s.leadName,
+          leadPhone: s.leadPhone || '',
+          leadEmail: s.leadEmail || '',
+        }))
+      : null;
+
+    if (!studentsPayload && !scheduleForm.leadName.trim()) {
+      setFormConflictError('Please select or add at least one Lead / Student.');
       return;
     }
     setSavingSchedule(true);
@@ -424,6 +481,7 @@ export default function DemoClassesModule({
           leadName: scheduleForm.leadName.trim(),
           leadPhone: scheduleForm.leadPhone,
           leadEmail: scheduleForm.leadEmail,
+          ...(studentsPayload ? { students: studentsPayload } : {}),
           interestedCourse: scheduleForm.interestedCourse,
           assignedCounsellor: scheduleForm.assignedCounsellor || 'Admissions Desk',
           trainerId: scheduleForm.trainerId ? Number(scheduleForm.trainerId) : null,
@@ -458,11 +516,14 @@ export default function DemoClassesModule({
       await loadDemoClasses();
       if (subTab === 'calendar') loadAvailability(calendarDate);
       onRefreshNotifications?.();
+      const createdCount = Array.isArray(data.demoClasses) ? data.demoClasses.length : 1;
       showToast(
         'success',
         editingDemo
           ? `Demo ${data.demoClass.demoCode} updated.`
-          : `Demo ${data.demoClass.demoCode} scheduled for ${data.demoClass.leadName}.`
+          : createdCount > 1
+            ? `Scheduled demo class for ${createdCount} students.`
+            : `Demo ${data.demoClass.demoCode} scheduled for ${data.demoClass.leadName}.`
       );
     } catch (err) {
       setFormConflictError(err.message || 'Could not save demo class');
@@ -994,15 +1055,23 @@ export default function DemoClassesModule({
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            {isTrainer && d.demoStatus !== 'Completed' && d.demoStatus !== 'Cancelled' && (
-                              <button
-                                type="button"
-                                onClick={() => handleMarkDemoDone(d)}
-                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
-                              >
+                            {isTrainer && d.demoStatus === 'Completed' ? (
+                              <span className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
                                 <CheckCircle2 className="w-3 h-3" />
-                                <span>Mark Done</span>
-                              </button>
+                                <span>Completed</span>
+                              </span>
+                            ) : (
+                              isTrainer &&
+                              d.demoStatus !== 'Cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMarkDemoDone(d)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Mark Done</span>
+                                </button>
+                              )
                             )}
                             <button
                               type="button"
@@ -1011,7 +1080,7 @@ export default function DemoClassesModule({
                             >
                               {d.trainerFeedback ? 'Feedback' : 'Add Feedback'}
                             </button>
-                            {isTrainer && d.demoStatus !== 'Cancelled' && (
+                            {isTrainer && d.demoStatus !== 'Completed' && d.demoStatus !== 'Cancelled' && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1368,45 +1437,55 @@ export default function DemoClassesModule({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Lead Name *</label>
+              <div className="sm:col-span-3">
+                <label className="block font-bold text-slate-700 mb-1">
+                  {editingDemo ? 'Lead Name *' : 'Add Lead / Student(s) *'}
+                </label>
                 <select
-                  required
-                  value={scheduleForm.leadId}
+                  required={Boolean(editingDemo) || selectedStudents.length === 0}
+                  value={editingDemo ? scheduleForm.leadId : ''}
                   onChange={(e) => handleLeadSelect(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-900"
                 >
-                  <option value="">Select Lead...</option>
+                  <option value="">{editingDemo ? 'Select Lead...' : '+ Add Lead / Student...'}</option>
                   {editingDemo &&
                     !availableLeads.some((l) => String(l.id) === String(scheduleForm.leadId)) &&
                     scheduleForm.leadName && (
                       <option value={scheduleForm.leadId || ''}>{scheduleForm.leadName}</option>
                     )}
-                  {availableLeads.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
+                  {availableLeads
+                    .filter((l) => editingDemo || !selectedStudents.some((s) => String(s.leadId) === String(l.id)))
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
                 </select>
               </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Student Phone</label>
-                <input
-                  type="text"
-                  value={scheduleForm.leadPhone}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, leadPhone: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Student Email (for Brevo)</label>
-                <input
-                  type="email"
-                  value={scheduleForm.leadEmail}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, leadEmail: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
+
+              {!editingDemo && selectedStudents.length > 0 && (
+                <div className="sm:col-span-3 flex flex-wrap items-center gap-1.5 p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl">
+                  <span className="text-[11px] font-bold text-indigo-800 mr-1">
+                    Selected ({selectedStudents.length}):
+                  </span>
+                  {selectedStudents.map((s) => (
+                    <span
+                      key={s.leadId}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-indigo-200 text-xs font-semibold text-slate-800 shadow-2xs"
+                    >
+                      <span>{s.leadName}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveStudent(s.leadId)}
+                        className="text-slate-400 hover:text-rose-600 font-bold leading-none"
+                        title="Remove student"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Interested Course</label>
