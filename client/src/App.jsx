@@ -1442,13 +1442,17 @@ export default function App() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
-      }).catch(() => null);
+      })
+        .then(() => fetchDashboardData())
+        .catch(() => null);
     } else {
       apiFetch('/api/courses', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(courseData)
-      }).catch(() => null);
+      })
+        .then(() => fetchDashboardData())
+        .catch(() => null);
     }
   };
 
