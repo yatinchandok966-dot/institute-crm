@@ -1055,15 +1055,23 @@ export default function DemoClassesModule({
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
-                            {isTrainer && d.demoStatus !== 'Completed' && d.demoStatus !== 'Cancelled' && (
-                              <button
-                                type="button"
-                                onClick={() => handleMarkDemoDone(d)}
-                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
-                              >
+                            {isTrainer && d.demoStatus === 'Completed' ? (
+                              <span className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
                                 <CheckCircle2 className="w-3 h-3" />
-                                <span>Mark Done</span>
-                              </button>
+                                <span>Completed</span>
+                              </span>
+                            ) : (
+                              isTrainer &&
+                              d.demoStatus !== 'Cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMarkDemoDone(d)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Mark Done</span>
+                                </button>
+                              )
                             )}
                             <button
                               type="button"
@@ -1072,7 +1080,7 @@ export default function DemoClassesModule({
                             >
                               {d.trainerFeedback ? 'Feedback' : 'Add Feedback'}
                             </button>
-                            {isTrainer && d.demoStatus !== 'Cancelled' && (
+                            {isTrainer && d.demoStatus !== 'Completed' && d.demoStatus !== 'Cancelled' && (
                               <button
                                 type="button"
                                 onClick={() => {
