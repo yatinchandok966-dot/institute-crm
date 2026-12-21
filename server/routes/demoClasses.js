@@ -437,6 +437,10 @@ demoClassesRouter.get('/availability', async (req, res) => {
       ? String(req.query.date)
       : new Date().toISOString().slice(0, 10);
 
+    const isTrainer = req.user?.role === 'trainer';
+    const effectiveTrainerId = isTrainer ? await resolveEffectiveTrainerId(req.user) : null;
+    const trainerNameNorm = String(req.user?.name || '').trim().toLowerCase();
+
     const [trainersRes, demosRes] = await Promise.all([
       pool.query('SELECT id, name, department, status FROM trainers ORDER BY name ASC'),
       pool.query(
@@ -449,7 +453,15 @@ demoClassesRouter.get('/availability', async (req, res) => {
       ),
     ]);
 
-    const trainers = trainersRes.rows.map((t) => {
+    const visibleTrainerRows = isTrainer
+      ? trainersRes.rows.filter(
+          (t) =>
+            (effectiveTrainerId && Number(t.id) === Number(effectiveTrainerId)) ||
+            (trainerNameNorm && String(t.name || '').trim().toLowerCase() === trainerNameNorm)
+        )
+      : trainersRes.rows;
+
+    const trainers = visibleTrainerRows.map((t) => {
       const bookedSlots = demosRes.rows
         .filter(
           (d) =>
