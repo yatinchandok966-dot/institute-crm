@@ -15,7 +15,6 @@ import {
   MessageSquare,
   CheckCircle2,
   AlertCircle,
-  Bell,
   ArrowRightLeft,
   Trash2,
   X,
@@ -88,11 +87,10 @@ export default function DemoClassesModule({
   const isDirector = userRole === 'director' || userRole === 'superadmin';
   const canSchedule = ['director', 'superadmin', 'counselor'].includes(userRole);
 
-  const [subTab, setSubTab] = useState('list'); // 'list' | 'calendar' | 'notifications' | 'activity'
+  const [subTab, setSubTab] = useState('list'); // 'list' | 'calendar' | 'feedbacks'
   const [liveLeads, setLiveLeads] = useState([]);
   const [demoClasses, setDemoClasses] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
-  const [counsellorNotifications, setCounsellorNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState({ type: '', text: '' });
@@ -200,7 +198,6 @@ export default function DemoClassesModule({
       }
       setDemoClasses(Array.isArray(data.demoClasses) ? data.demoClasses : []);
       setActivityLogs(Array.isArray(data.activityLogs) ? data.activityLogs : []);
-      setCounsellorNotifications(Array.isArray(data.counsellorNotifications) ? data.counsellorNotifications : []);
       if (leadsRes?.ok) {
         const lJson = await leadsRes.json().catch(() => ({}));
         if (Array.isArray(lJson.data)) setLiveLeads(lJson.data);
@@ -296,8 +293,8 @@ export default function DemoClassesModule({
     [filteredDemos, page]
   );
 
-  const recentFeedbackDemos = useMemo(
-    () => demoClasses.filter((d) => Boolean(d.trainerFeedback) && d.admissionStatus === 'Pending').slice(0, 3),
+  const feedbackDemos = useMemo(
+    () => demoClasses.filter((d) => Boolean(d.trainerFeedback)),
     [demoClasses]
   );
 
@@ -832,9 +829,7 @@ export default function DemoClassesModule({
         {[
           { id: 'list', label: `Demo Schedule (${filteredDemos.length})`, icon: Presentation },
           { id: 'calendar', label: 'Demo Calendar & Trainer Availability', icon: Calendar },
-          ...(!isTrainer
-            ? [{ id: 'notifications', label: `Counsellor Notifications (${counsellorNotifications.length})`, icon: Bell }]
-            : []),
+          { id: 'feedbacks', label: `Feedbacks (${feedbackDemos.length})`, icon: MessageSquare },
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -853,32 +848,6 @@ export default function DemoClassesModule({
           );
         })}
       </div>
-
-      {/* Counsellor & Admin Feedback Notification Strip */}
-      {!isTrainer && subTab === 'list' && recentFeedbackDemos.length > 0 && (
-        <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
-            <Bell className="w-4 h-4 text-indigo-600" />
-            <span>Counsellor Action Required — Recent Trainer Feedback</span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-            {recentFeedbackDemos.map((d) => (
-              <div key={d.id} className="bg-white rounded-lg border border-indigo-100 p-3 text-xs space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-slate-900 truncate">{d.demoCode} • {d.leadName}</span>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${INTEREST_BADGES[d.interestLevel] || INTEREST_BADGES.Warm}`}>
-                    {d.interestLevel}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 line-clamp-2">{d.trainerFeedback}</p>
-                <p className="text-[10px] text-slate-500">
-                  Trainer: <strong>{d.trainerName}</strong> &rarr; Counsellor: <strong>{d.assignedCounsellor}</strong>
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* SUB-TAB 1: DEMO LIST */}
       {subTab === 'list' && (
@@ -1221,35 +1190,89 @@ export default function DemoClassesModule({
         </div>
       )}
 
-      {/* SUB-TAB 3: COUNSELLOR NOTIFICATIONS */}
-      {subTab === 'notifications' && !isTrainer && (
+      {/* SUB-TAB 3: FEEDBACKS */}
+      {subTab === 'feedbacks' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-800 flex items-center gap-2">
-            <Bell className="w-4 h-4 text-indigo-600" />
-            <span>Counsellor &amp; Admin Demo Notifications ({counsellorNotifications.length})</span>
+            <MessageSquare className="w-4 h-4 text-indigo-600" />
+            <span>Trainer Feedbacks ({feedbackDemos.length})</span>
           </div>
-          <div className="divide-y divide-slate-100 text-xs">
-            {counsellorNotifications.length === 0 ? (
-              <p className="p-8 text-center text-slate-400">No demo notifications yet. Notifications appear here automatically when demos are assigned, feedback is submitted, or reschedules are requested.</p>
-            ) : (
-              counsellorNotifications.map((n) => (
-                <div key={n.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-slate-900">{n.title}</div>
-                    <div className="text-slate-600">{n.description}</div>
-                    {n.metadata?.assignedCounsellor && (
-                      <div className="text-[11px] text-indigo-700 font-semibold">
-                        Assigned Counsellor: {n.metadata.assignedCounsellor}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-400 shrink-0">
-                    {n.createdAt ? new Date(n.createdAt).toLocaleString() : ''}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+          {feedbackDemos.length === 0 ? (
+            <p className="p-8 text-center text-xs text-slate-400">
+              No trainer feedback submitted yet. Feedback submitted on demo classes will appear here.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3">Demo ID &amp; Lead</th>
+                    <th className="px-4 py-3">Trainer &amp; Counsellor</th>
+                    <th className="px-4 py-3">Interest &amp; Knowledge</th>
+                    <th className="px-4 py-3">Recommended &amp; Follow-Up</th>
+                    <th className="px-4 py-3">Trainer Feedback</th>
+                    <th className="px-4 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {feedbackDemos.map((d) => (
+                    <tr key={d.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                            {d.demoCode}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${DEMO_STATUS_BADGES[d.demoStatus] || DEMO_STATUS_BADGES.Scheduled}`}>
+                            {d.demoStatus}
+                          </span>
+                        </div>
+                        <div className="font-bold text-slate-900 mt-1">{d.leadName}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{d.interestedCourse || 'General'}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-[11px]">
+                          <span className="text-slate-400">Trainer:</span> <strong className="text-slate-900">{d.trainerName}</strong>
+                        </div>
+                        <div className="text-[11px] mt-0.5">
+                          <span className="text-slate-400">Counsellor:</span> <span className="font-semibold text-slate-700">{d.assignedCounsellor}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 space-y-1">
+                        <div>
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold ${INTEREST_BADGES[d.interestLevel] || INTEREST_BADGES.Warm}`}>
+                            {d.interestLevel}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-600">
+                          Knowledge: <strong>{d.knowledgeLevel || 'Beginner'}</strong>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-[11px] text-indigo-700 font-semibold">
+                          {d.recommendedCourse || d.interestedCourse || '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          Follow-up: <strong>{d.nextFollowUpDate || 'Not set'}</strong>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 max-w-[280px]">
+                        <p className="text-slate-700 whitespace-pre-wrap">{d.trainerFeedback}</p>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openFeedbackModal(d)}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold"
+                        >
+                          Edit Feedback
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
