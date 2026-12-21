@@ -88,9 +88,11 @@ export default function DemoClassesModule({
   const isDirector = userRole === 'director' || userRole === 'superadmin';
   const canSchedule = ['director', 'superadmin', 'counselor'].includes(userRole);
 
-  const [subTab, setSubTab] = useState('list'); // 'list' | 'calendar' | 'activity'
+  const [subTab, setSubTab] = useState('list'); // 'list' | 'calendar' | 'notifications' | 'activity'
+  const [liveLeads, setLiveLeads] = useState([]);
   const [demoClasses, setDemoClasses] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
+  const [counsellorNotifications, setCounsellorNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState({ type: '', text: '' });
@@ -179,17 +181,30 @@ export default function DemoClassesModule({
     setTimeout(() => setToast({ type: '', text: '' }), 4500);
   };
 
+  const availableLeads = useMemo(
+    () => (liveLeads.length > 0 ? liveLeads : leads || []),
+    [liveLeads, leads]
+  );
+
   const loadDemoClasses = async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await apiFetch('/api/demo-classes');
+      const [res, leadsRes] = await Promise.all([
+        apiFetch('/api/demo-classes'),
+        !isTrainer ? apiFetch('/api/leads').catch(() => null) : Promise.resolve(null),
+      ]);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || 'Failed to load demo classes');
+        throw new Error(data?.error || `Failed to load demo classes (HTTP ${res.status})`);
       }
       setDemoClasses(Array.isArray(data.demoClasses) ? data.demoClasses : []);
       setActivityLogs(Array.isArray(data.activityLogs) ? data.activityLogs : []);
+      setCounsellorNotifications(Array.isArray(data.counsellorNotifications) ? data.counsellorNotifications : []);
+      if (leadsRes?.ok) {
+        const lJson = await leadsRes.json().catch(() => ({}));
+        if (Array.isArray(lJson.data)) setLiveLeads(lJson.data);
+      }
     } catch (err) {
       setError(err.message || 'Could not load demo classes');
     } finally {
@@ -318,7 +333,7 @@ export default function DemoClassesModule({
       });
     } else {
       setEditingDemo(null);
-      const firstLead = leads?.[0] || null;
+      const firstLead = availableLeads?.[0] || null;
       const firstTrainer = trainers?.[0] || null;
       setScheduleForm({
         leadId: firstLead?.id ? String(firstLead.id) : '',
@@ -346,7 +361,7 @@ export default function DemoClassesModule({
         instructions: '',
         remarks: '',
         demoStatus: 'Scheduled',
-        interestLevel: firstLead?.priority || 'Warm',
+        interestLevel: ['Hot', 'Warm', 'Cold'].includes(firstLead?.priority) ? firstLead.priority : 'Warm',
         nextFollowUpDate: '',
       });
     }
@@ -354,7 +369,7 @@ export default function DemoClassesModule({
   };
 
   const handleLeadSelect = (leadIdStr) => {
-    const matched = (leads || []).find((l) => String(l.id) === String(leadIdStr));
+    const matched = availableLeads.find((l) => String(l.id) === String(leadIdStr));
     if (matched) {
       setScheduleForm((prev) => ({
         ...prev,
@@ -362,7 +377,7 @@ export default function DemoClassesModule({
         leadName: matched.name || '',
         leadPhone: matched.phone || '',
         leadEmail: matched.email || '',
-        interestedCourse: matched.course || prev.interestedCourse,
+        interestedCourse: matched.course || '',
         assignedCounsellor:
           matched.counselor && matched.counselor !== 'Unassigned'
             ? matched.counselor
@@ -370,7 +385,13 @@ export default function DemoClassesModule({
         interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : 'Warm',
       }));
     } else {
-      setScheduleForm((prev) => ({ ...prev, leadId: '' }));
+      setScheduleForm((prev) => ({
+        ...prev,
+        leadId: '',
+        leadName: '',
+        leadPhone: '',
+        leadEmail: '',
+      }));
     }
   };
 
@@ -430,7 +451,7 @@ export default function DemoClassesModule({
           setFormConflictError(data?.error || 'Scheduling conflict detected.');
           return;
         }
-        throw new Error(data?.error || 'Failed to save demo class');
+        throw new Error(data?.error || `Failed to save demo class (HTTP ${res.status})`);
       }
       setIsScheduleOpen(false);
       await loadDemoClasses();
@@ -480,6 +501,21 @@ export default function DemoClassesModule({
       demoStatus: demo.demoStatus === 'Scheduled' ? 'Completed' : demo.demoStatus || 'Completed',
       attendanceStatus: demo.attendanceStatus === 'Pending' ? 'Present' : demo.attendanceStatus || 'Present',
     });
+  };
+
+  const handleMarkDemoDone = async (demo) => {
+    try {
+      const res = await apiFetch(`/api/demo-classes/${demo.id}/complete`, { method: 'PUT' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to mark demo as done (HTTP ${res.status})`);
+      }
+      setDemoClasses((prev) => prev.map((d) => (d.id === demo.id ? data.demoClass : d)));
+      onRefreshNotifications?.();
+      showToast('success', `Demo ${data.demoClass.demoCode} marked as Done!`);
+    } catch (err) {
+      showToast('error', err.message || 'Could not mark demo as done');
+    }
   };
 
   const handleSubmitFeedback = async (e) => {
@@ -792,11 +828,13 @@ export default function DemoClassesModule({
       )}
 
       {/* Sub-Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200">
         {[
           { id: 'list', label: `Demo Schedule (${filteredDemos.length})`, icon: Presentation },
           { id: 'calendar', label: 'Demo Calendar & Trainer Availability', icon: Calendar },
-          { id: 'activity', label: `Activity History (${activityLogs.length})`, icon: History },
+          ...(!isTrainer
+            ? [{ id: 'notifications', label: `Counsellor Notifications (${counsellorNotifications.length})`, icon: Bell }]
+            : []),
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -898,7 +936,6 @@ export default function DemoClassesModule({
                 <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200">
                   <tr>
                     <th className="px-4 py-3">Demo ID &amp; Lead</th>
-                    <th className="px-4 py-3">Schedule &amp; Venue</th>
                     <th className="px-4 py-3">Trainer &amp; Counsellor</th>
                     <th className="px-4 py-3">Attendance &amp; Interest</th>
                     <th className="px-4 py-3">Feedback &amp; Follow-Up</th>
@@ -909,11 +946,11 @@ export default function DemoClassesModule({
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-400">Loading demo classes...</td>
+                      <td colSpan={6} className="py-12 text-center text-slate-400">Loading demo classes...</td>
                     </tr>
                   ) : paginatedDemos.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
                         {isTrainer
                           ? 'No demo classes assigned to you yet.'
                           : 'No demo classes match your filters.'}
@@ -923,46 +960,21 @@ export default function DemoClassesModule({
                     paginatedDemos.map((d) => (
                       <tr key={d.id} className="hover:bg-slate-50/70 align-top">
                         <td className="px-4 py-3">
-                          <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
-                            {d.demoCode}
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                              {d.demoCode}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${DEMO_STATUS_BADGES[d.demoStatus] || DEMO_STATUS_BADGES.Scheduled}`}>
+                              {d.demoStatus}
+                            </span>
+                          </div>
                           <div className="font-bold text-slate-900 mt-1">{d.leadName}</div>
                           {d.leadPhone && <div className="text-[11px] text-slate-500">{d.leadPhone}</div>}
                           <div className="mt-1 flex flex-wrap gap-1">
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
                               {d.interestedCourse || 'General'}
                             </span>
-                            <span className="px-2 py-0.5 rounded bg-violet-50 text-violet-700 font-semibold text-[10px]">
-                              {d.sessionType} ({d.capacity})
-                            </span>
                           </div>
-                          {d.demoTopic && <div className="text-[10px] text-slate-500 mt-1">Topic: {d.demoTopic}</div>}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <div className="font-semibold text-slate-900 flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            <span>{d.demoDate}</span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-                            <Clock className="w-3 h-3 text-slate-400" />
-                            <span>{d.startTime}–{d.endTime} ({d.durationMinutes}m)</span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
-                              {d.demoMode === 'Online' ? <Video className="w-3 h-3 text-indigo-600" /> : <MapPin className="w-3 h-3 text-amber-600" />}
-                              {d.demoMode}
-                            </span>
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${DEMO_STATUS_BADGES[d.demoStatus] || DEMO_STATUS_BADGES.Scheduled}`}>
-                              {d.demoStatus}
-                            </span>
-                          </div>
-                          {(d.classroom || d.branch || d.meetingLocation) && (
-                            <div className="text-[10px] text-slate-500 mt-1 max-w-[180px] truncate">
-                              {d.demoMode === 'Online'
-                                ? d.meetingLocation
-                                : [d.classroom, d.branch].filter(Boolean).join(' • ')}
-                            </div>
-                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="text-[11px]">
@@ -971,12 +983,6 @@ export default function DemoClassesModule({
                           <div className="text-[11px] mt-0.5">
                             <span className="text-slate-400">Counsellor:</span> <span className="font-semibold text-slate-700">{d.assignedCounsellor}</span>
                           </div>
-                          {d.batchTransferRequest && (
-                            <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
-                              <ArrowRightLeft className="w-3 h-3" />
-                              Batch Transfer
-                            </span>
-                          )}
                           {d.rescheduleRequested && (
                             <div className="mt-1 text-[10px] text-rose-700 font-semibold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
                               Reschedule Req: {d.rescheduleRequestedDate} {d.rescheduleRequestedTime}
@@ -1045,6 +1051,16 @@ export default function DemoClassesModule({
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
+                            {isTrainer && d.demoStatus !== 'Completed' && d.demoStatus !== 'Cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkDemoDone(d)}
+                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Mark Done</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openFeedbackModal(d)}
@@ -1093,14 +1109,6 @@ export default function DemoClassesModule({
                                 )}
                               </>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => openActivityModal(d)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100"
-                              title="Activity History"
-                            >
-                              <History className="w-3.5 h-3.5" />
-                            </button>
                             {isDirector && (
                               <button
                                 type="button"
@@ -1213,28 +1221,30 @@ export default function DemoClassesModule({
         </div>
       )}
 
-      {/* SUB-TAB 3: ACTIVITY HISTORY */}
-      {subTab === 'activity' && (
+      {/* SUB-TAB 3: COUNSELLOR NOTIFICATIONS */}
+      {subTab === 'notifications' && !isTrainer && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-800">
-            Demo Activity Audit Log ({activityLogs.length})
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-800 flex items-center gap-2">
+            <Bell className="w-4 h-4 text-indigo-600" />
+            <span>Counsellor &amp; Admin Demo Notifications ({counsellorNotifications.length})</span>
           </div>
           <div className="divide-y divide-slate-100 text-xs">
-            {activityLogs.length === 0 ? (
-              <p className="p-8 text-center text-slate-400">No activity recorded yet.</p>
+            {counsellorNotifications.length === 0 ? (
+              <p className="p-8 text-center text-slate-400">No demo notifications yet. Notifications appear here automatically when demos are assigned, feedback is submitted, or reschedules are requested.</p>
             ) : (
-              activityLogs.map((a) => (
-                <div key={a.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 mr-2">
-                      {a.demoCode}
-                    </span>
-                    <span className="font-bold text-slate-900">{a.leadName}</span>
-                    <span className="text-slate-500 mx-1.5">•</span>
-                    <span className="text-slate-700">{a.details}</span>
+              counsellorNotifications.map((n) => (
+                <div key={n.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-slate-900">{n.title}</div>
+                    <div className="text-slate-600">{n.description}</div>
+                    {n.metadata?.assignedCounsellor && (
+                      <div className="text-[11px] text-indigo-700 font-semibold">
+                        Assigned Counsellor: {n.metadata.assignedCounsellor}
+                      </div>
+                    )}
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    {a.actorName} ({a.actorRole}) • {a.createdAt ? new Date(a.createdAt).toLocaleString() : ''}
+                  <div className="text-[11px] text-slate-400 shrink-0">
+                    {n.createdAt ? new Date(n.createdAt).toLocaleString() : ''}
                   </div>
                 </div>
               ))
@@ -1273,40 +1283,26 @@ export default function DemoClassesModule({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Demo ID</label>
-                <input
-                  type="text"
-                  readOnly
-                  value={editingDemo ? editingDemo.demoCode : 'Auto-generated (DEMO-YYYY-XXXX)'}
-                  className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-slate-600 font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Select Existing Lead</label>
+                <label className="block font-bold text-slate-700 mb-1">Lead Name *</label>
                 <select
+                  required
                   value={scheduleForm.leadId}
                   onChange={(e) => handleLeadSelect(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-900"
                 >
-                  <option value="">-- Custom Lead --</option>
-                  {(leads || []).map((l) => (
+                  <option value="">Select Lead...</option>
+                  {editingDemo &&
+                    !availableLeads.some((l) => String(l.id) === String(scheduleForm.leadId)) &&
+                    scheduleForm.leadName && (
+                      <option value={scheduleForm.leadId || ''}>{scheduleForm.leadName}</option>
+                    )}
+                  {availableLeads.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.name} ({l.course || 'No Course'})
+                      {l.name}
                     </option>
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Lead Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={scheduleForm.leadName}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, leadName: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Student Phone</label>
                 <input
@@ -1325,20 +1321,26 @@ export default function DemoClassesModule({
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                 />
               </div>
+
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Course</label>
+                <label className="block font-bold text-slate-700 mb-1">Interested Course</label>
                 <select
                   value={scheduleForm.interestedCourse}
                   onChange={(e) => setScheduleForm((p) => ({ ...p, interestedCourse: e.target.value }))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                 >
                   <option value="">Select Course...</option>
+                  {scheduleForm.interestedCourse &&
+                    !(courses || []).some(
+                      (c) => String(c.name).toLowerCase() === String(scheduleForm.interestedCourse).toLowerCase()
+                    ) && (
+                      <option value={scheduleForm.interestedCourse}>{scheduleForm.interestedCourse}</option>
+                    )}
                   {(courses || []).map((c) => (
                     <option key={c.id} value={c.name}>{c.name}</option>
                   ))}
                 </select>
               </div>
-
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Assign Trainer *</label>
                 <select
@@ -1362,6 +1364,7 @@ export default function DemoClassesModule({
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                 />
               </div>
+
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Interest Level</label>
                 <select
@@ -1374,7 +1377,6 @@ export default function DemoClassesModule({
                   <option value="Cold">Cold</option>
                 </select>
               </div>
-
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Demo Date *</label>
                 <input
@@ -1385,26 +1387,26 @@ export default function DemoClassesModule({
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Start Time *</label>
-                <input
-                  type="time"
-                  required
-                  value={scheduleForm.startTime}
-                  onChange={(e) => {
-                    const nextStart = e.target.value;
-                    setScheduleForm((p) => ({
-                      ...p,
-                      startTime: nextStart,
-                      endTime: addMinutesToHHMM(nextStart, p.durationMinutes),
-                    }));
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">End Time</label>
+                  <label className="block font-bold text-slate-700 mb-1">Start *</label>
+                  <input
+                    type="time"
+                    required
+                    value={scheduleForm.startTime}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setScheduleForm((p) => ({
+                        ...p,
+                        startTime: nextStart,
+                        endTime: addMinutesToHHMM(nextStart, p.durationMinutes),
+                      }));
+                    }}
+                    className="w-full px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">End</label>
                   <input
                     type="time"
                     value={scheduleForm.endTime}
@@ -1437,124 +1439,6 @@ export default function DemoClassesModule({
                     className="w-full px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Demo Mode</label>
-                <select
-                  value={scheduleForm.demoMode}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, demoMode: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                >
-                  <option value="Online">Online</option>
-                  <option value="Offline">Offline</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Session Type</label>
-                <select
-                  value={scheduleForm.sessionType}
-                  onChange={(e) => {
-                    const st = e.target.value;
-                    setScheduleForm((p) => ({
-                      ...p,
-                      sessionType: st,
-                      capacity: st === 'Individual' ? 1 : Math.max(2, Number(p.capacity) || 10),
-                    }));
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                >
-                  <option value="Individual">Individual (1-on-1)</option>
-                  <option value="Group">Group</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Capacity</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="500"
-                  value={scheduleForm.capacity}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, capacity: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-
-              {scheduleForm.demoMode === 'Online' ? (
-                <div className="sm:col-span-2">
-                  <label className="block font-bold text-slate-700 mb-1">Meeting Link</label>
-                  <input
-                    type="text"
-                    value={scheduleForm.meetingLocation}
-                    onChange={(e) => setScheduleForm((p) => ({ ...p, meetingLocation: e.target.value }))}
-                    placeholder="https://meet.google.com/..."
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                  />
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Classroom</label>
-                    <input
-                      type="text"
-                      value={scheduleForm.classroom}
-                      onChange={(e) => setScheduleForm((p) => ({ ...p, classroom: e.target.value }))}
-                      placeholder="e.g. Lab 2"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Branch</label>
-                    <input
-                      type="text"
-                      value={scheduleForm.branch}
-                      onChange={(e) => setScheduleForm((p) => ({ ...p, branch: e.target.value }))}
-                      placeholder="e.g. Main Campus"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                    />
-                  </div>
-                </>
-              )}
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Next Follow-Up Date</label>
-                <input
-                  type="date"
-                  value={scheduleForm.nextFollowUpDate}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, nextFollowUpDate: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-
-              <div className="sm:col-span-3">
-                <label className="block font-bold text-slate-700 mb-1">Demo Topic</label>
-                <input
-                  type="text"
-                  value={scheduleForm.demoTopic}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, demoTopic: e.target.value }))}
-                  placeholder="e.g. React Hooks & Live Project Walkthrough"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-bold text-slate-700 mb-1">Instructions</label>
-                <input
-                  type="text"
-                  value={scheduleForm.instructions}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, instructions: e.target.value }))}
-                  placeholder="e.g. Join 5 mins early with laptop"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Remarks</label>
-                <input
-                  type="text"
-                  value={scheduleForm.remarks}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, remarks: e.target.value }))}
-                  placeholder="Internal remarks"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
               </div>
             </div>
 
@@ -1679,27 +1563,6 @@ export default function DemoClassesModule({
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
-              <label className="flex items-center gap-2 font-bold text-amber-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={feedbackForm.batchTransferRequest}
-                  onChange={(e) => setFeedbackForm((p) => ({ ...p, batchTransferRequest: e.target.checked }))}
-                  className="rounded border-amber-300 text-amber-600"
-                />
-                <span>Batch Transfer Request</span>
-              </label>
-              {feedbackForm.batchTransferRequest && (
-                <input
-                  type="text"
-                  value={feedbackForm.batchTransferNotes}
-                  onChange={(e) => setFeedbackForm((p) => ({ ...p, batchTransferNotes: e.target.value }))}
-                  placeholder="Preferred batch / timing details..."
-                  className="w-full px-3 py-1.5 bg-white border border-amber-200 rounded-lg"
-                />
-              )}
-            </div>
-
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button type="button" onClick={() => setFeedbackDemo(null)} className="px-4 py-2 font-semibold bg-white border border-slate-200 rounded-lg">
                 Cancel
@@ -1767,30 +1630,6 @@ export default function DemoClassesModule({
         document.body
       )}
 
-      {/* MODAL 5: Single Demo Activity History */}
-      {selectedActivityDemo && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[80vh] flex flex-col overflow-hidden text-xs">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-900">Activity History — {selectedActivityDemo.demoCode}</h3>
-              <button type="button" onClick={() => setSelectedActivityDemo(null)}><X className="w-4 h-4 text-slate-400" /></button>
-            </div>
-            <div className="p-5 overflow-y-auto divide-y divide-slate-100">
-              {selectedDemoActivities.length === 0 ? (
-                <p className="text-center text-slate-400 py-6">No activity logs found for this demo.</p>
-              ) : (
-                selectedDemoActivities.map((a) => (
-                  <div key={a.id} className="py-2.5 space-y-0.5">
-                    <div className="font-bold text-slate-800">{a.details}</div>
-                    <div className="text-[11px] text-slate-400">{a.actorName} ({a.actorRole}) • {a.createdAt ? new Date(a.createdAt).toLocaleString() : ''}</div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
     </div>
   );
 }

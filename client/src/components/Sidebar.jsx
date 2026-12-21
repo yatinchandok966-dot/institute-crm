@@ -44,6 +44,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           items: [
             { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
             { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
+            { id: 'demo-classes', label: 'Demo Classes', icon: Presentation, roles: ['director', 'superadmin', 'counselor'] },
             { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
             { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
           ]
