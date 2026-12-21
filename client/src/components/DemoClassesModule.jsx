@@ -4,7 +4,6 @@ import {
   Presentation,
   Plus,
   Search,
-  RefreshCw,
   Calendar,
   Clock,
   Video,
@@ -730,15 +729,6 @@ export default function DemoClassesModule({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={loadDemoClasses}
-            className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg shadow-2xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
           {!isTrainer && (
             <button
               type="button"
@@ -1128,7 +1118,14 @@ export default function DemoClassesModule({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {availabilityData.map((t) => (
+            {(isTrainer
+              ? availabilityData.filter(
+                  (t) =>
+                    (currentUser?.trainerId && Number(t.id) === Number(currentUser.trainerId)) ||
+                    String(t.name || '').trim().toLowerCase() === String(currentUser?.name || '').trim().toLowerCase()
+                )
+              : availabilityData
+            ).map((t) => (
               <div key={t.id} className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs space-y-3 text-xs">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1154,7 +1151,7 @@ export default function DemoClassesModule({
                           <div className="text-[10px] text-slate-500">{slot.demoCode} • {slot.leadName}</div>
                         </div>
                         <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
-                          {slot.demoMode}
+                          {slot.demoStatus || 'Scheduled'}
                         </span>
                       </div>
                     ))}
