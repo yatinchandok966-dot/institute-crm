@@ -62,6 +62,8 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
   const [form, setForm] = useState(INITIAL_FORM);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [unlockEmailInput, setUnlockEmailInput] = useState(false);
+  const [unlockPasswordInput, setUnlockPasswordInput] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -102,6 +104,9 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
     if (isOpen) {
       setSuccessMsg('');
       setForm(INITIAL_FORM);
+      setShowPassword(false);
+      setUnlockEmailInput(false);
+      setUnlockPasswordInput(false);
       loadData();
     }
   }, [isOpen]);
@@ -196,6 +201,9 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
         return;
       }
       setForm(INITIAL_FORM);
+      setShowPassword(false);
+      setUnlockEmailInput(false);
+      setUnlockPasswordInput(false);
       setSuccessMsg(`Account created for ${data.name} (${data.role}).`);
       await loadData();
     } catch {
@@ -291,7 +299,10 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
             </div>
           )}
 
-          <form onSubmit={handleCreate} className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+          <form onSubmit={handleCreate} autoComplete="off" className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+            {/* Hidden decoy inputs prevent Chrome/Edge from autofilling the Director's saved login */}
+            <input type="text" name="prevent_autofill_username" autoComplete="username" tabIndex={-1} aria-hidden="true" className="hidden" />
+            <input type="password" name="prevent_autofill_password" autoComplete="current-password" tabIndex={-1} aria-hidden="true" className="hidden" />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                 <UserPlus className="w-4 h-4 text-indigo-600" />
@@ -343,6 +354,10 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Full Name</label>
                 <input
                   type="text"
+                  name="new-staff-full-name"
+                  autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   required
                   placeholder="Full Name"
                   value={form.name}
@@ -355,6 +370,14 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Email</label>
                 <input
                   type="email"
+                  name="new-staff-email-address"
+                  autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
+                  readOnly={!unlockEmailInput}
+                  onFocus={() => setUnlockEmailInput(true)}
+                  onPointerDown={() => setUnlockEmailInput(true)}
                   required
                   placeholder="Email"
                   value={form.email}
@@ -369,6 +392,14 @@ export default function UsersAdminModal({ isOpen, onClose, currentUser, trainers
                   <div className="relative flex-1">
                     <input
                       type={showPassword ? 'text' : 'password'}
+                      name="new-staff-temp-password"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      data-form-type="other"
+                      readOnly={!unlockPasswordInput}
+                      onFocus={() => setUnlockPasswordInput(true)}
+                      onPointerDown={() => setUnlockPasswordInput(true)}
                       required
                       minLength={10}
                       placeholder="Min 10 characters"
