@@ -13,6 +13,7 @@ import { authRouter, adminRouter } from './routes/auth.js';
 import emailCampaignsRouter from './routes/emailCampaigns.js';
 import enrollmentsRouter from './routes/enrollments.js';
 import demosRouter from './routes/demos.js';
+import demoClassesRouter from './routes/demoClasses.js';
 import trainerScheduleRouter from './routes/trainerSchedule.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
@@ -193,6 +194,10 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
+        if (reqPath.startsWith('/demo-classes')) {
+          if (method === 'DELETE') return requireRole('director')(req, res, next);
+          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+        }
         if (reqPath.startsWith('/demos')) {
           if (method === 'POST' && reqPath === '/demos') {
             return requireRole('director', 'counselor')(req, res, next);
@@ -229,6 +234,7 @@ app.use('/api', (req, res, next) => {
 app.use('/api/email', emailCampaignsRouter);
 app.use('/api', enrollmentsRouter);
 app.use('/api/demos', demosRouter);
+app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api/trainer', trainerScheduleRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)

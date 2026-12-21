@@ -4,7 +4,7 @@ import { pool } from '../db.js';
 import { requireAuth, requireRole, requireCsrf } from '../middleware/auth.js';
 import { intIdParamSchema, validateBody, validateParams } from '../middleware/validate.js';
 import { recordAudit } from '../utils/audit.js';
-import { ensureDemoTables } from '../utils/demoTables.js';
+import { ensureDemoTables, resolveEffectiveTrainerId } from '../utils/demoTables.js';
 import { createNotification } from '../notificationHelper.js';
 import { sendDemoLifecycleEmail, isDeliverableEmail } from '../services/emailService.js';
 
@@ -312,10 +312,11 @@ export function serializeDemoClass(row) {
   };
 }
 
-export function isTrainerAssignedToDemo(user, demoRow) {
+export function isTrainerAssignedToDemo(user, demoRow, resolvedTrainerId = null) {
   if (!user || user.role !== 'trainer') return true;
-  if (user.trainer_id != null && demoRow.trainer_id != null) {
-    return Number(user.trainer_id) === Number(demoRow.trainer_id);
+  const effectiveTrainerId = resolvedTrainerId ?? user.trainer_id ?? null;
+  if (effectiveTrainerId != null && demoRow.trainer_id != null) {
+    return Number(effectiveTrainerId) === Number(demoRow.trainer_id);
   }
   const uName = String(user.name || '').trim().toLowerCase();
   const dTrainer = String(demoRow.trainer_name || '').trim().toLowerCase();
@@ -353,9 +354,10 @@ demoClassesRouter.get('/', async (req, res) => {
     const params = [];
 
     if (isTrainer) {
-      if (req.user?.trainer_id != null) {
+      const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
+      if (effectiveTrainerId != null) {
         sql += ` WHERE (trainer_id = $1 OR ($2::text <> '' AND LOWER(TRIM(trainer_name)) = LOWER(TRIM($2))))`;
-        params.push(Number(req.user.trainer_id), String(req.user?.name || ''));
+        params.push(Number(effectiveTrainerId), String(req.user?.name || ''));
       } else {
         sql += ` WHERE LOWER(TRIM(trainer_name)) = LOWER(TRIM($1))`;
         params.push(String(req.user?.name || ''));
@@ -393,10 +395,33 @@ demoClassesRouter.get('/', async (req, res) => {
       }));
     }
 
+    let counsellorNotifications = [];
+    if (!isTrainer) {
+      const notifRes = await pool
+        .query(
+          `SELECT id, type, title, description, category, related_id, read_at, metadata, created_at
+           FROM notifications
+           WHERE entity_type = 'demo_class'
+             AND COALESCE(deleted, FALSE) = FALSE
+           ORDER BY created_at DESC, id DESC
+           LIMIT 50`
+        )
+        .catch(() => ({ rows: [] }));
+      counsellorNotifications = notifRes.rows.map((n) => ({
+        id: n.id,
+        title: n.title,
+        description: n.description,
+        readAt: n.read_at ? new Date(n.read_at).toISOString() : null,
+        metadata: n.metadata || {},
+        createdAt: n.created_at ? new Date(n.created_at).toISOString() : null,
+      }));
+    }
+
     return res.json({
       success: true,
       demoClasses,
       activityLogs,
+      counsellorNotifications,
     });
   } catch (err) {
     console.error('Load demo classes error:', err.message);
@@ -675,6 +700,80 @@ demoClassesRouter.post(
   }
 );
 
+// PUT Trainer / Admin marks demo class as Completed (Done)
+demoClassesRouter.put(
+  '/:id/complete',
+  validateParams(intIdParamSchema),
+  async (req, res) => {
+    const { id } = req.validatedParams;
+    try {
+      await ensureDemoTables();
+      const existingRes = await pool.query('SELECT * FROM demo_classes WHERE id = $1 LIMIT 1', [id]);
+      const existing = existingRes.rows[0];
+      if (!existing) return res.status(404).json({ success: false, error: 'Demo class not found' });
+
+      const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
+      if (!isTrainerAssignedToDemo(req.user, existing, effectiveTrainerId)) {
+        return res.status(403).json({ success: false, error: 'You can only mark your assigned demos as done.' });
+      }
+
+      const updRes = await pool.query(
+        `UPDATE demo_classes
+         SET demo_status = 'Completed',
+             attendance_status = CASE WHEN attendance_status = 'Pending' THEN 'Present' ELSE attendance_status END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING *`,
+        [id]
+      );
+      const demoClass = serializeDemoClass(updRes.rows[0]);
+
+      if (demoClass.leadId) {
+        await pool
+          .query(
+            `UPDATE leads
+             SET lead_status = CASE
+                   WHEN LOWER(COALESCE(lead_status, '')) IN ('converted', 'admitted', 'lead confirmed (admitted)', 'lost')
+                   THEN lead_status
+                   ELSE 'Demo Completed'
+                 END
+             WHERE id = $1 AND deleted_at IS NULL`,
+            [demoClass.leadId]
+          )
+          .catch(() => null);
+      }
+
+      await logDemoActivity(
+        id,
+        'completed',
+        req.user,
+        `Demo ${demoClass.demoCode} marked as Completed by ${req.user?.name || demoClass.trainerName}.`
+      );
+
+      await createNotification({
+        type: 'lead',
+        title: `Demo completed by ${demoClass.trainerName}: ${demoClass.leadName}`,
+        description: `${demoClass.demoCode} (${demoClass.interestedCourse || 'Demo'}) is marked Done. Assigned counsellor: ${demoClass.assignedCounsellor}.`,
+        category: 'Demo & Admissions',
+        related_id: demoClass.leadId || demoClass.id,
+        entity_type: 'demo_class',
+        event_key: `demo_completed:${demoClass.id}`,
+        metadata: {
+          demoId: demoClass.id,
+          demoCode: demoClass.demoCode,
+          assignedCounsellor: demoClass.assignedCounsellor,
+          trainerName: demoClass.trainerName,
+        },
+      }).catch(() => null);
+
+      return res.json({ success: true, demoClass });
+    } catch (err) {
+      console.error('Mark demo complete error:', err.message);
+      return res.status(500).json({ success: false, error: 'Failed to mark demo as done' });
+    }
+  }
+);
+
 // PUT Trainer / Admin marks student attendance
 demoClassesRouter.put(
   '/:id/attendance',
@@ -688,7 +787,8 @@ demoClassesRouter.put(
       const existingRes = await pool.query('SELECT * FROM demo_classes WHERE id = $1 LIMIT 1', [id]);
       const existing = existingRes.rows[0];
       if (!existing) return res.status(404).json({ success: false, error: 'Demo class not found' });
-      if (!isTrainerAssignedToDemo(req.user, existing)) {
+      const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
+      if (!isTrainerAssignedToDemo(req.user, existing, effectiveTrainerId)) {
         return res.status(403).json({ success: false, error: 'You can only mark attendance for your assigned demos.' });
       }
 
@@ -732,7 +832,8 @@ demoClassesRouter.put(
       const existingRes = await pool.query('SELECT * FROM demo_classes WHERE id = $1 LIMIT 1', [id]);
       const existing = existingRes.rows[0];
       if (!existing) return res.status(404).json({ success: false, error: 'Demo class not found' });
-      if (!isTrainerAssignedToDemo(req.user, existing)) {
+      const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
+      if (!isTrainerAssignedToDemo(req.user, existing, effectiveTrainerId)) {
         return res.status(403).json({ success: false, error: 'You can only request reschedule for your assigned demos.' });
       }
 
@@ -792,7 +893,8 @@ demoClassesRouter.put(
         return res.status(404).json({ success: false, error: 'Demo class not found' });
       }
 
-      if (!isTrainerAssignedToDemo(req.user, existing)) {
+      const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
+      if (!isTrainerAssignedToDemo(req.user, existing, effectiveTrainerId)) {
         return res.status(403).json({
           success: false,
           error: 'You can only submit feedback for demo classes assigned to you.',

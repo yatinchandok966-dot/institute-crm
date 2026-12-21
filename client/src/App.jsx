@@ -15,6 +15,7 @@ import FeesModule from './components/FeesModule';
 import TrainersModule from './components/TrainersModule';
 import CollegesModule from './components/CollegesModule';
 import EmailCampaignsModule from './components/EmailCampaignsModule';
+import DemoClassesModule from './components/DemoClassesModule';
 import AccountSettingsModule from './components/AccountSettingsModule';
 import TrainerScheduleModule from './components/TrainerScheduleModule';
 import TrainerProfileModule from './components/TrainerProfileModule';
@@ -2153,30 +2154,16 @@ export default function App() {
             onNavigate={handleTabChange}
           />
         );
-            case 'demo-classes': {
+      case 'demo-classes':
         return (
-          <div className="p-6 md:p-8 max-w-4xl mx-auto">
-            <div className="bg-white rounded-xl border border-slate-200 p-8 shadow-2xs text-center space-y-3">
-              <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                /trainer/demo-classes
-              </span>
-              <h2 className="text-xl font-bold text-slate-900">Demo Classes</h2>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                This Trainer Panel route is reserved for the dedicated Demo Classes module.
-              </p>
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleTabChange('schedule')}
-                  className="px-4 py-2 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
-                >
-                  Back to My Schedule
-                </button>
-              </div>
-            </div>
-          </div>
+          <DemoClassesModule
+            leads={instituteData.recentLeads}
+            courses={instituteData.courses}
+            trainers={instituteData.trainers}
+            currentUser={authState.user}
+            onRefreshNotifications={fetchDashboardData}
+          />
         );
-      }
 
       case 'leave-management':
         return <TrainerRequestsModule currentUser={authState.user} />;
