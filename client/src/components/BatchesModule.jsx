@@ -6,13 +6,15 @@ export default function BatchesModule({
   courses = [],
   admissions = [],
   students = [],
-  trainers = [], 
+  trainers = [],
+  userRole = 'director',
   onOpenNewBatch,
   onEditBatch,
-  onDeleteBatch, 
-  onViewCalendar,     
-  onManageStudents 
+  onDeleteBatch,
+  onViewCalendar,
+  onManageStudents
 }) {
+  const isTrainer = String(userRole || '').toLowerCase() === 'trainer';
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -76,24 +78,28 @@ export default function BatchesModule({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-              Batches & Cohort Schedules
+              {isTrainer ? 'My Batches' : 'Batches & Cohort Schedules'}
             </h1>
             <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
-              {batches.length} Total Batches
+              {batches.length} {isTrainer ? 'Assigned' : 'Total'} Batches
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Monitor seat filling rates, instructor allocations, lecture timings, and classroom schedules.
+            {isTrainer
+              ? 'Read-only view of your assigned cohorts, lecture timings, and classroom schedules.'
+              : 'Monitor seat filling rates, instructor allocations, lecture timings, and classroom schedules.'}
           </p>
         </div>
 
-        <button
-          onClick={onOpenNewBatch}
-          className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Batch</span>
-        </button>
+        {!isTrainer && (
+          <button
+            onClick={onOpenNewBatch}
+            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Batch</span>
+          </button>
+        )}
       </div>
 
       {/* Toolbar */}
@@ -147,35 +153,40 @@ export default function BatchesModule({
                 key={batch.id}
                 className="bg-white rounded-xl border border-slate-200 shadow-xs hover:shadow-md transition-shadow p-5 flex flex-col justify-between space-y-4 relative group"
               >
-                {/* Edit/Delete Actions Overlay */}                
-                <div className="absolute top-3 right-3 flex items-center gap-1 ">
+                {/* Actions Overlay */}
+                <div className="absolute top-3 right-3 flex items-center gap-1">
                   <button
                     onClick={() => onViewCalendar && onViewCalendar(batch)}
                     className="p-1.5 bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-600 rounded-md transition-colors"
-                    title="View Timetable / Reschedule"
+                    title={isTrainer ? 'View Timetable' : 'View Timetable / Reschedule'}
                   >
                     <Calendar className="w-3.5 h-3.5" />
-                  </button><button
-                    onClick={() => onManageStudents && onManageStudents(batch)}
-                    className="p-1.5 bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-600 rounded-md transition-colors"
-                    title="Manage Students"
-                  >
-                    <Users className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    onClick={() => onEditBatch && onEditBatch(batch)}
-                    className="p-1.5 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-md transition-colors"
-                    title="Edit Batch"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => onDeleteBatch && onDeleteBatch(batch)}
-                    className="p-1.5 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 rounded-md transition-colors"
-                    title="Delete Batch"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!isTrainer && (
+                    <>
+                      <button
+                        onClick={() => onManageStudents && onManageStudents(batch)}
+                        className="p-1.5 bg-slate-100 hover:bg-emerald-50 text-slate-600 hover:text-emerald-600 rounded-md transition-colors"
+                        title="Manage Students"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => onEditBatch && onEditBatch(batch)}
+                        className="p-1.5 bg-slate-100 hover:bg-indigo-50 text-slate-600 hover:text-indigo-600 rounded-md transition-colors"
+                        title="Edit Batch"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => onDeleteBatch && onDeleteBatch(batch)}
+                        className="p-1.5 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 rounded-md transition-colors"
+                        title="Delete Batch"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 <div className="space-y-3 pt-2">

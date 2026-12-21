@@ -1,13 +1,20 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { X, Bell, BellOff, CheckCheck, Users, CreditCard, Trash2 } from 'lucide-react';
+import { X, Bell, BellOff, CheckCheck, Users, CreditCard, Trash2, BookOpen, Layers } from 'lucide-react';
 import NotificationItem from './NotificationItem';
 import { apiFetch } from '../utils/api';
 
-const FILTERS = [
+const ADMIN_FILTERS = [
   { key: 'unread', label: 'Unread', icon: Bell },
   { key: 'read', label: 'Read', icon: CheckCheck },
   { key: 'leads_admissions', label: 'Leads & Admissions', icon: Users },
   { key: 'fees_payment', label: 'Fees & Payment', icon: CreditCard },
+];
+
+const TRAINER_FILTERS = [
+  { key: 'unread', label: 'Unread', icon: Bell },
+  { key: 'read', label: 'Read', icon: CheckCheck },
+  { key: 'classes', label: 'Classes/Students', icon: BookOpen },
+  { key: 'batches', label: 'Batches/Courses', icon: Layers },
 ];
 
 export default function NotificationSidebar({
@@ -17,7 +24,10 @@ export default function NotificationSidebar({
   onOpenNotificationRecord,
   highlightedId = null,
   onClearHighlight,
+  currentUser,
 }) {
+  const isTrainer = String(currentUser?.role || '').toLowerCase() === 'trainer';
+  const FILTERS = isTrainer ? TRAINER_FILTERS : ADMIN_FILTERS;
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('unread');
   const [loading, setLoading] = useState(true);
@@ -86,24 +96,8 @@ export default function NotificationSidebar({
     }
   };
 
-  const handleSelectNotification = async (notification) => {
+  const handleSelectNotification = (notification) => {
     if (!notification) return;
-    if (!notification.read_at) {
-      const nowIso = new Date().toISOString();
-      setNotifications((prev) => {
-        const next = prev.map((n) => (n.id === notification.id ? { ...n, read_at: nowIso } : n));
-        if (onUnreadCountChange) {
-          onUnreadCountChange(next.filter((n) => !n.read_at).length);
-        }
-        return next;
-      });
-      try {
-        await apiFetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
-        if (refreshUnread) refreshUnread();
-      } catch (e) {
-        console.error('Mark read on open error', e);
-      }
-    }
     if (onClose) onClose();
     if (onOpenNotificationRecord) onOpenNotificationRecord(notification);
   };
@@ -169,6 +163,33 @@ export default function NotificationSidebar({
     if (filter === 'read') return Boolean(n.read_at);
     if (filter === 'leads_admissions') return !n.read_at && ['lead', 'admission'].includes(n.type);
     if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
+    if (filter === 'classes') {
+      const t = String(n.type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      const e = String(n.entity_type || '').toLowerCase();
+      return (
+        !n.read_at &&
+        (['demo', 'class', 'session', 'schedule', 'student_enrolled', 'student_dropped', 'student'].includes(t) ||
+          e === 'student' ||
+          c === 'classes' ||
+          c === 'classes/students')
+      );
+    }
+    if (filter === 'batches') {
+      const t = String(n.type || '').toLowerCase();
+      const e = String(n.entity_type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      return (
+        !n.read_at &&
+        (t === 'batch_assigned' ||
+          t === 'batch_full' ||
+          t === 'course_assigned' ||
+          e === 'batch' ||
+          e === 'course' ||
+          c === 'batches' ||
+          c === 'courses')
+      );
+    }
     return true;
   });
 
@@ -274,6 +295,10 @@ export default function NotificationSidebar({
                   ? 'Notifications you mark as read will appear here.'
                   : filter === 'leads_admissions'
                   ? 'No lead or admission notifications to show right now.'
+                  : filter === 'classes'
+                  ? 'No class or student notifications to show right now.'
+                  : filter === 'batches'
+                  ? 'No batch or course notifications to show right now.'
                   : 'No fee or payment notifications to show right now.'}
               </p>
             </div>

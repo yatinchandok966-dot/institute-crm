@@ -12,24 +12,36 @@ import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
 import emailCampaignsRouter from './routes/emailCampaigns.js';
 import enrollmentsRouter from './routes/enrollments.js';
+import demosRouter from './routes/demos.js';
+import trainerScheduleRouter from './routes/trainerSchedule.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
-import demoClassesRouter from './routes/demoClasses.js';
 import { recordAudit } from './utils/audit.js';
 import { sendRealLeadEmail, isEmailDeliveryConfigured } from './utils/mailer.js';
 import { ensureTimelineTables } from './utils/timelineTables.js';
 import { ensureSocialTables } from './utils/socialTables.js';
 import { ensureCollegeTables } from './utils/collegeTables.js';
 import { ensureEmailTables } from './utils/emailTables.js';
-import { ensureDemoTables } from './utils/demoTables.js';
+import { syncStudentBatchEverywhere } from './utils/batchSync.js';
+import {
+  ensureDemoTables,
+  resolveEffectiveTrainerId,
+  formatDemoSessionRow,
+  DEMO_SESSION_SELECT_SQL,
+} from './utils/demoTables.js';
+import {
+  ensureScheduleTables,
+  formatTrainerMeetingRow,
+} from './utils/scheduleTables.js';
+import { ensureTrainerProfileColumns } from './utils/trainerProfileSchema.js';
 import {
   sendStudentWelcomeEmail,
   sendLeadAcknowledgementEmail,
   sendStudentFeePaymentEmail,
   sendStudentFeeReversalEmail,
   sendStudentUpdateEmail,
+  sendTrainerBatchAssignedEmail,
   isDeliverableEmail,
-  sendBatchAssignedTrainerEmail,
 } from './services/emailService.js';
 import {
   createNotification,
@@ -48,7 +60,8 @@ import {
   formatINR,
   toISTDateStr,
   getTodayISTDateStr,
-  getAutoFollowUpDateTime
+  getAutoFollowUpDateTime,
+  checkAndNotifyTrainerBatchFull
 } from './notificationHelper.js';
 
 dotenv.config();
@@ -180,8 +193,19 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
-        if (reqPath.startsWith('/demo-classes')) {
-          if (method === 'DELETE') return requireRole('director')(req, res, next);
+        if (reqPath.startsWith('/demos')) {
+          if (method === 'POST' && reqPath === '/demos') {
+            return requireRole('director', 'counselor')(req, res, next);
+          }
+          if (method === 'DELETE') {
+            return requireRole('director', 'counselor')(req, res, next);
+          }
+          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+        }
+        if (reqPath.startsWith('/trainer/')) {
+          if (method === 'DELETE') {
+            return requireRole('director', 'counselor')(req, res, next);
+          }
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
         if (method === 'DELETE') {
@@ -203,8 +227,9 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use('/api/email', emailCampaignsRouter);
-app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api', enrollmentsRouter);
+app.use('/api/demos', demosRouter);
+app.use('/api/trainer', trainerScheduleRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
 let whatsappModuleCache = null;
@@ -594,8 +619,13 @@ async function hasFeesPaidColumn(client) {
 
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
+    const isTrainerRole = req.user?.role === 'trainer';
+    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user) : null;
+
     const runDashboardQueries = async (client) => {
       await ensureTimelineTables().catch(() => false);
+      await ensureDemoTables().catch(() => false);
+      await ensureScheduleTables().catch(() => false);
       await syncDueFollowUpLeadStatuses(req);
       const [hasLifecycle, hasFeesPaid] = await Promise.all([
         hasLifecycleColumns(client),
@@ -661,10 +691,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
             LIMIT 1
           ) e ON true
           WHERE a.student_deleted IS NOT TRUE
-            AND a.deleted_at IS NULL
           ORDER BY a.id DESC
         `
-        : `SELECT * FROM admissions WHERE student_deleted IS NOT TRUE AND deleted_at IS NULL ORDER BY id DESC`;
+        : `SELECT * FROM admissions WHERE student_deleted IS NOT TRUE ORDER BY id DESC`;
       const studentsQuery = hasLifecycle
         ? `
           SELECT
@@ -707,17 +736,14 @@ app.get('/api/dashboard/stats', async (req, res) => {
             COALESCE(b.batch_name, a.batch) AS batch,
             TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
           FROM students s
-          LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+          LEFT JOIN enrollments e ON s.id = e.student_id
           LEFT JOIN courses c ON e.course_id = c.id
           LEFT JOIN batches b ON e.batch_id = b.id
           LEFT JOIN LATERAL (
             SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
             FROM admissions
-            WHERE deleted_at IS NULL
-              AND (
-                admission_no = s.admission_no
-                OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-              )
+            WHERE admission_no = s.admission_no
+               OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
             ORDER BY (admission_no = s.admission_no) DESC, id DESC
             LIMIT 1
           ) a ON true
@@ -727,16 +753,6 @@ app.get('/api/dashboard/stats', async (req, res) => {
             WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
             LIMIT 1
           ) ac ON true
-          WHERE s.deleted_at IS NULL
-            AND (
-              s.admission_no IS NULL
-              OR EXISTS (
-                SELECT 1 FROM admissions aa
-                WHERE aa.admission_no = s.admission_no
-                  AND aa.student_deleted IS NOT TRUE
-                  AND aa.deleted_at IS NULL
-              )
-            )
           ORDER BY s.id DESC
         `
         : `
@@ -773,17 +789,14 @@ app.get('/api/dashboard/stats', async (req, res) => {
             COALESCE(b.batch_name, a.batch) AS batch,
             TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
           FROM students s
-          LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+          LEFT JOIN enrollments e ON s.id = e.student_id
           LEFT JOIN courses c ON e.course_id = c.id
           LEFT JOIN batches b ON e.batch_id = b.id
           LEFT JOIN LATERAL (
             SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
             FROM admissions
-            WHERE deleted_at IS NULL
-              AND (
-                admission_no = s.admission_no
-                OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-              )
+            WHERE admission_no = s.admission_no
+               OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
             ORDER BY (admission_no = s.admission_no) DESC, id DESC
             LIMIT 1
           ) a ON true
@@ -793,16 +806,6 @@ app.get('/api/dashboard/stats', async (req, res) => {
             WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
             LIMIT 1
           ) ac ON true
-          WHERE s.deleted_at IS NULL
-            AND (
-              s.admission_no IS NULL
-              OR EXISTS (
-                SELECT 1 FROM admissions aa
-                WHERE aa.admission_no = s.admission_no
-                  AND aa.student_deleted IS NOT TRUE
-                  AND aa.deleted_at IS NULL
-              )
-            )
           ORDER BY s.id DESC
         `;
       return Promise.all([
@@ -843,10 +846,20 @@ app.get('/api/dashboard/stats', async (req, res) => {
           LEFT JOIN courses c ON c.id = e.course_id
           ORDER BY efa.created_at DESC, efa.id DESC
         `).catch(() => ({ rows: [] })),
+        isTrainerRole
+          ? (effectiveTrainerId
+              ? client.query(`${DEMO_SESSION_SELECT_SQL} WHERE d.trainer_id = $1 ORDER BY d.demo_date ASC, d.id DESC`, [effectiveTrainerId]).catch(() => ({ rows: [] }))
+              : Promise.resolve({ rows: [] }))
+          : client.query(`${DEMO_SESSION_SELECT_SQL} ORDER BY d.demo_date ASC, d.id DESC`).catch(() => ({ rows: [] })),
+        isTrainerRole
+          ? (effectiveTrainerId
+              ? client.query('SELECT m.*, t.name AS trainer_name, b.batch_name FROM trainer_meetings m LEFT JOIN trainers t ON m.trainer_id = t.id LEFT JOIN batches b ON m.batch_id = b.id WHERE m.trainer_id = $1 ORDER BY m.meeting_date ASC, m.id ASC', [effectiveTrainerId]).catch(() => ({ rows: [] }))
+              : Promise.resolve({ rows: [] }))
+          : client.query('SELECT m.*, t.name AS trainer_name, b.batch_name FROM trainer_meetings m LEFT JOIN trainers t ON m.trainer_id = t.id LEFT JOIN batches b ON m.batch_id = b.id ORDER BY m.meeting_date ASC, m.id ASC').catch(() => ({ rows: [] })),
       ]);
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes] = req.user
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes, demosRes, meetingsRes] = req.user
       ? await withDbContext(req.user, runDashboardQueries)
       : await runDashboardQueries(pool);
 
@@ -857,11 +870,6 @@ app.get('/api/dashboard/stats', async (req, res) => {
       matchStu.forEach(s => uniqueKeys.add(s.admissionNo || s.phone || s.studentId || String(s.id)));
       matchAdm.forEach(a => uniqueKeys.add(a.admission_no || a.phone || a.student_name || String(a.id)));
 
-      const assignedTrainer = (trainersRes.rows || []).find(t => {
-        const assigned = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
-        return assigned.some(ac => isMatchCourse(ac, r));
-      });
-
       return {
         id: r.id,
         name: r.name,
@@ -870,8 +878,6 @@ app.get('/api/dashboard/stats', async (req, res) => {
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
         description: r.description || '',
-        trainerId: assignedTrainer ? assignedTrainer.id : '',
-        trainerName: assignedTrainer ? assignedTrainer.name : 'Unassigned',
         activeStudents: uniqueKeys.size
       };
     });
@@ -883,8 +889,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
       course: r.course_name || 'Not Assigned',
       trainerId: r.trainer_id,
       instructor: r.trainer_name || r.instructor_name || 'Faculty',
-      startDate: r.start_date,
-      endDate: r.end_date,
+      startDate: toISTDateStr(r.start_date) || r.start_date,
+      endDate: toISTDateStr(r.end_date) || r.end_date,
       timing: r.schedule_time,
       workingDays: r.working_days || 'Mon-Fri',
       mode: r.mode || 'Classroom',
@@ -1045,8 +1051,61 @@ app.get('/api/dashboard/stats', async (req, res) => {
     const totalPending = students
       .filter(s => !['Dropped', 'Completed'].includes(s.lifecycleStatus))
       .reduce((acc, s) => acc + Number(s.feeDue || 0), 0);
-    const totalStudents = students.length;
-    const isTrainerRole = req.user?.role === 'trainer';
+
+    const demos = (demosRes?.rows || []).map(formatDemoSessionRow).filter(Boolean);
+    const meetings = (meetingsRes?.rows || []).map(formatTrainerMeetingRow).filter(Boolean);
+    const currentTrainerProfile = effectiveTrainerId
+      ? trainers.find(t => Number(t.id) === Number(effectiveTrainerId)) || null
+      : null;
+    const currentTrainerNameLower = (currentTrainerProfile?.name || req.user?.name || '').trim().toLowerCase();
+    const currentTrainerAssignedBatchSet = new Set(
+      (Array.isArray(currentTrainerProfile?.assignedBatches) ? currentTrainerProfile.assignedBatches : [])
+        .map(n => String(n || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const scopedBatches = isTrainerRole
+      ? batches.filter((b) => {
+          if (effectiveTrainerId && b.trainerId != null && Number(b.trainerId) === Number(effectiveTrainerId)) {
+            return true;
+          }
+          if (b.name && currentTrainerAssignedBatchSet.has(String(b.name).trim().toLowerCase())) {
+            return true;
+          }
+          return Boolean(currentTrainerNameLower && (b.instructor || '').trim().toLowerCase() === currentTrainerNameLower);
+        })
+      : batches;
+
+    const scopedBatchIds = new Set(scopedBatches.map(b => Number(b.id)).filter(Boolean));
+    const scopedBatchNames = new Set(scopedBatches.map(b => (b.name || '').trim().toLowerCase()).filter(Boolean));
+
+    const scopedStudents = isTrainerRole
+      ? students
+          .filter((s) => {
+            if (s.batchId != null && scopedBatchIds.has(Number(s.batchId))) return true;
+            const sBatch = (s.batch || '').trim().toLowerCase();
+            return Boolean(sBatch && scopedBatchNames.has(sBatch));
+          })
+          .map((s) => ({
+            ...s,
+            feeTotal: 0,
+            feePaid: 0,
+            feeDue: 0,
+            feeStatus: 'Active',
+          }))
+      : students;
+
+    const scopedCourses = isTrainerRole
+      ? courses.filter((c) => {
+          const assigned = Array.isArray(currentTrainerProfile?.assignedCourses)
+            ? currentTrainerProfile.assignedCourses
+            : [];
+          if (assigned.some((ac) => isMatchCourse(ac, c))) return true;
+          return scopedBatches.some((b) => isMatchCourse(b.course, c));
+        })
+      : courses;
+
+    const totalStudents = scopedStudents.length;
     const scopedLeads = isTrainerRole ? [] : recentLeads;
     const scopedAdmissions = isTrainerRole ? [] : admissions;
     const scopedFeeTransactions = isTrainerRole ? [] : feeTransactions;
@@ -1066,8 +1125,8 @@ app.get('/api/dashboard/stats', async (req, res) => {
       newLeadsThisMonth: totalLeads,
       leadConversionRate: convRate,
       confirmedAdmissions: totalAdmissions,
-      activeCourses: courses.length,
-      activeBatches: batches.length,
+      activeCourses: scopedCourses.length,
+      activeBatches: scopedBatches.length,
       monthlyRevenue: scopedRevenue,
       revenueGrowth: scopedRevenue > 0 ? '+100%' : '0%',
       pendingFees: scopedPending,
@@ -1077,13 +1136,16 @@ app.get('/api/dashboard/stats', async (req, res) => {
 
     return res.json({
       success: true,
+      currentTrainerId: effectiveTrainerId,
       stats,
-      batches,
-      courses,
+      batches: scopedBatches,
+      courses: scopedCourses,
       recentLeads: scopedLeads,
       trainers,
       admissions: scopedAdmissions,
-      students,
+      students: scopedStudents,
+      demos,
+      meetings,
       feeTransactions: scopedFeeTransactions,
       financialAdjustments: scopedFinancialAdjustments,
       revenueTimeline: []
@@ -2323,51 +2385,9 @@ app.get('/api/courses', async (req, res) => {
   }
 });
 
-async function syncCourseTrainerAssignment(req, courseName, previousCourseName, trainerId, trainerName) {
-  const cleanName = String(courseName || '').trim();
-  const cleanPrev = String(previousCourseName || '').trim();
-  if (!cleanName) return null;
-
-  const trainersRes = await dbQuery(req, 'SELECT id, name, assigned_courses FROM trainers ORDER BY id ASC');
-  const rows = trainersRes.rows || [];
-  const targetTrainerId = trainerId !== undefined && trainerId !== null && String(trainerId).trim() !== ''
-    ? Number(trainerId)
-    : null;
-  const cleanTrainerName = String(trainerName || '').trim();
-
-  let assignedTrainer = null;
-  for (const t of rows) {
-    const existing = Array.isArray(t.assigned_courses) ? t.assigned_courses : [];
-    const filtered = existing.filter(c => {
-      const lc = String(c || '').trim().toLowerCase();
-      return lc !== cleanName.toLowerCase() && (!cleanPrev || lc !== cleanPrev.toLowerCase());
-    });
-
-    const isTarget =
-      (targetTrainerId !== null && Number.isInteger(targetTrainerId) && Number(t.id) === targetTrainerId) ||
-      (targetTrainerId === null && cleanTrainerName && cleanTrainerName.toLowerCase() !== 'unassigned' &&
-        String(t.name || '').trim().toLowerCase() === cleanTrainerName.toLowerCase());
-
-    const nextCourses = isTarget ? [...filtered, cleanName] : filtered;
-    if (isTarget) assignedTrainer = t;
-
-    const changed =
-      nextCourses.length !== existing.length ||
-      nextCourses.some((val, idx) => val !== existing[idx]);
-    if (changed) {
-      await dbQuery(
-        req,
-        'UPDATE trainers SET assigned_courses = $1::jsonb WHERE id = $2',
-        [JSON.stringify(nextCourses), t.id]
-      );
-    }
-  }
-  return assignedTrainer;
-}
-
 app.post('/api/courses', async (req, res) => {
   try {
-    const { name, code, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
+    const { name, code, category, durationWeeks, fee, description } = req.body;
     if (!name) {
       return res.status(400).json({ success: false, message: 'Course name is required' });
     }
@@ -2380,7 +2400,6 @@ app.post('/api/courses', async (req, res) => {
       [name, courseCode, category || 'General', Number(durationWeeks) || 12, Number(fee) || 0, description || '']
     );
     const r = result.rows[0];
-    const assignedTrainer = await syncCourseTrainerAssignment(req, r.name, null, trainerId, trainerName).catch(() => null);
     res.status(201).json({
       success: true,
       course: {
@@ -2390,9 +2409,7 @@ app.post('/api/courses', async (req, res) => {
         category: r.category,
         durationWeeks: Number(r.duration_weeks),
         fee: Number(r.fee_amount),
-        description: r.description,
-        trainerId: assignedTrainer ? assignedTrainer.id : '',
-        trainerName: assignedTrainer ? assignedTrainer.name : 'Unassigned'
+        description: r.description
       }
     });
   } catch (err) {
@@ -2403,13 +2420,7 @@ app.post('/api/courses', async (req, res) => {
 app.put('/api/courses/:id', async (req, res) => {
   try {
     const courseId = parseInt(req.params.id, 10);
-    if (!Number.isInteger(courseId) || courseId <= 0 || courseId > 2147483647) {
-      return res.status(400).json({ success: false, message: 'Invalid course ID' });
-    }
-    const { name, category, durationWeeks, fee, description, trainerId, trainerName } = req.body;
-    const prevRes = await dbQuery(req, 'SELECT name FROM courses WHERE id = $1', [courseId]);
-    const previousCourseName = prevRes.rows?.[0]?.name || null;
-
+    const { name, category, durationWeeks, fee, description } = req.body;
     const result = await dbQuery(req, 
       `UPDATE courses SET
         name = COALESCE($1, name),
@@ -2419,22 +2430,10 @@ app.put('/api/courses/:id', async (req, res) => {
         description = COALESCE($5, description)
        WHERE id = $6
        RETURNING *`,
-      [name, category, durationWeeks ? Number(durationWeeks) : null, fee !== undefined && fee !== null ? Number(fee) : null, description, courseId]
+      [name, category, durationWeeks ? Number(durationWeeks) : null, fee ? Number(fee) : null, description, courseId]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Course not found' });
-    const r = result.rows[0];
-    const hasTrainerPayload = trainerId !== undefined || trainerName !== undefined;
-    const assignedTrainer = hasTrainerPayload
-      ? await syncCourseTrainerAssignment(req, r.name, previousCourseName, trainerId, trainerName).catch(() => null)
-      : null;
-    res.json({
-      success: true,
-      course: {
-        ...r,
-        trainerId: assignedTrainer ? assignedTrainer.id : (hasTrainerPayload ? '' : undefined),
-        trainerName: assignedTrainer ? assignedTrainer.name : (hasTrainerPayload ? 'Unassigned' : undefined)
-      }
-    });
+    res.json({ success: true, course: result.rows[0] });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
   }
@@ -2443,21 +2442,20 @@ app.put('/api/courses/:id', async (req, res) => {
 app.delete('/api/courses/:id', async (req, res) => {
   try {
     const rawId = decodeURIComponent(req.params.id || '').trim();
-    const isInt = /^\d{1,9}$/.test(rawId) && Number(rawId) <= 2147483647;
+    const isInt = /^\d+$/.test(rawId);
     const courseId = isInt ? parseInt(rawId, 10) : null;
     const qCode = req.query.code ? decodeURIComponent(String(req.query.code)).trim() : '';
-    const qName = req.query.name ? decodeURIComponent(String(req.query.name)).trim() : '';
 
-    if (!rawId && !qCode && !qName) {
+    if (!rawId && !qCode) {
       return res.status(400).json({ success: false, error: 'Course identifier required' });
     }
 
     const findRes = await dbQuery(
       req,
       isInt
-        ? `SELECT id FROM courses WHERE id = $1 OR ($2 <> '' AND code = $2) OR ($3 <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($3)))`
-        : `SELECT id FROM courses WHERE code = $1 OR ($2 <> '' AND code = $2) OR ($3 <> '' AND LOWER(TRIM(name)) = LOWER(TRIM($3)))`,
-      isInt ? [courseId, qCode, qName] : [rawId, qCode, qName]
+        ? 'SELECT id FROM courses WHERE id = $1 OR ($2 <> \'\' AND code = $2)'
+        : 'SELECT id FROM courses WHERE code = $1 OR ($2 <> \'\' AND code = $2)',
+      isInt ? [courseId, qCode] : [rawId, qCode]
     );
 
     const idsToDelete = findRes.rows.map((r) => r.id);
@@ -2490,6 +2488,8 @@ app.delete('/api/courses/:id', async (req, res) => {
 // ==========================================
 app.get('/api/batches', async (req, res) => {
   try {
+    const isTrainerRole = req.user?.role === 'trainer';
+    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user) : null;
     const result = await dbQuery(req, `
       SELECT b.*, t.name as trainer_name, c.name as course_name
       FROM batches b
@@ -2498,15 +2498,15 @@ app.get('/api/batches', async (req, res) => {
       ORDER BY b.id ASC
     `);
 
-    const batches = result.rows.map(r => ({
+    let batches = result.rows.map(r => ({
       id: r.id,
       batchCode: r.batch_code || `BATCH-${String(r.id).padStart(3, '0')}`,
       name: r.batch_name,
       course: r.course_name || 'Not Assigned',
       trainerId: r.trainer_id,
       instructor: r.trainer_name || r.instructor_name || 'Faculty',
-      startDate: r.start_date,
-      endDate: r.end_date,
+      startDate: toISTDateStr(r.start_date) || r.start_date,
+      endDate: toISTDateStr(r.end_date) || r.end_date,
       timing: r.schedule_time,
       workingDays: r.working_days || 'Mon-Fri',
       mode: r.mode || 'Classroom',
@@ -2516,6 +2516,24 @@ app.get('/api/batches', async (req, res) => {
       room: r.room || 'Lab 1',
       rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : []
     }));
+
+    if (isTrainerRole) {
+      if (effectiveTrainerId) {
+        const tRes = await dbQuery(req, 'SELECT assigned_batches FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
+        const assignedSet = new Set(
+          (Array.isArray(tRes.rows[0]?.assigned_batches) ? tRes.rows[0].assigned_batches : [])
+            .map(n => String(n || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        batches = batches.filter(
+          (b) =>
+            Number(b.trainerId) === Number(effectiveTrainerId) ||
+            (b.name && assignedSet.has(String(b.name).trim().toLowerCase()))
+        );
+      } else {
+        batches = [];
+      }
+    }
     res.json({ success: true, data: batches });
   } catch (err) {
     console.error('API route error:', err.message);
@@ -2560,9 +2578,54 @@ app.post('/api/batches', async (req, res) => {
         req,
         `UPDATE trainers
          SET assigned_batches = COALESCE(assigned_batches, '[]'::jsonb) || to_jsonb($1::text)
-         WHERE id = $2`,
+         WHERE id = $2
+           AND NOT EXISTS (
+             SELECT 1 FROM jsonb_array_elements_text(COALESCE(assigned_batches, '[]'::jsonb)) elem
+             WHERE LOWER(TRIM(elem)) = LOWER(TRIM($1::text))
+           )`,
         [name, trainerId]
       ).catch(err => console.warn('Trainer batch sync error:', err.message));
+
+      try {
+        const trRes = await dbQuery(req, 'SELECT id, name, email FROM trainers WHERE id = $1 LIMIT 1', [trainerId]);
+        const tr = trRes.rows[0];
+        if (tr) {
+          await createNotification({
+            type: 'batch',
+            title: `New Batch Assigned: ${r.batch_name}`,
+            description: `${req.body.course || 'Course'} • ${r.schedule_time} (${r.working_days || 'Mon-Fri'}) • ${r.mode || 'Classroom'} - ${r.room || 'Lab 1'}`,
+            category: 'Batch Assignment',
+            relatedId: r.id,
+            entityType: 'batch',
+            eventKey: `trainer_batch_assigned:${r.id}:${tr.id}`,
+            metadata: {
+              targetRole: 'trainer',
+              trainerId: String(tr.id),
+              batchId: r.id,
+              batchCode: r.batch_code,
+              batchName: r.batch_name,
+            },
+          }).catch((err) => console.warn('Batch trainer notification warning:', err.message));
+
+          if (isDeliverableEmail(tr.email)) {
+            await sendTrainerBatchAssignedEmail({
+              toEmail: tr.email,
+              trainerName: tr.name,
+              batchName: r.batch_name,
+              batchCode: r.batch_code,
+              courseName: req.body.course || '',
+              startDate: toISTDateStr(r.start_date) || '',
+              timing: r.schedule_time,
+              workingDays: r.working_days || 'Mon-Fri',
+              mode: r.mode || 'Classroom',
+              room: r.room || 'Lab 1',
+              batchId: r.id,
+            }).catch((err) => console.warn('Trainer batch assign email warning:', err.message));
+          }
+        }
+      } catch (notifyErr) {
+        console.warn('Trainer batch notify warning:', notifyErr.message);
+      }
     }
 
     res.status(201).json({
@@ -2585,70 +2648,6 @@ app.post('/api/batches', async (req, res) => {
         room: r.room
       }
     });
-
-    if (r.trainer_id || r.instructor_name) {
-      (async () => {
-        try {
-          let trainerEmail = null;
-          let trainerName = r.instructor_name || 'Trainer';
-          if (r.trainer_id) {
-            const tRes = await dbQuery(req, 'SELECT name, email FROM trainers WHERE id = $1 LIMIT 1', [r.trainer_id]);
-            if (tRes.rows[0]) {
-              trainerEmail = tRes.rows[0].email;
-              trainerName = tRes.rows[0].name || trainerName;
-            }
-          }
-          if (!trainerEmail && r.instructor_name) {
-            const uRes = await dbQuery(
-              req,
-              'SELECT name, email FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1',
-              [r.instructor_name]
-            );
-            if (uRes.rows[0]) {
-              trainerEmail = uRes.rows[0].email;
-              trainerName = uRes.rows[0].name || trainerName;
-            }
-          }
-          if (trainerEmail) {
-            await sendBatchAssignedTrainerEmail({
-              toEmail: trainerEmail,
-              trainerName,
-              batchName: r.batch_name,
-              batchCode: r.batch_code,
-              course: req.body.course || '',
-              startDate: r.start_date ? String(r.start_date).slice(0, 10) : '',
-              schedule: [r.working_days, r.schedule_time].filter(Boolean).join(' • '),
-              mode: r.mode || '',
-              batchId: r.id,
-            });
-          }
-
-          // Create in-app CRM notification targeted to this trainer's crm_users.id
-          try {
-            await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
-          } catch {}
-          let targetUserId = null;
-          if (trainerEmail) {
-            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(email) = LOWER($1) LIMIT 1', [trainerEmail]);
-            if (tu.rows[0]) targetUserId = tu.rows[0].id;
-          }
-          if (!targetUserId && trainerName) {
-            const tu = await dbQuery(req, 'SELECT id FROM crm_users WHERE LOWER(name) = LOWER($1) LIMIT 1', [trainerName]);
-            if (tu.rows[0]) targetUserId = tu.rows[0].id;
-          }
-          if (targetUserId) {
-            await dbQuery(
-              req,
-              `INSERT INTO notifications (type, title, message, link_tab, entity_type, entity_id, target_user_id)
-               VALUES ('batch_assigned', 'New Batch Assigned', $1, 'batches', 'batch', $2, $3)`,
-              [`You have been assigned to batch: ${r.batch_name}`, String(r.id), targetUserId]
-            );
-          }
-        } catch (emailErr) {
-          console.warn('Batch assigned trainer email warning:', emailErr.message);
-        }
-      })();
-    }
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -2668,6 +2667,9 @@ app.put('/api/batches/:id', async (req, res) => {
       const cRes = await dbQuery(req, 'SELECT id FROM courses WHERE name = $1 LIMIT 1', [req.body.course]);
       finalCourseId = cRes.rows[0]?.id || null;
     }
+
+    const prevBatchRes = await dbQuery(req, 'SELECT trainer_id FROM batches WHERE id = $1 LIMIT 1', [batchId]);
+    const prevTrainerId = prevBatchRes.rows[0]?.trainer_id || null;
 
     const result = await dbQuery(
       req,
@@ -2692,7 +2694,52 @@ app.put('/api/batches/:id', async (req, res) => {
       ]
     );
     if (result.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
-    res.json({ success: true, batch: result.rows[0] });
+    const updatedRow = result.rows[0];
+
+    if (trainerId && Number(trainerId) !== Number(prevTrainerId)) {
+      try {
+        const trRes = await dbQuery(req, 'SELECT id, name, email FROM trainers WHERE id = $1 LIMIT 1', [trainerId]);
+        const tr = trRes.rows[0];
+        if (tr) {
+          await createNotification({
+            type: 'batch',
+            title: `Batch Assigned: ${updatedRow.batch_name}`,
+            description: `${req.body.course || 'Course'} • ${updatedRow.schedule_time} (${updatedRow.working_days || 'Mon-Fri'})`,
+            category: 'Batch Assignment',
+            relatedId: updatedRow.id,
+            entityType: 'batch',
+            eventKey: `trainer_batch_reassigned:${updatedRow.id}:${tr.id}:${Date.now()}`,
+            metadata: {
+              targetRole: 'trainer',
+              trainerId: String(tr.id),
+              batchId: updatedRow.id,
+              batchCode: updatedRow.batch_code,
+              batchName: updatedRow.batch_name,
+            },
+          }).catch((err) => console.warn('Batch trainer reassign notification warning:', err.message));
+
+          if (isDeliverableEmail(tr.email)) {
+            await sendTrainerBatchAssignedEmail({
+              toEmail: tr.email,
+              trainerName: tr.name,
+              batchName: updatedRow.batch_name,
+              batchCode: updatedRow.batch_code,
+              courseName: req.body.course || '',
+              startDate: toISTDateStr(updatedRow.start_date) || '',
+              timing: updatedRow.schedule_time,
+              workingDays: updatedRow.working_days || 'Mon-Fri',
+              mode: updatedRow.mode || 'Classroom',
+              room: updatedRow.room || 'Lab 1',
+              batchId: updatedRow.id,
+            }).catch((err) => console.warn('Trainer batch reassign email warning:', err.message));
+          }
+        }
+      } catch (notifyErr) {
+        console.warn('Trainer batch reassign notify warning:', notifyErr.message);
+      }
+    }
+
+    res.json({ success: true, batch: updatedRow });
   } catch (err) {
     console.error('API route error:', err.message);
     res.status(500).json({ success: false, error: 'Internal server error' });
@@ -2737,6 +2784,17 @@ app.post('/api/batches/:id/assign', async (req, res) => {
         await dbQuery(req, 'INSERT INTO enrollments (student_id, batch_id, status) VALUES ($1, $2, $3)', [stuId, batchId, 'Enrolled']);
       }
       await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [batchName, stuId]);
+
+      // Sync Admissions + all denormalized batch columns per student
+      try {
+        await syncStudentBatchEverywhere(req, {
+          studentId: Number(stuId),
+          batchId: Number(batchId),
+          batchName,
+        });
+      } catch (syncErr) {
+        console.warn(`Batch assign admissions sync warning (student ${stuId}):`, syncErr.message);
+      }
     }
 
     try {
@@ -2772,6 +2830,7 @@ app.post('/api/batches/:id/assign', async (req, res) => {
     }
 
     res.json({ success: true, message: 'Students assigned successfully' });
+    checkAndNotifyTrainerBatchFull({ batchId, batchName }).catch(() => null);
   } catch (err) {
     console.error('Assign students error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to assign students' });
@@ -2791,6 +2850,17 @@ app.post('/api/batches/transfer', async (req, res) => {
 
     await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [newBatchId, studentId]);
     await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [newBatchName, studentId]);
+
+    // Sync Admissions + all denormalized batch columns (so Admissions Register updates too)
+    try {
+      await syncStudentBatchEverywhere(req, {
+        studentId: Number(studentId),
+        batchId: Number(newBatchId),
+        batchName: newBatchName,
+      });
+    } catch (syncErr) {
+      console.warn('Batch transfer admissions sync warning:', syncErr.message);
+    }
 
     try {
       const stuRes = await dbQuery(
@@ -2825,6 +2895,7 @@ app.post('/api/batches/transfer', async (req, res) => {
     }
 
     res.json({ success: true, message: 'Student transferred successfully' });
+    checkAndNotifyTrainerBatchFull({ batchId: newBatchId, batchName: newBatchName }).catch(() => null);
   } catch (err) {
     console.error('Transfer student error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to transfer student' });
@@ -2834,22 +2905,49 @@ app.post('/api/batches/transfer', async (req, res) => {
 app.post('/api/batches/:id/reschedule', async (req, res) => {
   try {
     const batchId = parseInt(req.params.id, 10);
-    const { originalDate, newTime, newRoom, isCancelled } = req.body || {};
+    const { originalDate, newTime, newRoom, isCancelled, rescheduleNote } = req.body || {};
     if (!originalDate) {
       return res.status(400).json({ success: false, message: 'originalDate is required' });
     }
 
-    const existing = await dbQuery(req, 'SELECT rescheduled_sessions FROM batches WHERE id = $1', [batchId]);
+    const existing = await dbQuery(req, 'SELECT batch_name, trainer_id, rescheduled_sessions FROM batches WHERE id = $1', [batchId]);
     if (existing.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
 
-    const current = Array.isArray(existing.rows[0].rescheduled_sessions) ? existing.rows[0].rescheduled_sessions : [];
-    const nextSessions = [...current.filter(s => s.originalDate !== originalDate), { originalDate, newTime, newRoom, isCancelled }];
+    const batchRow = existing.rows[0];
+    const current = Array.isArray(batchRow.rescheduled_sessions) ? batchRow.rescheduled_sessions : [];
+    const nextSessions = [
+      ...current.filter(s => s.originalDate !== originalDate),
+      { originalDate, newTime, newRoom, isCancelled: Boolean(isCancelled), ...(rescheduleNote ? { rescheduleNote } : {}) }
+    ];
 
     await dbQuery(
       req,
       'UPDATE batches SET rescheduled_sessions = $1::jsonb WHERE id = $2',
       [JSON.stringify(nextSessions), batchId]
     );
+
+    if (batchRow.trainer_id) {
+      await createNotification({
+        type: 'schedule',
+        title: isCancelled
+          ? `Class Cancelled: ${batchRow.batch_name}`
+          : `Class Rescheduled: ${batchRow.batch_name}`,
+        description: isCancelled
+          ? `Session on ${originalDate} cancelled.${rescheduleNote ? ` Note: ${rescheduleNote}` : ''}`
+          : `Session on ${originalDate} updated to ${newTime || 'new time'}${newRoom ? ` (${newRoom})` : ''}.${rescheduleNote ? ` Note: ${rescheduleNote}` : ''}`,
+        category: 'Schedule Update',
+        relatedId: batchId,
+        entityType: 'batch',
+        eventKey: `trainer_batch_rescheduled:${batchId}:${originalDate}:${Date.now()}`,
+        metadata: {
+          targetRole: 'trainer',
+          trainerId: String(batchRow.trainer_id),
+          batchId,
+          originalDate,
+          isCancelled: Boolean(isCancelled),
+        },
+      }).catch((err) => console.warn('Trainer reschedule notification warning:', err.message));
+    }
 
     try {
       const enrolledRes = await dbQuery(
@@ -2905,7 +3003,7 @@ app.post('/api/batches/:id/reschedule', async (req, res) => {
 // ==========================================
 app.get('/api/admissions', async (req, res) => {
   try {
-    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE AND deleted_at IS NULL ORDER BY id DESC');
+    const result = await dbQuery(req, 'SELECT * FROM admissions WHERE COALESCE(student_deleted, FALSE) = FALSE ORDER BY id DESC');
     const formatted = result.rows.map(r => ({
       id: r.id,
       admissionNo: r.admission_no,
@@ -3196,6 +3294,20 @@ app.post('/api/admissions', async (req, res) => {
       if (enrollmentId) {
         await syncEnrollmentFeeNotificationsById(enrollmentId);
       }
+
+      if (admRow.course || admRow.batch) {
+        await notifyTrainerStudentEnrolled({
+          studentId: studentDbId || null,
+          studentIdCode,
+          studentName: admRow.student_name,
+          courseName: admRow.course,
+          batchName: admRow.batch,
+          admissionNo: admRow.admission_no,
+        });
+      }
+      if (admRow.batch) {
+        await checkAndNotifyTrainerBatchFull({ batchName: admRow.batch });
+      }
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
     }
@@ -3316,92 +3428,73 @@ app.post('/api/admissions', async (req, res) => {
 app.delete('/api/admissions/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const admissionNoParam = req.query.admissionNo ? String(req.query.admissionNo).trim() : '';
-    const numId = Number(id);
-    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
+    const isNum = !isNaN(Number(id));
 
     let deletedAdmissions = [];
-    let delAdmRes;
-    if (isValidInt) {
-      delAdmRes = await dbQuery(req,
-        `DELETE FROM admissions
-         WHERE id = $1
-            OR admission_no = $2
-            OR ($3 <> '' AND admission_no = $3)
-         RETURNING id, admission_no, phone, student_name`,
-        [numId, String(id), admissionNoParam]
-      );
-    } else {
-      delAdmRes = await dbQuery(req,
-        `DELETE FROM admissions
-         WHERE admission_no = $1
-            OR ($2 <> '' AND admission_no = $2)
-         RETURNING id, admission_no, phone, student_name`,
-        [String(id), admissionNoParam]
-      );
-    }
-    deletedAdmissions = delAdmRes.rows || [];
-
-    for (const stu of deletedAdmissions) {
-      const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
-      const cleanAdmName = stu.student_name ? String(stu.student_name).trim() : '';
-
-      // 1. Automatically move the associated lead to 'Lost' with Cold priority & follow-up (+14 days)
-      if (cleanAdmPhone || cleanAdmName) {
-        const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
-        await dbQuery(
-          req,
-          `UPDATE leads
-           SET lead_status = 'Lost',
-               converted_at = NULL,
-               priority = 'Cold',
-               priority_updated_at = CASE
-                 WHEN LOWER(TRIM(COALESCE(priority, ''))) <> 'cold' THEN NOW()
-                 ELSE priority_updated_at
-               END,
-               next_follow_up_date = $3
-           WHERE deleted_at IS NULL
-             AND LOWER(TRIM(COALESCE(lead_status, ''))) IN (
-               'lead confirmed (admitted)', 'admitted', 'converted', 'confirmed', 'enrolled', 'joined', 'admission confirmed'
-             )
-             AND (
-               ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
-               OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))
-             )`,
-          [cleanAdmPhone, cleanAdmName, coldFollowUpDate]
-        ).catch((e) => console.warn('Lead status update on admission delete warning:', e.message));
+    try {
+      let delAdmRes;
+      if (isNum) {
+        delAdmRes = await dbQuery(req, 
+          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone, student_name',
+          [Number(id), String(id)]
+        );
+      } else {
+        delAdmRes = await dbQuery(req, 
+          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone, student_name',
+          [String(id)]
+        );
       }
+      deletedAdmissions = delAdmRes.rows || [];
 
-      // 2. Remove or soft-delete matching student and enrollment records
-      const stuRes = await dbQuery(req,
-        `SELECT id FROM students
-         WHERE deleted_at IS NULL
-           AND (
-             ($1::text IS NOT NULL AND admission_no = $1)
-             OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
-           )`,
-        [stu.admission_no || null, cleanAdmPhone]
-      );
-      for (const sRow of stuRes.rows) {
-        try {
+      for (const stu of deletedAdmissions) {
+        const cleanAdmPhone = stu.phone ? String(stu.phone).replace(/\D/g, '').slice(-10) : '';
+        const cleanAdmName = stu.student_name ? String(stu.student_name).trim() : '';
+        const stuRes = await dbQuery(req, 
+          `SELECT id FROM students
+           WHERE ($1::text IS NOT NULL AND admission_no = $1)
+              OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
+          [stu.admission_no || null, cleanAdmPhone]
+        );
+        for (const sRow of stuRes.rows) {
           await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [sRow.id]);
           await dbQuery(req, 'DELETE FROM students WHERE id = $1', [sRow.id]);
-        } catch (fkErr) {
-          // Immutable financial records (fee_payments / enrollment_financial_adjustments) use ON DELETE RESTRICT;
-          // soft-delete enrollment and student so audit history stays intact while hiding from active lists.
-          await dbQuery(req, 'UPDATE enrollments SET deleted_at = NOW() WHERE student_id = $1 AND deleted_at IS NULL', [sRow.id]).catch(() => {});
-          await dbQuery(req, 'UPDATE students SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [sRow.id]).catch(() => {});
         }
-      }
 
-      await recordAudit(pool, {
-        actor: req.user,
-        action: 'admission_deleted',
-        entityType: 'admissions',
-        entityId: stu.id,
-        changes: { admissionNo: stu.admission_no },
-        req,
-      });
+        // Automatically move the associated confirmed lead back to 'Lost'
+        // with Cold priority and Cold follow-up date (+14 days)
+        if (cleanAdmPhone || cleanAdmName) {
+          const coldFollowUpDate = getAutoFollowUpDateTime('Cold');
+          await dbQuery(
+            req,
+            `UPDATE leads
+             SET lead_status = 'Lost',
+                 converted_at = NULL,
+                 priority = 'Cold',
+                 priority_updated_at = CASE
+                   WHEN LOWER(TRIM(COALESCE(priority, ''))) <> 'cold' THEN NOW()
+                   ELSE priority_updated_at
+                 END,
+                 next_follow_up_date = $3
+             WHERE deleted_at IS NULL
+               AND LOWER(TRIM(COALESCE(lead_status, ''))) IN ('lead confirmed (admitted)', 'admitted', 'converted')
+               AND (
+                 ($1 <> '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $1)
+                 OR ($1 = '' AND $2 <> '' AND full_name IS NOT NULL AND LOWER(TRIM(full_name)) = LOWER(TRIM($2)))
+               )`,
+            [cleanAdmPhone, cleanAdmName, coldFollowUpDate]
+          ).catch((e) => console.warn('Lead status update on admission delete warning:', e.message));
+        }
+        await recordAudit(pool, {
+          actor: req.user,
+          action: 'admission_deleted',
+          entityType: 'admissions',
+          entityId: stu.id,
+          changes: { admissionNo: stu.admission_no },
+          req,
+        });
+      }
+    } catch (dbErr) {
+      console.warn('PostgreSQL admission delete warning:', dbErr.message);
     }
 
     if (!process.env.VERCEL && fs.existsSync(DATA_FILE)) {
@@ -3433,6 +3526,8 @@ app.delete('/api/admissions/:id', async (req, res) => {
 // ==========================================
 app.get('/api/students', async (req, res) => {
   try {
+    const isTrainerRole = req.user?.role === 'trainer';
+    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user) : null;
     const result = await dbQuery(req, `
       SELECT
         s.id,
@@ -3462,19 +3557,17 @@ app.get('/api/students', async (req, res) => {
         ) AS "feeDue",
         COALESCE(NULLIF(s.course, ''), c.name, a.course) AS course,
         COALESCE(b.batch_name, a.batch) AS batch,
+        b.trainer_id AS "batchTrainerId",
         TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
       FROM students s
-      LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+      LEFT JOIN enrollments e ON s.id = e.student_id
       LEFT JOIN courses c ON e.course_id = c.id
       LEFT JOIN batches b ON e.batch_id = b.id
       LEFT JOIN LATERAL (
         SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
         FROM admissions
-        WHERE deleted_at IS NULL
-          AND (
-            admission_no = s.admission_no
-            OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
-          )
+        WHERE admission_no = s.admission_no
+           OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
         ORDER BY (admission_no = s.admission_no) DESC, id DESC
         LIMIT 1
       ) a ON true
@@ -3484,23 +3577,35 @@ app.get('/api/students', async (req, res) => {
         WHERE LOWER(TRIM(name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), c.name, a.course)))
         LIMIT 1
       ) ac ON true
-      WHERE s.deleted_at IS NULL
-        AND (
-          s.admission_no IS NULL
-          OR EXISTS (
-            SELECT 1 FROM admissions aa
-            WHERE aa.admission_no = s.admission_no
-              AND aa.student_deleted IS NOT TRUE
-              AND aa.deleted_at IS NULL
-          )
-        )
       ORDER BY s.id DESC
     `);
 
-    const students = result.rows.map(s => ({
+    let trainerAssignedBatchSet = new Set();
+    if (isTrainerRole && effectiveTrainerId) {
+      const tRes = await dbQuery(req, 'SELECT assigned_batches FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
+      trainerAssignedBatchSet = new Set(
+        (Array.isArray(tRes.rows[0]?.assigned_batches) ? tRes.rows[0].assigned_batches : [])
+          .map(n => String(n || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+    }
+
+    const filteredRows = isTrainerRole
+      ? (effectiveTrainerId
+          ? result.rows.filter(
+              (s) =>
+                Number(s.batchTrainerId) === Number(effectiveTrainerId) ||
+                (s.batch && trainerAssignedBatchSet.has(String(s.batch).trim().toLowerCase()))
+            )
+          : [])
+      : result.rows;
+
+    const students = filteredRows.map(s => ({
       ...s,
-      feeStatus:
-        Number(s.feeTotal) === 0
+      ...(isTrainerRole ? { feeTotal: 0, feePaid: 0, feeDue: 0 } : {}),
+      feeStatus: isTrainerRole
+        ? 'Active'
+        : Number(s.feeTotal) === 0
           ? 'Not Enrolled'
           : Number(s.feeDue) === 0
             ? 'Paid'
@@ -3827,6 +3932,20 @@ app.put('/api/students/:id', async (req, res) => {
 
     const prevStu = checkStu.rows[0] || null;
     const isNewStudent = !prevStu;
+    const courseChanged = Boolean(course && (!prevStu || String(course).trim() !== String(prevStu.course || '').trim()));
+    if (courseChanged) {
+      await notifyTrainerStudentEnrolled({
+        studentId: studentDbId || null,
+        studentIdCode: updatedStudent.studentId || studentCode,
+        studentName: updatedStudent.name || effectiveName,
+        courseName: updatedStudent.course || course,
+        batchName: updatedStudent.batch || batch || '',
+        admissionNo: updatedStudent.admissionNo || effectiveAdmissionNo || '',
+      });
+    }
+    if (batch) {
+      await checkAndNotifyTrainerBatchFull({ batchName: updatedStudent.batch || batch });
+    }
     const keyAcademicChanged =
       !prevStu ||
       (course && String(course).trim() !== String(prevStu.course || '').trim()) ||
@@ -4181,6 +4300,20 @@ app.post('/api/fees', async (req, res) => {
       if (enrollmentId) {
         await syncEnrollmentFeeNotificationsById(enrollmentId);
       }
+
+      if (admRow.course || admRow.batch) {
+        await notifyTrainerStudentEnrolled({
+          studentId: studentDbId || null,
+          studentIdCode,
+          studentName: admRow.student_name,
+          courseName: admRow.course,
+          batchName: admRow.batch,
+          admissionNo: admRow.admission_no,
+        });
+      }
+      if (admRow.batch) {
+        await checkAndNotifyTrainerBatchFull({ batchName: admRow.batch });
+      }
     } catch (notifErr) {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
@@ -4288,25 +4421,17 @@ app.post('/api/trainers', async (req, res) => {
     );
 
     const t = result.rows[0];
-    if (t && (t.email || t.name)) {
-      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
-      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
-        client.query(
-          `UPDATE crm_users
-           SET email = COALESCE($2, email),
-               name = COALESCE($3, name),
-               trainer_id = COALESCE(trainer_id, $1),
-               updated_at = NOW()
-           WHERE trainer_id = $1
-              OR (role = 'trainer' AND (
-                LOWER(TRIM(name)) = LOWER(TRIM($3))
-                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
-              ))`,
-          [t.id, cleanTrainerEmail, t.name || null]
-        )
-      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    if (Array.isArray(assignedBatches)) {
+      const lowerNames = assignedBatches.map(b => String(b || '').trim().toLowerCase()).filter(Boolean);
+      if (lowerNames.length > 0) {
+        await dbQuery(
+          req,
+          `UPDATE batches SET trainer_id = $1, instructor_name = $2
+           WHERE deleted_at IS NULL AND LOWER(TRIM(batch_name)) = ANY($3::text[])`,
+          [t.id, t.name, lowerNames]
+        ).catch(err => console.warn('Sync trainer batches on create warning:', err.message));
+      }
     }
-
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4421,25 +4546,29 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     const t = result.rows[0];
-    if (t && (t.email || t.name)) {
-      const cleanTrainerEmail = t.email ? String(t.email).trim().toLowerCase() : null;
-      await withDbContext({ id: req.user?.id || 0, role: 'director', trainer_id: null }, (client) =>
-        client.query(
-          `UPDATE crm_users
-           SET email = COALESCE($2, email),
-               name = COALESCE($3, name),
-               trainer_id = COALESCE(trainer_id, $1),
-               updated_at = NOW()
-           WHERE trainer_id = $1
-              OR (role = 'trainer' AND (
-                LOWER(TRIM(name)) = LOWER(TRIM($3))
-                OR ($2::text IS NOT NULL AND LOWER(TRIM(email)) = LOWER(TRIM($2)))
-              ))`,
-          [t.id, cleanTrainerEmail, t.name || null]
-        )
-      ).catch((syncErr) => console.warn('Trainer user sync warning:', syncErr.message));
+    if (Array.isArray(assignedBatches)) {
+      const lowerNames = assignedBatches.map(b => String(b || '').trim().toLowerCase()).filter(Boolean);
+      if (lowerNames.length > 0) {
+        await dbQuery(
+          req,
+          `UPDATE batches SET trainer_id = $1, instructor_name = $2
+           WHERE deleted_at IS NULL AND LOWER(TRIM(batch_name)) = ANY($3::text[])`,
+          [t.id, t.name, lowerNames]
+        ).catch(err => console.warn('Sync trainer batches on update warning:', err.message));
+        await dbQuery(
+          req,
+          `UPDATE batches SET trainer_id = NULL
+           WHERE deleted_at IS NULL AND trainer_id = $1 AND NOT (LOWER(TRIM(batch_name)) = ANY($2::text[]))`,
+          [t.id, lowerNames]
+        ).catch(err => console.warn('Clear unassigned trainer batches warning:', err.message));
+      } else {
+        await dbQuery(
+          req,
+          `UPDATE batches SET trainer_id = NULL WHERE deleted_at IS NULL AND trainer_id = $1`,
+          [t.id]
+        ).catch(err => console.warn('Clear all trainer batches warning:', err.message));
+      }
     }
-
     const trainerFormatted = {
       id: t.id,
       employeeId: t.employee_id,
@@ -4499,16 +4628,32 @@ app.get('/api/notifications', async (req, res) => {
     try {
       await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
     } catch {}
-    await syncDueAndOverdueNotifications(sync === 'true');
+    const isTrainerRole = String(req.user?.role || '').toLowerCase() === 'trainer';
+    if (!isTrainerRole) {
+      await syncDueAndOverdueNotifications(sync === 'true');
+    }
 
-    let sql = 'SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE';
-    const vals = [];
-    const isTrainer = String(req.user?.role || '').toLowerCase() === 'trainer';
-    if (isTrainer) {
-      vals.push(req.user.id);
-      sql += ` AND target_user_id = $${vals.length}`;
-    } else if (filter === 'leads_admissions') {
-      sql += ` AND type IN ('lead', 'admission')`;
+    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user).catch(() => null) : null;
+
+    const baseVals = [];
+    let roleScopeSql = '';
+    if (isTrainerRole) {
+      baseVals.push(req.user.id);
+      if (effectiveTrainerId) {
+        baseVals.push(String(effectiveTrainerId));
+        roleScopeSql = ` AND (target_user_id = $1 OR (COALESCE(metadata->>'targetRole', '') = 'trainer' AND COALESCE(metadata->>'trainerId', '') = $2))`;
+      } else {
+        roleScopeSql = ` AND target_user_id = $1`;
+      }
+    } else {
+      baseVals.push(req.user.id);
+      roleScopeSql = ` AND (target_user_id IS NULL OR target_user_id = $1) AND COALESCE(metadata->>'targetRole', '') <> 'trainer'`;
+    }
+
+    let sql = `SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE${roleScopeSql}`;
+    const vals = [...baseVals];
+    if (filter === 'leads_admissions') {
+      sql += ` AND type IN ('lead', 'admission', 'demo')`;
     } else if (filter === 'fees_payment') {
       sql += ` AND type IN ('payment', 'overdue')`;
     } else if (filter && filter !== 'all') {
@@ -4518,14 +4663,11 @@ app.get('/api/notifications', async (req, res) => {
     if (unread === 'true') {
       sql += ` AND read_at IS NULL`;
     }
-    sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
-    const countSql = isTrainer
-      ? 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL AND target_user_id = $1'
-      : 'SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL';
-    const countVals = isTrainer ? [req.user.id] : [];
+    sql += ' ORDER BY created_at DESC, id DESC';
+    const countSql = `SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL${roleScopeSql}`;
     const [{ rows }, countRes] = await Promise.all([
       dbQuery(req, sql, vals),
-      dbQuery(req, countSql, countVals),
+      dbQuery(req, countSql, baseVals),
     ]);
     const unreadCount = Number(countRes.rows[0]?.count || 0);
     res.json({ success: true, data: rows, unreadCount });
@@ -4601,6 +4743,8 @@ if (!process.env.VERCEL) {
     ensureCollegeTables().catch(() => null);
     ensureEmailTables().catch(() => null);
     ensureDemoTables().catch(() => null);
+    ensureScheduleTables().catch(() => null);
+    ensureTrainerProfileColumns().catch(() => null);
     getWhatsAppModule()
       .then((wa) => wa?.initWhatsApp?.())
       .catch(() => null);
@@ -4633,7 +4777,11 @@ if (!process.env.VERCEL) {
     };
 
     // Daily at 02:00 AM
-    cron.schedule('0 2 * * *', purgeOldLeads);
+    import('node-cron')
+      .then(({ default: cron }) => {
+        cron.schedule('0 2 * * *', purgeOldLeads);
+      })
+      .catch((err) => console.warn('[AutoPurge] cron unavailable:', err.message));
 
     // Optional: run once shortly after boot so stale rows don't linger
     setTimeout(() => {

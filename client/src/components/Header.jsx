@@ -11,7 +11,8 @@ export default function Header({
   isRefreshing,
   data,
   onNavigate,
-  onOpenNotificationRecord
+  onOpenNotificationRecord,
+  currentUser
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -137,7 +138,7 @@ export default function Header({
         </div>
 
         {/* Notification Bell */}
-        <NotificationBell onOpenNotificationRecord={onOpenNotificationRecord} />
+        <NotificationBell onOpenNotificationRecord={onOpenNotificationRecord} currentUser={currentUser} />
 
         {/* Refresh Button */}
         <button

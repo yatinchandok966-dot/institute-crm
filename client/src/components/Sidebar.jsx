@@ -10,55 +10,73 @@ import {
   School,
   ShieldCheck,
   Users,
-  LogOut,
-  UserCog,
   Building2,
   Mail,
   MessageSquareText,
-  Presentation
+  CalendarDays,
+  Presentation,
+  CalendarClock,
+  UserCog,
+  ClipboardList
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
   const role = String(currentUser?.role || 'counselor').toLowerCase();
-  const sections = [
-    {
-      title: 'RECRUITMENT & ADMISSIONS',
-      items: [
-        { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
-        { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'demo-classes', label: role === 'trainer' ? 'My Demo Classes' : 'Demo Classes', icon: Presentation, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
-        { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
+  const isTrainer = role === 'trainer';
+  const sections = isTrainer
+    ? [
+        {
+          title: 'TRAINER PANEL',
+          items: [
+            { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+            { id: 'batches', label: 'My Batches', icon: Layers },
+            { id: 'students', label: 'My Students', icon: GraduationCap },
+            { id: 'schedule', label: 'My Schedule', icon: CalendarDays },
+            { id: 'demo-classes', label: 'Demo Classes', icon: Presentation },
+            { id: 'leave-management', label: 'Leave & Requests', icon: CalendarClock },
+            { id: 'profile', label: 'My Profile', icon: UserCog },
+          ],
+        },
       ]
-    },
-    {
-      title: 'EDUCATION & ADMISSIONS MANAGEMENT',
-      items: [
-        { id: 'courses', label: 'Courses', icon: BookOpen, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'colleges', label: 'Colleges & Visits', icon: Building2, roles: ['director', 'superadmin', 'counselor'] }
-      ]
-    },
-    {
-      title: 'ACADEMIC OPERATIONS',
-      items: [
-        { id: 'batches', label: role === 'trainer' ? 'My Batches' : 'Batches & Cohorts', icon: Layers, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
-        { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor'] },
-        { id: 'students', label: role === 'trainer' ? 'My Students' : 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] }
-      ]
-    },
-    {
-      title: 'FINANCE & BILLING',
-      items: [
-        { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'superadmin', 'counselor'] }
-      ]
-    },
-    {
-      title: 'COMMUNICATION & WORKFLOWS',
-      items: [
-        { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
-      ]
-    }
-  ];
+    : [
+        {
+          title: 'RECRUITMENT & ADMISSIONS',
+          items: [
+            { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+            { id: 'leads', label: 'Leads & Inquiries', icon: UserPlus, roles: ['director', 'superadmin', 'counselor'] },
+            { id: 'admissions', label: 'Admissions Pipeline', icon: UserCheck, roles: ['director', 'superadmin', 'counselor'] },
+            { id: 'email-campaigns', label: 'Email Campaigns', icon: Mail, roles: ['director', 'superadmin', 'counselor'] }
+          ]
+        },
+        {
+          title: 'EDUCATION & ADMISSIONS MANAGEMENT',
+          items: [
+            { id: 'courses', label: 'Courses', icon: BookOpen, roles: ['director', 'superadmin', 'counselor'] },
+            { id: 'colleges', label: 'Colleges & Visits', icon: Building2, roles: ['director', 'superadmin', 'counselor'] }
+          ]
+        },
+        {
+          title: 'ACADEMIC OPERATIONS',
+          items: [
+            { id: 'batches', label: 'Batches & Cohorts', icon: Layers, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+            { id: 'trainers', label: 'Trainers / Faculty', icon: Users, roles: ['director', 'superadmin', 'counselor'] },
+            { id: 'students', label: 'Students Directory', icon: GraduationCap, roles: ['director', 'superadmin', 'counselor', 'trainer'] },
+            { id: 'requests', label: 'Requests & Approvals', icon: ClipboardList, roles: ['director', 'superadmin', 'admin', 'counselor'] }
+          ]
+        },
+        {
+          title: 'FINANCE & BILLING',
+          items: [
+            { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'superadmin', 'counselor'] }
+          ]
+        },
+        {
+          title: 'COMMUNICATION & WORKFLOWS',
+          items: [
+            { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
+          ]
+        }
+      ];
 
   const initials = (currentUser?.name || 'Staff')
     .split(' ')
@@ -91,22 +109,16 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
         {sections
           .map((section) => ({
             ...section,
-<<<<<<< HEAD
-            visibleItems: section.items.filter((item) => !item.roles || item.roles.includes(role))
-          }))
-          .filter((section) => section.visibleItems.length > 0)
-=======
             items: section.items.filter((item) => !item.roles || item.roles.includes(role)),
           }))
           .filter((section) => section.items.length > 0)
->>>>>>> 9483aaf7e2e32f95c91fd315adc2c0b7dec24395
           .map((section, idx) => (
           <div key={idx}>
             <div className="px-3 mb-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
               {section.title}
             </div>
             <nav className="space-y-1">
-              {section.visibleItems.map((item) => {
+              {section.items.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (
@@ -135,10 +147,10 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       <div className="p-3 border-t border-slate-200 bg-slate-50/60">
         <button
           type="button"
-          onClick={() => setActiveTab('account-settings')}
-          title="Open Account Settings"
+          onClick={() => setActiveTab(isTrainer ? 'profile' : 'account-settings')}
+          title={isTrainer ? 'Open My Profile' : 'Open Account Settings'}
           className={`w-full text-left flex items-center justify-between p-2.5 rounded-xl bg-white border shadow-2xs transition-all cursor-pointer ${
-            activeTab === 'account-settings'
+            activeTab === 'account-settings' || (isTrainer && activeTab === 'profile')
               ? 'border-indigo-300 ring-2 ring-indigo-500/15'
               : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50/60'
           }`}

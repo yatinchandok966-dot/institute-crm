@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
@@ -9,6 +9,12 @@ const TOAST_ICON_CONFIG = {
   admission: { icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50' },
   payment: { icon: CreditCard, color: 'text-indigo-600 bg-indigo-50' },
   overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
+  batch_assigned: { icon: Layers, color: 'text-violet-600 bg-violet-50' },
+  batch_full: { icon: AlertTriangle, color: 'text-amber-600 bg-amber-50' },
+  course_assigned: { icon: BookOpen, color: 'text-indigo-600 bg-indigo-50' },
+  student_enrolled: { icon: UserPlus, color: 'text-emerald-600 bg-emerald-50' },
+  student_dropped: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
+  schedule: { icon: Calendar, color: 'text-indigo-600 bg-indigo-50' },
 };
 
 function playNotificationSound() {
@@ -46,7 +52,7 @@ function playNotificationSound() {
   }
 }
 
-export default function NotificationBell({ onOpenNotificationRecord }) {
+export default function NotificationBell({ onOpenNotificationRecord, currentUser }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [open, setOpen] = useState(false);
   const [toasts, setToasts] = useState([]);
@@ -216,6 +222,7 @@ export default function NotificationBell({ onOpenNotificationRecord }) {
           onOpenNotificationRecord={onOpenNotificationRecord}
           highlightedId={highlightedId}
           onClearHighlight={() => setHighlightedId(null)}
+          currentUser={currentUser}
         />
       )}
     </>

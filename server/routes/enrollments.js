@@ -10,6 +10,7 @@ import {
   getStudentActivityTimeline,
   updateEnrollmentLifecycleStatus,
 } from '../services/enrollmentService.js';
+import { notifyTrainerStudentDropped, checkAndNotifyTrainerBatchFull } from '../notificationHelper.js';
 
 const router = express.Router();
 
@@ -59,6 +60,17 @@ router.post(
           req,
         })
       );
+      if (result?.enrollment) {
+        await notifyTrainerStudentDropped({
+          enrollmentId: result.enrollment.id,
+          studentId: result.enrollment.student_id,
+          courseId: result.enrollment.course_id,
+          batchId: result.enrollment.batch_id,
+          batchName: result.batch?.batch_name || '',
+          withdrawalReason: result.enrollment.withdrawal_reason || req.validatedBody.withdrawalReason,
+          withdrawalDate: result.enrollment.withdrawal_date || req.validatedBody.withdrawalDate,
+        });
+      }
       return res.status(200).json({
         success: true,
         data: result,
@@ -89,6 +101,9 @@ router.patch(
           req,
         })
       );
+      if (result?.enrollment?.batch_id) {
+        await checkAndNotifyTrainerBatchFull({ batchId: result.enrollment.batch_id });
+      }
       return res.json({ success: true, data: result });
     } catch (err) {
       return handleRouteError(res, err);
