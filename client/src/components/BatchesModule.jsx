@@ -8,6 +8,7 @@ export default function BatchesModule({
   students = [],
   trainers = [],
   userRole = 'director',
+  currentUser = null,
   onOpenNewBatch,
   onEditBatch,
   onDeleteBatch,
@@ -17,6 +18,37 @@ export default function BatchesModule({
   const isTrainer = String(userRole || '').toLowerCase() === 'trainer';
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Scope batches strictly to the logged-in trainer when in Trainer Panel
+  const visibleBatches = isTrainer
+    ? (() => {
+        const userTrainerId = currentUser?.trainer_id != null ? Number(currentUser.trainer_id) : null;
+        const userEmail = String(currentUser?.email || '').trim().toLowerCase();
+        const userName = String(currentUser?.name || '').trim().toLowerCase();
+
+        const matchedTrainer = (trainers || []).find((t) => {
+          if (!t) return false;
+          if (userTrainerId && Number(t.id) === userTrainerId) return true;
+          if (userEmail && String(t.email || '').trim().toLowerCase() === userEmail) return true;
+          if (userName && String(t.name || '').trim().toLowerCase() === userName) return true;
+          return false;
+        });
+
+        const targetTrainerId = matchedTrainer?.id != null ? Number(matchedTrainer.id) : userTrainerId;
+        const targetTrainerName = String(matchedTrainer?.name || currentUser?.name || '').trim().toLowerCase();
+
+        return (batches || []).filter((b) => {
+          if (!b) return false;
+          if (targetTrainerId && b.trainerId != null && Number(b.trainerId) === targetTrainerId) {
+            return true;
+          }
+          if (targetTrainerName && String(b.instructor || '').trim().toLowerCase() === targetTrainerName) {
+            return true;
+          }
+          return false;
+        });
+      })()
+    : batches;
 
   const getBatchEnrolled = (batch) => {
     if (!batch) return 0;
@@ -60,7 +92,7 @@ export default function BatchesModule({
     return uniqueKeys.size;
   };
 
-  const filteredBatches = batches.filter(b => {
+  const filteredBatches = visibleBatches.filter(b => {
     const matchesStatus = statusFilter === 'All' || b.status === statusFilter;
     const query = searchQuery.toLowerCase();
     const matchesSearch = 
@@ -81,7 +113,7 @@ export default function BatchesModule({
               {isTrainer ? 'My Batches' : 'Batches & Cohort Schedules'}
             </h1>
             <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
-              {batches.length} {isTrainer ? 'Assigned' : 'Total'} Batches
+              {visibleBatches.length} {isTrainer ? 'Assigned' : 'Total'} Batches
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
