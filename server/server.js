@@ -4625,23 +4625,29 @@ app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
     await ensureNotificationsTable();
-    const isTrainerRole = req.user?.role === 'trainer';
+    try {
+      await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
+    } catch {}
+    const isTrainerRole = String(req.user?.role || '').toLowerCase() === 'trainer';
     if (!isTrainerRole) {
       await syncDueAndOverdueNotifications(sync === 'true');
     }
 
-    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user) : null;
-    if (isTrainerRole && !effectiveTrainerId) {
-      return res.json({ success: true, data: [], unreadCount: 0 });
-    }
+    const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user).catch(() => null) : null;
 
     const baseVals = [];
     let roleScopeSql = '';
     if (isTrainerRole) {
-      baseVals.push(String(effectiveTrainerId));
-      roleScopeSql = ` AND type IN ('demo', 'batch', 'schedule', 'meeting') AND COALESCE(metadata->>'targetRole', '') = 'trainer' AND COALESCE(metadata->>'trainerId', '') = $${baseVals.length}`;
+      baseVals.push(req.user.id);
+      if (effectiveTrainerId) {
+        baseVals.push(String(effectiveTrainerId));
+        roleScopeSql = ` AND (target_user_id = $1 OR (COALESCE(metadata->>'targetRole', '') = 'trainer' AND COALESCE(metadata->>'trainerId', '') = $2))`;
+      } else {
+        roleScopeSql = ` AND target_user_id = $1`;
+      }
     } else {
-      roleScopeSql = ` AND COALESCE(metadata->>'targetRole', '') <> 'trainer'`;
+      baseVals.push(req.user.id);
+      roleScopeSql = ` AND (target_user_id IS NULL OR target_user_id = $1) AND COALESCE(metadata->>'targetRole', '') <> 'trainer'`;
     }
 
     let sql = `SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE${roleScopeSql}`;
@@ -4657,7 +4663,7 @@ app.get('/api/notifications', async (req, res) => {
     if (unread === 'true') {
       sql += ` AND read_at IS NULL`;
     }
-    sql += ' ORDER BY created_at DESC, id DESC LIMIT 500';
+    sql += ' ORDER BY created_at DESC, id DESC';
     const countSql = `SELECT COUNT(*)::int AS count FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE AND read_at IS NULL${roleScopeSql}`;
     const [{ rows }, countRes] = await Promise.all([
       dbQuery(req, sql, vals),
