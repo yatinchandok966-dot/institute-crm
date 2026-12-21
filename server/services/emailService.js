@@ -1029,7 +1029,7 @@ export async function sendDemoLifecycleEmail({
     reminder_1h: '1-Hour Demo Reminder',
   };
   const introMap = {
-    confirmation: `Your ${demoMode} demo session for ${program} has been scheduled! Here are your session details:`,
+    confirmation: `Your demo session for ${program} has been scheduled! Here are your session details:`,
     rescheduled: `Your demo session for ${program} has been rescheduled. Please note the updated date and time below:`,
     cancelled: `We regret to inform you that your demo session for ${program}${demoDate ? ` scheduled on ${demoDate}` : ''} has been cancelled.${reason ? ` Reason: ${reason}` : ''}`,
     reminder_24h: `Friendly reminder that your demo class for ${program} is scheduled for tomorrow (${demoDate}).`,
@@ -1047,7 +1047,6 @@ export async function sendDemoLifecycleEmail({
     trainerName ? `Trainer: ${trainerName}` : null,
     kind !== 'cancelled' && demoDate ? `Date: ${demoDate}` : null,
     kind !== 'cancelled' && timeRange ? `Time: ${timeRange}` : null,
-    kind !== 'cancelled' ? `Mode: ${demoMode}` : null,
     kind !== 'cancelled' && demoMode === 'Online' && meetingLocation ? `Meeting Link: ${meetingLocation}` : null,
     kind !== 'cancelled' && demoMode === 'Offline' && (classroom || branch)
       ? `Location: ${[classroom, branch].filter(Boolean).join(', ')}`
@@ -1312,7 +1311,7 @@ export async function sendTrainerDemoScheduledEmail({
     counselorName ? { label: 'Assigned Counsellor', value: counselorName } : null,
     demoDate ? { label: 'Demo Date', value: demoDate } : null,
     timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
-    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    locationOrLink ? { label: 'Location', value: locationOrLink } : null,
     interestLevel ? { label: 'Interest Level', value: interestLevel } : null,
   ].filter(Boolean);
 
@@ -1367,7 +1366,7 @@ export async function sendLeadDemoScheduledEmail({
     trainerName ? { label: 'Faculty / Trainer', value: trainerName } : null,
     demoDate ? { label: 'Date', value: demoDate } : null,
     timeSlot ? { label: 'Time Slot', value: timeSlot } : null,
-    { label: 'Mode / Location', value: [demoMode, locationOrLink].filter(Boolean).join(' - ') },
+    locationOrLink ? { label: 'Location', value: locationOrLink } : null,
     counselorName ? { label: 'Counsellor', value: counselorName } : null,
   ].filter(Boolean);
 
