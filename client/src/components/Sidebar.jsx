@@ -16,7 +16,6 @@ import {
   CalendarDays,
   Presentation,
   CalendarClock,
-  UserCog,
   ClipboardList
 } from 'lucide-react';
 
@@ -34,7 +33,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             { id: 'schedule', label: 'My Schedule', icon: CalendarDays },
             { id: 'demo-classes', label: 'Demo Classes', icon: Presentation },
             { id: 'leave-management', label: 'Leave & Requests', icon: CalendarClock },
-            { id: 'profile', label: 'My Profile', icon: UserCog },
           ],
         },
       ]
