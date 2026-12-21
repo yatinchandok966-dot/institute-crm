@@ -28,6 +28,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
+import { isMatchCourse } from './CoursesModule';
 
 const INTEREST_BADGES = {
   Hot: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -368,6 +369,43 @@ export default function DemoClassesModule({
     setIsScheduleOpen(true);
   };
 
+  const findTrainerForCourse = (courseName) => {
+    const cleanCourse = String(courseName || '').trim();
+    if (!cleanCourse) return null;
+
+    const courseObj = (courses || []).find(
+      (c) => c && isMatchCourse(cleanCourse, c)
+    ) || { name: cleanCourse };
+
+    const byAssigned = (trainers || []).find((t) => {
+      const assigned = Array.isArray(t?.assignedCourses) ? t.assignedCourses : [];
+      return assigned.some((ac) => isMatchCourse(ac, courseObj));
+    });
+    if (byAssigned) return byAssigned;
+
+    if (courseObj.trainerId) {
+      const byId = (trainers || []).find((t) => String(t.id) === String(courseObj.trainerId));
+      if (byId) return byId;
+    }
+    if (courseObj.trainerName && courseObj.trainerName !== 'Unassigned') {
+      const byName = (trainers || []).find(
+        (t) => String(t.name || '').trim().toLowerCase() === String(courseObj.trainerName).trim().toLowerCase()
+      );
+      if (byName) return byName;
+    }
+    return null;
+  };
+
+  const handleCourseSelect = (courseName) => {
+    const matchedTrainer = findTrainerForCourse(courseName);
+    setScheduleForm((prev) => ({
+      ...prev,
+      interestedCourse: courseName,
+      trainerId: matchedTrainer?.id ? String(matchedTrainer.id) : prev.trainerId,
+      trainerName: matchedTrainer?.name || prev.trainerName,
+    }));
+  };
+
   const handleLeadSelect = (leadIdStr) => {
     const matched = availableLeads.find((l) => String(l.id) === String(leadIdStr));
     if (matched) {
@@ -385,31 +423,41 @@ export default function DemoClassesModule({
                   leadEmail: matched.email || '',
                 },
               ];
-          setScheduleForm((formPrev) => ({
-            ...formPrev,
-            leadId: String(matched.id),
-            leadName: matched.name || '',
-            leadPhone: matched.phone || '',
-            leadEmail: matched.email || '',
-            interestedCourse: formPrev.interestedCourse || matched.course || '',
-            assignedCounsellor:
-              matched.counselor && matched.counselor !== 'Unassigned'
-                ? matched.counselor
-                : formPrev.assignedCounsellor || currentUser?.name || 'Admissions Desk',
-            interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : formPrev.interestLevel,
-            sessionType: next.length > 1 ? 'Group' : formPrev.sessionType,
-            capacity: next.length > 1 ? Math.max(Number(formPrev.capacity) || 1, next.length) : formPrev.capacity,
-          }));
+          setScheduleForm((formPrev) => {
+            const nextCourse = formPrev.interestedCourse || matched.course || '';
+            const autoTrainer = !formPrev.trainerId && nextCourse ? findTrainerForCourse(nextCourse) : null;
+            return {
+              ...formPrev,
+              leadId: String(matched.id),
+              leadName: matched.name || '',
+              leadPhone: matched.phone || '',
+              leadEmail: matched.email || '',
+              interestedCourse: nextCourse,
+              trainerId: autoTrainer?.id ? String(autoTrainer.id) : formPrev.trainerId,
+              trainerName: autoTrainer?.name || formPrev.trainerName,
+              assignedCounsellor:
+                matched.counselor && matched.counselor !== 'Unassigned'
+                  ? matched.counselor
+                  : formPrev.assignedCounsellor || currentUser?.name || 'Admissions Desk',
+              interestLevel: ['Hot', 'Warm', 'Cold'].includes(matched.priority) ? matched.priority : formPrev.interestLevel,
+              sessionType: next.length > 1 ? 'Group' : formPrev.sessionType,
+              capacity: next.length > 1 ? Math.max(Number(formPrev.capacity) || 1, next.length) : formPrev.capacity,
+            };
+          });
           return next;
         });
       } else {
+        const nextCourse = matched.course || '';
+        const autoTrainer = nextCourse ? findTrainerForCourse(nextCourse) : null;
         setScheduleForm((prev) => ({
           ...prev,
           leadId: String(matched.id),
           leadName: matched.name || '',
           leadPhone: matched.phone || '',
           leadEmail: matched.email || '',
-          interestedCourse: matched.course || '',
+          interestedCourse: nextCourse,
+          trainerId: autoTrainer?.id ? String(autoTrainer.id) : prev.trainerId,
+          trainerName: autoTrainer?.name || prev.trainerName,
           assignedCounsellor:
             matched.counselor && matched.counselor !== 'Unassigned'
               ? matched.counselor
@@ -1491,7 +1539,7 @@ export default function DemoClassesModule({
                 <label className="block font-bold text-slate-700 mb-1">Interested Course</label>
                 <select
                   value={scheduleForm.interestedCourse}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, interestedCourse: e.target.value }))}
+                  onChange={(e) => handleCourseSelect(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                 >
                   <option value="">Select Course...</option>
@@ -1506,7 +1554,7 @@ export default function DemoClassesModule({
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block font-bold text-slate-700 mb-1">Assign Trainer *</label>
                 <select
                   required
@@ -1519,15 +1567,6 @@ export default function DemoClassesModule({
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Assigned Counsellor</label>
-                <input
-                  type="text"
-                  value={scheduleForm.assignedCounsellor}
-                  onChange={(e) => setScheduleForm((p) => ({ ...p, assignedCounsellor: e.target.value }))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                />
               </div>
 
               <div>
