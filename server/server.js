@@ -5,7 +5,6 @@ import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
-import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import { pool, isConnected, withDbContext } from './db.js';
 import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
@@ -4772,7 +4771,11 @@ if (!process.env.VERCEL) {
     };
 
     // Daily at 02:00 AM
-    cron.schedule('0 2 * * *', purgeOldLeads);
+    import('node-cron')
+      .then(({ default: cron }) => {
+        cron.schedule('0 2 * * *', purgeOldLeads);
+      })
+      .catch((err) => console.warn('[AutoPurge] cron unavailable:', err.message));
 
     // Optional: run once shortly after boot so stale rows don't linger
     setTimeout(() => {
