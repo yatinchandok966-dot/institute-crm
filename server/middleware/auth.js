@@ -51,28 +51,28 @@ export async function requireAuth(req, res, next) {
 
     // Load user inside RLS context (app.user_id = session.user_id)
     const user = await withDbContext({ id: session.user_id, role: '', trainer_id: null }, async (client) => {
-      try {
-        const userRes = await client.query(
-          `SELECT id, email, name, role, trainer_id, student_id, is_active, mfa_enabled, created_at
-           FROM crm_users
-           WHERE id = $1
-           LIMIT 1`,
-          [session.user_id]
+      const userRes = await client.query(
+        `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled, created_at
+         FROM crm_users
+         WHERE id = $1
+         LIMIT 1`,
+        [session.user_id]
+      );
+      const row = userRes.rows[0] || null;
+      if (row && row.role === 'student') {
+        const colCheck = await client.query(
+          `SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'crm_users' AND column_name = 'student_id'
+           LIMIT 1`
         );
-        return userRes.rows[0] || null;
-      } catch (colErr) {
-        if (colErr?.code === '42703') {
-          const fallbackRes = await client.query(
-            `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled, created_at
-             FROM crm_users
-             WHERE id = $1
-             LIMIT 1`,
-            [session.user_id]
-          );
-          return fallbackRes.rows[0] || null;
+        if (colCheck.rows.length > 0) {
+          const stuRes = await client.query('SELECT student_id FROM crm_users WHERE id = $1 LIMIT 1', [
+            session.user_id,
+          ]);
+          row.student_id = stuRes.rows[0]?.student_id ?? null;
         }
-        throw colErr;
       }
+      return row;
     });
 
     if (!user || !user.is_active) {
