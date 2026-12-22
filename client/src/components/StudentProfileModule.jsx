@@ -98,6 +98,7 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
   const [resetToken, setResetToken] = useState(urlResetToken);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [activeTab, setActiveTab] = useState(urlResetToken ? 'security' : 'personal');
   const [showResetNew, setShowResetNew] = useState(false);
   const [sendingToken, setSendingToken] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
@@ -459,7 +460,36 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
         </div>
       ) : (
         <div className="space-y-6">
+          {/* Section Tabs (matching Trainer Profile) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-2xs flex flex-wrap items-center gap-1">
+            {[
+              { id: 'personal', label: 'Personal Information', icon: User },
+              { id: 'education', label: 'Educational & Academic', icon: GraduationCap },
+              { id: 'financial', label: 'Financial', icon: Wallet },
+              { id: 'activity', label: 'Activity', icon: Clock },
+              { id: 'security', label: 'Security', icon: ShieldCheck },
+            ].map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+                    active
+                      ? 'bg-[#4F46E5] text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* 2. Personal Information */}
+          {activeTab === 'personal' && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -609,8 +639,10 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
               </div>
             )}
           </section>
+          )}
 
           {/* 3. Educational & Academic Information */}
+          {activeTab === 'education' && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -752,8 +784,10 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
               )}
             </div>
           </section>
+          )}
 
           {/* 4. Financial Information (Read-Only) */}
+          {activeTab === 'financial' && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -827,8 +861,10 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
               )}
             </div>
           </section>
+          )}
 
           {/* 5. Activity Information (Read-Only) */}
+          {activeTab === 'activity' && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -892,8 +928,10 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
               )}
             </div>
           </section>
+          )}
 
           {/* 6. Security Section (Change / Reset / Forgot Password + Sign Out) */}
+          {activeTab === 'security' && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -1150,6 +1188,7 @@ export default function StudentProfileModule({ currentUser, onLogout }) {
               </div>
             )}
           </section>
+          )}
         </div>
       )}
 
