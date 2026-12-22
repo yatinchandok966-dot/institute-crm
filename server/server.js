@@ -764,11 +764,17 @@ app.get('/api/dashboard/stats', async (req, res) => {
             COALESCE(b.batch_name, a.batch) AS batch,
             TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
           FROM students s
-          LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+          LEFT JOIN LATERAL (
+            SELECT enr.*
+            FROM enrollments enr
+            WHERE enr.student_id = s.id AND enr.deleted_at IS NULL
+            ORDER BY enr.id DESC
+            LIMIT 1
+          ) e ON true
           LEFT JOIN courses c ON e.course_id = c.id
           LEFT JOIN batches b ON e.batch_id = b.id
           LEFT JOIN LATERAL (
-            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
+            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due, student_deleted
             FROM admissions
             WHERE admission_no = s.admission_no
                OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
@@ -782,6 +788,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
             LIMIT 1
           ) ac ON true
           WHERE s.deleted_at IS NULL
+            AND COALESCE(a.student_deleted, FALSE) = FALSE
           ORDER BY s.id DESC
         `
         : `
@@ -821,11 +828,17 @@ app.get('/api/dashboard/stats', async (req, res) => {
             COALESCE(b.batch_name, a.batch) AS batch,
             TO_CHAR(COALESCE(a.admission_date, s.date, e.enrollment_date, s.created_at::date), 'YYYY-MM-DD') AS date
           FROM students s
-          LEFT JOIN enrollments e ON s.id = e.student_id AND e.deleted_at IS NULL
+          LEFT JOIN LATERAL (
+            SELECT enr.*
+            FROM enrollments enr
+            WHERE enr.student_id = s.id AND enr.deleted_at IS NULL
+            ORDER BY enr.id DESC
+            LIMIT 1
+          ) e ON true
           LEFT JOIN courses c ON e.course_id = c.id
           LEFT JOIN batches b ON e.batch_id = b.id
           LEFT JOIN LATERAL (
-            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due
+            SELECT admission_no, admission_date, course, batch, total_course_fee, admission_fee_paid, fee_due, student_deleted
             FROM admissions
             WHERE admission_no = s.admission_no
                OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
@@ -839,6 +852,7 @@ app.get('/api/dashboard/stats', async (req, res) => {
             LIMIT 1
           ) ac ON true
           WHERE s.deleted_at IS NULL
+            AND COALESCE(a.student_deleted, FALSE) = FALSE
           ORDER BY s.id DESC
         `;
       return Promise.all([
@@ -3727,12 +3741,20 @@ app.delete('/api/admissions/:id', async (req, res) => {
       let delAdmRes;
       if (isNum) {
         delAdmRes = await dbQuery(req, 
-          'DELETE FROM admissions WHERE id = $1 OR admission_no = $2 RETURNING id, admission_no, phone, student_name',
+          `UPDATE admissions
+           SET student_deleted = TRUE
+           WHERE (id = $1 OR admission_no = $2)
+             AND student_deleted IS NOT TRUE
+           RETURNING id, admission_no, phone, student_name`,
           [Number(id), String(id)]
         );
       } else {
         delAdmRes = await dbQuery(req, 
-          'DELETE FROM admissions WHERE admission_no = $1 RETURNING id, admission_no, phone, student_name',
+          `UPDATE admissions
+           SET student_deleted = TRUE
+           WHERE admission_no = $1
+             AND student_deleted IS NOT TRUE
+           RETURNING id, admission_no, phone, student_name`,
           [String(id)]
         );
       }
@@ -3743,13 +3765,16 @@ app.delete('/api/admissions/:id', async (req, res) => {
         const cleanAdmName = stu.student_name ? String(stu.student_name).trim() : '';
         const stuRes = await dbQuery(req, 
           `SELECT id FROM students
-           WHERE ($1::text IS NOT NULL AND admission_no = $1)
-              OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)`,
+           WHERE deleted_at IS NULL
+             AND (
+               ($1::text IS NOT NULL AND admission_no = $1)
+               OR ($2::text <> '' AND admission_no IS NULL AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2)
+             )`,
           [stu.admission_no || null, cleanAdmPhone]
         );
         for (const sRow of stuRes.rows) {
-          await dbQuery(req, 'DELETE FROM enrollments WHERE student_id = $1', [sRow.id]);
-          await dbQuery(req, 'DELETE FROM students WHERE id = $1', [sRow.id]);
+          await dbQuery(req, 'UPDATE enrollments SET deleted_at = COALESCE(deleted_at, NOW()) WHERE student_id = $1 AND deleted_at IS NULL', [sRow.id]).catch(() => null);
+          await dbQuery(req, 'UPDATE students SET deleted_at = COALESCE(deleted_at, NOW()) WHERE id = $1 AND deleted_at IS NULL', [sRow.id]).catch(() => null);
         }
 
         // Automatically move the associated confirmed lead back to 'Lost'
