@@ -1831,6 +1831,41 @@ export default function App() {
     const titleStr = String(notification.title || '');
     const nType = String(notification.type || '').toLowerCase();
     const entityType = String(notification.entity_type || '').toLowerCase();
+    const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+
+    if (isStudentUser) {
+      if (entityType === 'certificate_request' || nType === 'certificate_status') {
+        handleTabChange('student-certifications');
+        return;
+      }
+      if (entityType === 'fee' || ['payment', 'overdue', 'fee_due'].includes(nType)) {
+        handleTabChange('student-fees');
+        return;
+      }
+      if (entityType === 'schedule' || nType === 'schedule') {
+        handleTabChange('student-timetable');
+        return;
+      }
+      if (entityType === 'student_request' || nType === 'request_status') {
+        handleTabChange('student-requests');
+        return;
+      }
+      if (
+        entityType === 'batch' ||
+        entityType === 'course' ||
+        entityType === 'admission' ||
+        ['admission', 'course_assigned', 'batch_assigned', 'trainer_assigned'].includes(nType)
+      ) {
+        handleTabChange('student-courses');
+        return;
+      }
+      if (['attendance', 'attendance_warning', 'announcement'].includes(nType) || entityType === 'attendance' || entityType === 'announcement') {
+        handleTabChange('dashboard');
+        return;
+      }
+      handleTabChange('dashboard');
+      return;
+    }
 
     const extractNameFromTitle = (t) => {
       if (!t) return '';

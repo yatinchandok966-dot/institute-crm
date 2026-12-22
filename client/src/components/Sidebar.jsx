@@ -36,7 +36,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             { id: 'student-requests', label: 'Requests & Responses', icon: ClipboardList },
             { id: 'student-timetable', label: 'My Timetable', icon: CalendarDays },
             { id: 'student-certifications', label: 'Certifications', icon: Award },
-            { id: 'student-notifications', label: 'Notifications', icon: Bell },
           ],
         },
       ]

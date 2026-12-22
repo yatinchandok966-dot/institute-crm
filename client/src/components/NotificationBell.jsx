@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, Award } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, Award, Megaphone, ClipboardCheck, UserCheck } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
@@ -17,6 +17,12 @@ const TOAST_ICON_CONFIG = {
   schedule: { icon: Calendar, color: 'text-indigo-600 bg-indigo-50' },
   certificate_request: { icon: Award, color: 'text-indigo-600 bg-indigo-50' },
   certificate_status: { icon: Award, color: 'text-emerald-600 bg-emerald-50' },
+  trainer_assigned: { icon: UserCheck, color: 'text-indigo-600 bg-indigo-50' },
+  attendance: { icon: ClipboardCheck, color: 'text-emerald-600 bg-emerald-50' },
+  attendance_warning: { icon: AlertTriangle, color: 'text-amber-600 bg-amber-50' },
+  fee_due: { icon: CreditCard, color: 'text-amber-600 bg-amber-50' },
+  request_status: { icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50' },
+  announcement: { icon: Megaphone, color: 'text-violet-600 bg-violet-50' },
 };
 
 function playNotificationSound() {

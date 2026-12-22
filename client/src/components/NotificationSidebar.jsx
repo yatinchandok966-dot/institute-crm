@@ -20,6 +20,8 @@ const TRAINER_FILTERS = [
 const STUDENT_FILTERS = [
   { key: 'unread', label: 'Unread', icon: Bell },
   { key: 'read', label: 'Read', icon: CheckCheck },
+  { key: 'academics', label: 'Academics', icon: BookOpen },
+  { key: 'fees', label: 'Fees & Certs', icon: CreditCard },
 ];
 
 export default function NotificationSidebar({
@@ -170,6 +172,26 @@ export default function NotificationSidebar({
     if (filter === 'read') return Boolean(n.read_at);
     if (filter === 'leads_admissions') return !n.read_at && ['lead', 'admission'].includes(n.type);
     if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
+    if (filter === 'academics') {
+      const t = String(n.type || '').toLowerCase();
+      return (
+        !n.read_at &&
+        [
+          'admission',
+          'course_assigned',
+          'batch_assigned',
+          'trainer_assigned',
+          'schedule',
+          'attendance',
+          'attendance_warning',
+          'announcement',
+        ].includes(t)
+      );
+    }
+    if (filter === 'fees') {
+      const t = String(n.type || '').toLowerCase();
+      return !n.read_at && ['payment', 'overdue', 'fee_due', 'certificate_status', 'request_status'].includes(t);
+    }
     if (filter === 'classes') {
       const t = String(n.type || '').toLowerCase();
       const c = String(n.category || '').toLowerCase();

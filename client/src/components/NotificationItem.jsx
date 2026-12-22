@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight, Award } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight, Award, Megaphone, ClipboardCheck, UserCheck } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -85,6 +85,48 @@ const TYPE_CONFIG = {
     color: 'text-emerald-600 bg-emerald-50',
     chip: 'bg-emerald-100 text-emerald-700',
     label: 'Certificate',
+  },
+  trainer_assigned: {
+    icon: UserCheck,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Trainer',
+  },
+  batch_assigned: {
+    icon: Layers,
+    color: 'text-violet-600 bg-violet-50',
+    chip: 'bg-violet-100 text-violet-700',
+    label: 'Batch',
+  },
+  attendance: {
+    icon: ClipboardCheck,
+    color: 'text-emerald-600 bg-emerald-50',
+    chip: 'bg-emerald-100 text-emerald-700',
+    label: 'Attendance',
+  },
+  attendance_warning: {
+    icon: AlertTriangle,
+    color: 'text-amber-600 bg-amber-50',
+    chip: 'bg-amber-100 text-amber-800',
+    label: 'Attendance Alert',
+  },
+  fee_due: {
+    icon: CreditCard,
+    color: 'text-amber-600 bg-amber-50',
+    chip: 'bg-amber-100 text-amber-800',
+    label: 'Fee Due',
+  },
+  request_status: {
+    icon: ClipboardCheck,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Request',
+  },
+  announcement: {
+    icon: Megaphone,
+    color: 'text-violet-600 bg-violet-50',
+    chip: 'bg-violet-100 text-violet-700',
+    label: 'Announcement',
   },
 };
 

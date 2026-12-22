@@ -1438,3 +1438,266 @@ export async function checkAndNotifyTrainerBatchFull({ batchId = null, batchName
     console.warn('Batch full trainer notification warning:', err.message);
   }
 }
+
+/**
+ * Create an in-app notification targeted exclusively to a specific student.
+ */
+export async function notifyStudent({
+  studentId = null,
+  userId = null,
+  type,
+  title,
+  description = '',
+  category = 'student',
+  related_id = null,
+  entity_type = null,
+  event_key = null,
+  metadata = {},
+}) {
+  try {
+    if (!studentId && !userId) return null;
+    await ensureNotificationsTable();
+    await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER').catch(() => null);
+
+    let resolvedUserId = userId ? Number(userId) : null;
+    let resolvedStudentId = studentId ? Number(studentId) : null;
+
+    if (!resolvedUserId && resolvedStudentId) {
+      const uRes = await pool.query(
+        `SELECT id FROM crm_users WHERE student_id = $1 AND role = 'student' LIMIT 1`,
+        [resolvedStudentId]
+      );
+      if (uRes.rows[0]) {
+        resolvedUserId = uRes.rows[0].id;
+      } else {
+        const sRes = await pool.query(`SELECT email FROM students WHERE id = $1 LIMIT 1`, [resolvedStudentId]);
+        const em = String(sRes.rows[0]?.email || '').trim().toLowerCase();
+        if (em) {
+          const uByEmail = await pool.query(
+            `SELECT id FROM crm_users WHERE LOWER(email) = $1 AND role = 'student' LIMIT 1`,
+            [em]
+          );
+          if (uByEmail.rows[0]) resolvedUserId = uByEmail.rows[0].id;
+        }
+      }
+    }
+
+    if (!resolvedStudentId && resolvedUserId) {
+      const uRes = await pool.query(`SELECT student_id FROM crm_users WHERE id = $1 LIMIT 1`, [resolvedUserId]);
+      if (uRes.rows[0]?.student_id) resolvedStudentId = Number(uRes.rows[0].student_id);
+    }
+
+    const numericRelatedId =
+      related_id !== null && related_id !== undefined && Number.isFinite(Number(related_id))
+        ? Number(related_id)
+        : null;
+
+    const mergedMeta = {
+      ...(metadata && typeof metadata === 'object' ? metadata : {}),
+      targetRole: 'student',
+      ...(resolvedStudentId ? { studentId: String(resolvedStudentId) } : {}),
+    };
+
+    if (event_key) {
+      const { rows } = await pool.query(
+        `INSERT INTO notifications
+           (target_user_id, type, title, description, category, related_id, entity_type, event_key, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         ON CONFLICT (event_key) WHERE event_key IS NOT NULL DO NOTHING
+         RETURNING *`,
+        [
+          resolvedUserId,
+          type,
+          title,
+          description,
+          category,
+          numericRelatedId,
+          entity_type,
+          String(event_key),
+          JSON.stringify(mergedMeta),
+        ]
+      );
+      return rows[0] || null;
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO notifications
+         (target_user_id, type, title, description, category, related_id, entity_type, metadata)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       RETURNING *`,
+      [
+        resolvedUserId,
+        type,
+        title,
+        description,
+        category,
+        numericRelatedId,
+        entity_type,
+        JSON.stringify(mergedMeta),
+      ]
+    );
+    return rows[0] || null;
+  } catch (err) {
+    console.warn('notifyStudent warning:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Notify all enrolled/active students in a batch.
+ */
+export async function notifyBatchStudents({
+  batchId = null,
+  batchName = null,
+  type,
+  title,
+  description = '',
+  category = 'student',
+  related_id = null,
+  entity_type = null,
+  eventKeyPrefix = null,
+  metadata = {},
+}) {
+  try {
+    if (!batchId && !batchName) return 0;
+    const studentIds = new Set();
+
+    if (batchId) {
+      const enrRes = await pool.query(
+        `SELECT DISTINCT student_id FROM enrollments
+         WHERE batch_id = $1 AND COALESCE(lifecycle_status, 'Active') IN ('Active', 'Completed')`,
+        [batchId]
+      );
+      for (const r of enrRes.rows) {
+        if (r.student_id) studentIds.add(Number(r.student_id));
+      }
+    }
+
+    if (batchName) {
+      const admRes = await pool.query(
+        `SELECT DISTINCT student_id FROM admissions
+         WHERE student_id IS NOT NULL AND LOWER(TRIM(COALESCE(batch, ''))) = LOWER(TRIM($1))`,
+        [batchName]
+      );
+      for (const r of admRes.rows) {
+        if (r.student_id) studentIds.add(Number(r.student_id));
+      }
+    }
+
+    let count = 0;
+    for (const sid of studentIds) {
+      const eventKey = eventKeyPrefix ? `${eventKeyPrefix}:stu:${sid}` : null;
+      const created = await notifyStudent({
+        studentId: sid,
+        type,
+        title,
+        description,
+        category,
+        related_id: related_id ?? batchId,
+        entity_type: entity_type ?? 'batch',
+        event_key: eventKey,
+        metadata: { ...metadata, batchId, batchName },
+      });
+      if (created) count += 1;
+    }
+    return count;
+  } catch (err) {
+    console.warn('notifyBatchStudents warning:', err.message);
+    return 0;
+  }
+}
+
+/**
+ * Broadcast an institute announcement to all active students.
+ */
+export async function notifyAllActiveStudents({
+  title,
+  description,
+  announcementId = null,
+  eventKeyPrefix = null,
+  metadata = {},
+}) {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id FROM students WHERE COALESCE(status, 'Active') <> 'Dropped'`
+    );
+    let count = 0;
+    for (const row of rows) {
+      const eventKey = eventKeyPrefix ? `${eventKeyPrefix}:stu:${row.id}` : null;
+      const created = await notifyStudent({
+        studentId: row.id,
+        type: 'announcement',
+        title,
+        description,
+        category: 'announcement',
+        related_id: announcementId,
+        entity_type: 'announcement',
+        event_key: eventKey,
+        metadata,
+      });
+      if (created) count += 1;
+    }
+    return count;
+  } catch (err) {
+    console.warn('notifyAllActiveStudents warning:', err.message);
+    return 0;
+  }
+}
+
+/**
+ * Sync upcoming fee deadlines (within 7 days) & overdue alerts for a specific student.
+ */
+export async function syncStudentFeeNotifications({ studentId, userId }) {
+  try {
+    if (!studentId) return;
+    const todayStr = getTodayISTDateStr();
+    const { rows: admRows } = await pool.query(
+      `SELECT id, student_id, student_name, course, admission_date, total_fees, paid_fees, due_fees,
+              installment_plan, installment_months, next_due_date
+       FROM admissions
+       WHERE student_id = $1 AND COALESCE(due_fees, 0) > 0`,
+      [studentId]
+    );
+
+    for (const adm of admRows) {
+      const dueInfo = computeNextInstallmentDueInfo(adm);
+      const dueDate = dueInfo?.nextDueDate || (adm.next_due_date ? toISTDateStr(adm.next_due_date) : null);
+      if (!dueDate) continue;
+
+      const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+      const dueMs = new Date(`${dueDate}T00:00:00Z`).getTime();
+      const diffDays = Math.round((dueMs - todayMs) / 86400000);
+      const dueAmt = Number(adm.due_fees || 0).toLocaleString('en-IN');
+
+      if (diffDays < 0) {
+        await notifyStudent({
+          studentId,
+          userId,
+          type: 'overdue',
+          title: `Fee Payment Overdue: ${adm.course || 'Course'}`,
+          description: `Your pending fee balance of ₹${dueAmt} was due on ${dueDate}. Please clear it at the earliest.`,
+          category: 'fees',
+          related_id: adm.id,
+          entity_type: 'fee',
+          event_key: `stu_fee_overdue:${studentId}:${adm.id}:${dueDate}`,
+          metadata: { dueDate, dueAmount: Number(adm.due_fees || 0), course: adm.course },
+        });
+      } else if (diffDays <= 7) {
+        await notifyStudent({
+          studentId,
+          userId,
+          type: 'fee_due',
+          title: `Upcoming Fee Deadline: ${adm.course || 'Course'}`,
+          description: `Your next fee installment (pending balance ₹${dueAmt}) is due on ${dueDate}${diffDays === 0 ? ' (Today)' : ` (in ${diffDays} day${diffDays === 1 ? '' : 's'})`}.`,
+          category: 'fees',
+          related_id: adm.id,
+          entity_type: 'fee',
+          event_key: `stu_fee_due:${studentId}:${adm.id}:${dueDate}`,
+          metadata: { dueDate, dueAmount: Number(adm.due_fees || 0), course: adm.course },
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('syncStudentFeeNotifications warning:', err.message);
+  }
+}

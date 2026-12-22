@@ -58,6 +58,10 @@ import {
   checkLeadFollowUpNotification,
   syncDueAndOverdueNotifications,
   syncEnrollmentFeeNotificationsById,
+  notifyStudent,
+  notifyBatchStudents,
+  notifyAllActiveStudents,
+  syncStudentFeeNotifications,
   isValidEmployeeAssignee,
   isConvertedLeadStatus,
   isLostLeadStatus,
@@ -2847,6 +2851,19 @@ app.put('/api/batches/:id', async (req, res) => {
               batchId: updatedRow.id,
             }).catch((err) => console.warn('Trainer batch reassign email warning:', err.message));
           }
+
+          await notifyBatchStudents({
+            batchId: updatedRow.id,
+            batchName: updatedRow.batch_name,
+            type: 'trainer_assigned',
+            title: `Trainer Updated: ${updatedRow.batch_name}`,
+            description: `${tr.name} has been assigned as the trainer for your batch ${updatedRow.batch_name}${req.body.course ? ` (${req.body.course})` : ''}.`,
+            category: 'Academics',
+            related_id: updatedRow.id,
+            entity_type: 'batch',
+            eventKeyPrefix: `stu_trainer_assigned:${updatedRow.id}:${tr.id}:${Date.now()}`,
+            metadata: { trainerName: tr.name, courseName: req.body.course || '' },
+          });
         }
       } catch (notifyErr) {
         console.warn('Trainer batch reassign notify warning:', notifyErr.message);
@@ -2909,6 +2926,18 @@ app.post('/api/batches/:id/assign', async (req, res) => {
       } catch (syncErr) {
         console.warn(`Batch assign admissions sync warning (student ${stuId}):`, syncErr.message);
       }
+
+      await notifyStudent({
+        studentId: Number(stuId),
+        type: 'batch_assigned',
+        title: `Batch Assigned: ${batchName}`,
+        description: `You have been assigned to batch "${batchName}". Check your Courses & Timetable for schedule details.`,
+        category: 'Academics',
+        related_id: Number(batchId),
+        entity_type: 'batch',
+        event_key: `stu_batch_assign:${batchId}:${stuId}:${Date.now()}`,
+        metadata: { batchId: Number(batchId), batchName },
+      });
     }
 
     try {
@@ -3008,6 +3037,18 @@ app.post('/api/batches/transfer', async (req, res) => {
       console.warn('Batch transfer email lookup warning:', emailErr.message);
     }
 
+    await notifyStudent({
+      studentId: Number(studentId),
+      type: 'batch_assigned',
+      title: `Batch Transferred: ${newBatchName}`,
+      description: `You have been transferred to batch "${newBatchName}". Check your timetable for updated class timings.`,
+      category: 'Academics',
+      related_id: Number(newBatchId),
+      entity_type: 'batch',
+      event_key: `stu_batch_transfer:${newBatchId}:${studentId}:${Date.now()}`,
+      metadata: { batchId: Number(newBatchId), batchName: newBatchName },
+    });
+
     res.json({ success: true, message: 'Student transferred successfully' });
     checkAndNotifyTrainerBatchFull({ batchId: newBatchId, batchName: newBatchName }).catch(() => null);
   } catch (err) {
@@ -3106,6 +3147,23 @@ app.post('/api/batches/:id/reschedule', async (req, res) => {
     }
 
     res.json({ success: true, rescheduledSessions: nextSessions });
+
+    notifyBatchStudents({
+      batchId,
+      batchName: batchRow.batch_name,
+      type: 'schedule',
+      title: isCancelled
+        ? `Class Cancelled: ${batchRow.batch_name}`
+        : `Timetable Updated: ${batchRow.batch_name}`,
+      description: isCancelled
+        ? `Your class scheduled on ${originalDate} has been cancelled.${rescheduleNote ? ` Note: ${rescheduleNote}` : ''}`
+        : `Your class on ${originalDate} has been rescheduled${newTime ? ` to ${newTime}` : ''}${newRoom ? ` (${newRoom})` : ''}.${rescheduleNote ? ` Note: ${rescheduleNote}` : ''}`,
+      category: 'Timetable',
+      related_id: batchId,
+      entity_type: 'schedule',
+      eventKeyPrefix: `stu_reschedule:${batchId}:${originalDate}:${Date.now()}`,
+      metadata: { originalDate, newTime, newRoom, isCancelled: Boolean(isCancelled) },
+    }).catch(() => null);
   } catch (err) {
     console.error('Reschedule batch error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to reschedule class' });
@@ -3424,6 +3482,48 @@ app.post('/api/admissions', async (req, res) => {
       }
     } catch (notifErr) {
       console.warn('Admission notification warning:', notifErr.message);
+    }
+
+    if (studentDbId) {
+      await notifyStudent({
+        studentId: studentDbId,
+        type: 'admission',
+        title: `Admission Confirmed: ${admRow.course}`,
+        description: `Welcome ${admRow.student_name}! Your admission (${admRow.admission_no}) for ${admRow.course}${admRow.batch ? ` • Batch: ${admRow.batch}` : ''} is confirmed.`,
+        category: 'Admissions',
+        related_id: admRow.id,
+        entity_type: 'admission',
+        event_key: `stu_admission:${studentDbId}:${admRow.admission_no}`,
+        metadata: { admissionNo: admRow.admission_no, course: admRow.course, batch: admRow.batch },
+      });
+
+      if (admRow.course || admRow.batch) {
+        await notifyStudent({
+          studentId: studentDbId,
+          type: 'course_assigned',
+          title: `Course & Batch Assigned: ${admRow.course}`,
+          description: `You are enrolled in ${admRow.course}${admRow.batch ? ` (Batch: ${admRow.batch})` : ''}.`,
+          category: 'Academics',
+          related_id: enrollmentId || admRow.id,
+          entity_type: 'course',
+          event_key: `stu_course_assign:${studentDbId}:${admRow.admission_no}`,
+          metadata: { courseName: admRow.course, batchName: admRow.batch },
+        });
+      }
+
+      if (numPaid > 0) {
+        await notifyStudent({
+          studentId: studentDbId,
+          type: 'payment',
+          title: `Payment Confirmed: ₹${formatINR(numPaid)}`,
+          description: `Admission payment recorded for ${admRow.course}.${numDue > 0 ? ` Remaining balance: ₹${formatINR(numDue)}.` : ' Full fee paid.'}`,
+          category: 'Fees & Payment',
+          related_id: admRow.id,
+          entity_type: 'fee',
+          event_key: `stu_adm_payment:${studentDbId}:${admissionReceiptNo || admRow.admission_no}`,
+          metadata: { amount: numPaid, remainingDue: numDue, course: admRow.course },
+        });
+      }
     }
 
     if (studentDbId) {
@@ -4567,6 +4667,20 @@ app.post('/api/fees', async (req, res) => {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
 
+    if (resolvedStudent?.student_db_id) {
+      await notifyStudent({
+        studentId: Number(resolvedStudent.student_db_id),
+        type: 'payment',
+        title: `Payment Confirmed: ₹${formatINR(numAmount)}`,
+        description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'} for ${effectiveCourse}.${afterDue > 0 ? ` Remaining balance: ₹${formatINR(afterDue)}.` : ' Full fee cleared!'}`,
+        category: 'Fees & Payment',
+        related_id: result.rows[0].id,
+        entity_type: 'fee',
+        event_key: `stu_payment:${resolvedStudent.student_db_id}:${result.rows[0].receipt_no}`,
+        metadata: { receiptNo: result.rows[0].receipt_no, amount: numAmount, remainingDue: afterDue, course: effectiveCourse },
+      });
+    }
+
     const receiptEmail = resolvedStudent?.student_email || req.body?.email || '';
     if (isDeliverableEmail(receiptEmail)) {
       try {
@@ -4870,6 +4984,30 @@ app.delete('/api/trainers/:id', async (req, res) => {
 });
 
 // ----- Notification Router -----
+async function resolveStudentDbIdForNotif(user) {
+  if (!user) return null;
+  if (user.student_id != null && Number.isInteger(Number(user.student_id)) && Number(user.student_id) > 0) {
+    return Number(user.student_id);
+  }
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const r = await pool.query(`SELECT id FROM students WHERE LOWER(email) = $1 ORDER BY id DESC LIMIT 1`, [cleanEmail]);
+  return r.rows[0]?.id ? Number(r.rows[0].id) : null;
+}
+
+function getStudentNotifScopeClause(userId, studentDbId, startIndex = 1) {
+  if (studentDbId) {
+    return {
+      vals: [userId, String(studentDbId)],
+      sql: `(target_user_id = $${startIndex} OR (COALESCE(metadata->>'targetRole', '') = 'student' AND COALESCE(metadata->>'studentId', '') = $${startIndex + 1}))`,
+    };
+  }
+  return {
+    vals: [userId],
+    sql: `target_user_id = $${startIndex}`,
+  };
+}
+
 app.get('/api/notifications', async (req, res) => {
   try {
     const { filter, unread, sync } = req.query;
@@ -4884,6 +5022,11 @@ app.get('/api/notifications', async (req, res) => {
     }
 
     const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user).catch(() => null) : null;
+    const effectiveStudentId = isStudentRole ? await resolveStudentDbIdForNotif(req.user).catch(() => null) : null;
+
+    if (isStudentRole && effectiveStudentId) {
+      await syncStudentFeeNotifications({ studentId: effectiveStudentId, userId: req.user.id });
+    }
 
     const baseVals = [];
     let roleScopeSql = '';
@@ -4896,8 +5039,9 @@ app.get('/api/notifications', async (req, res) => {
         roleScopeSql = ` AND target_user_id = $1`;
       }
     } else if (isStudentRole) {
-      baseVals.push(req.user.id);
-      roleScopeSql = ` AND target_user_id = $1`;
+      const scope = getStudentNotifScopeClause(req.user.id, effectiveStudentId, 1);
+      baseVals.push(...scope.vals);
+      roleScopeSql = ` AND ${scope.sql}`;
     } else {
       baseVals.push(req.user.id);
       roleScopeSql = ` AND (target_user_id IS NULL OR target_user_id = $1) AND COALESCE(metadata->>'targetRole', '') NOT IN ('trainer', 'student')`;
@@ -4935,9 +5079,11 @@ app.patch('/api/notifications/read-all', async (req, res) => {
     const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
     if (isStudentRole) {
       await ensureNotificationsTable();
+      const studentDbId = await resolveStudentDbIdForNotif(req.user).catch(() => null);
+      const scope = getStudentNotifScopeClause(req.user.id, studentDbId, 1);
       const { rows } = await pool.query(
-        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE target_user_id = $1 AND read_at IS NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
-        [req.user.id]
+        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE ${scope.sql} AND read_at IS NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
+        scope.vals
       );
       return res.json({ success: true, notifications: rows });
     }
@@ -4954,9 +5100,11 @@ app.patch('/api/notifications/:id/read', async (req, res) => {
     const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
     if (isStudentRole) {
       await ensureNotificationsTable();
+      const studentDbId = await resolveStudentDbIdForNotif(req.user).catch(() => null);
+      const scope = getStudentNotifScopeClause(req.user.id, studentDbId, 2);
       const { rows } = await pool.query(
-        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND target_user_id = $2 RETURNING *`,
-        [req.params.id, req.user.id]
+        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND ${scope.sql} RETURNING *`,
+        [req.params.id, ...scope.vals]
       );
       if (!rows[0]) {
         return res.status(404).json({ success: false, message: 'Notification not found' });
@@ -4979,9 +5127,11 @@ app.delete('/api/notifications/read', async (req, res) => {
     const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
     if (isStudentRole) {
       await ensureNotificationsTable();
+      const studentDbId = await resolveStudentDbIdForNotif(req.user).catch(() => null);
+      const scope = getStudentNotifScopeClause(req.user.id, studentDbId, 1);
       const { rows } = await pool.query(
-        `UPDATE notifications SET deleted = TRUE WHERE target_user_id = $1 AND read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
-        [req.user.id]
+        `UPDATE notifications SET deleted = TRUE WHERE ${scope.sql} AND read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
+        scope.vals
       );
       return res.json({ success: true, deletedCount: rows.length });
     }
@@ -4998,9 +5148,11 @@ app.delete('/api/notifications/:id', async (req, res) => {
     const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
     if (isStudentRole) {
       await ensureNotificationsTable();
+      const studentDbId = await resolveStudentDbIdForNotif(req.user).catch(() => null);
+      const scope = getStudentNotifScopeClause(req.user.id, studentDbId, 2);
       const { rows } = await pool.query(
-        `UPDATE notifications SET deleted = TRUE WHERE id = $1 AND target_user_id = $2 RETURNING *`,
-        [req.params.id, req.user.id]
+        `UPDATE notifications SET deleted = TRUE WHERE id = $1 AND ${scope.sql} RETURNING *`,
+        [req.params.id, ...scope.vals]
       );
       if (!rows[0]) {
         return res.status(404).json({ success: false, message: 'Notification not found' });
@@ -5015,6 +5167,26 @@ app.delete('/api/notifications/:id', async (req, res) => {
   } catch (err) {
     console.error('Delete notification error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to delete notification' });
+  }
+});
+
+app.post('/api/notifications/announcements', requireRole('director', 'counselor'), async (req, res) => {
+  try {
+    const title = String(req.body?.title || '').trim();
+    const description = String(req.body?.description || req.body?.message || '').trim();
+    if (!title || !description) {
+      return res.status(400).json({ success: false, error: 'Title and description are required' });
+    }
+    const count = await notifyAllActiveStudents({
+      title,
+      description,
+      eventKeyPrefix: `announcement:${Date.now()}`,
+      metadata: { postedBy: req.user?.name || 'Administration' },
+    });
+    return res.status(201).json({ success: true, notifiedCount: count });
+  } catch (err) {
+    console.error('Create announcement notification error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to send announcement' });
   }
 });
 
