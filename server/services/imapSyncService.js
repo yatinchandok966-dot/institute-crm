@@ -1,5 +1,3 @@
-import { ImapFlow } from 'imapflow';
-import { simpleParser } from 'mailparser';
 import { pool } from '../db.js';
 import { ensureEmailTables } from '../utils/emailTables.js';
 import { processBrevoInboundPayload } from '../routes/emailCampaigns.js';
@@ -34,6 +32,11 @@ export async function syncImapInbox({ limit = 30 } = {}) {
   }
 
   await ensureEmailTables();
+
+  const [{ ImapFlow }, { simpleParser }] = await Promise.all([
+    import('imapflow'),
+    import('mailparser'),
+  ]);
 
   const client = new ImapFlow({
     host,

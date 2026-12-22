@@ -115,7 +115,6 @@ export default function EmailCampaignsModule({
   const [history, setHistory] = useState([]);
   const [inboxMessages, setInboxMessages] = useState([]);
   const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
-  const [inboxRoleFilter, setInboxRoleFilter] = useState('all');
   const [selectedInbound, setSelectedInbound] = useState(null);
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
@@ -371,10 +370,7 @@ export default function EmailCampaignsModule({
     audienceSearch,
   ]);
 
-  const filteredInboxMessages = useMemo(() => {
-    if (inboxRoleFilter === 'all') return inboxMessages;
-    return inboxMessages.filter((m) => String(m.sender_role || '').toLowerCase() === inboxRoleFilter);
-  }, [inboxMessages, inboxRoleFilter]);
+  const filteredInboxMessages = inboxMessages;
 
   const handleSelectInbound = async (msg) => {
     setSelectedInbound(msg);
@@ -1465,26 +1461,8 @@ export default function EmailCampaignsModule({
       {subTab === 'inbox' && (
         <div className="space-y-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { id: 'all', label: `All (${inboxMessages.length})` },
-                { id: 'student', label: `Students (${inboxMessages.filter((m) => m.sender_role === 'student').length})` },
-                { id: 'trainer', label: `Trainers (${inboxMessages.filter((m) => m.sender_role === 'trainer').length})` },
-                { id: 'lead', label: `Leads (${inboxMessages.filter((m) => m.sender_role === 'lead').length})` },
-              ].map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setInboxRoleFilter(pill.id)}
-                  className={`px-3 py-1.5 rounded-lg font-bold border transition-colors ${
-                    inboxRoleFilter === pill.id
-                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              ))}
+            <div className="font-bold text-slate-800">
+              All Received Emails &amp; Replies ({inboxMessages.length})
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
