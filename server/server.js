@@ -4706,34 +4706,30 @@ app.post('/api/fees', async (req, res) => {
       if (enrollmentId) {
         await syncEnrollmentFeeNotificationsById(enrollmentId);
       }
-
-      if (admRow.course || admRow.batch) {
-        await notifyTrainerStudentEnrolled({
-          studentId: studentDbId || null,
-          studentIdCode,
-          studentName: admRow.student_name,
-          courseName: admRow.course,
-          batchName: admRow.batch,
-          admissionNo: admRow.admission_no,
-        });
-      }
-      if (admRow.batch) {
-        await checkAndNotifyTrainerBatchFull({ batchName: admRow.batch });
-      }
     } catch (notifErr) {
       console.warn('Fee payment notification warning:', notifErr.message);
     }
 
-    if (resolvedStudent?.student_db_id) {
+    let payStudentDbId = resolvedStudent?.student_db_id ? Number(resolvedStudent.student_db_id) : null;
+    if (!payStudentDbId && effectiveStudentCode) {
+      const sLookup = await dbQuery(
+        req,
+        `SELECT id FROM students WHERE student_id_code = $1 AND deleted_at IS NULL LIMIT 1`,
+        [effectiveStudentCode]
+      ).catch(() => ({ rows: [] }));
+      if (sLookup.rows[0]?.id) payStudentDbId = Number(sLookup.rows[0].id);
+    }
+
+    if (payStudentDbId) {
       await notifyStudent({
-        studentId: Number(resolvedStudent.student_db_id),
+        studentId: payStudentDbId,
         type: 'payment',
         title: `Payment Confirmed: ₹${formatINR(numAmount)}`,
         description: `Receipt ${result.rows[0].receipt_no} via ${mode || 'UPI'} for ${effectiveCourse}.${afterDue > 0 ? ` Remaining balance: ₹${formatINR(afterDue)}.` : ' Full fee cleared!'}`,
         category: 'Fees & Payment',
         related_id: result.rows[0].id,
         entity_type: 'fee',
-        event_key: `stu_payment:${resolvedStudent.student_db_id}:${result.rows[0].receipt_no}`,
+        event_key: `stu_payment:${payStudentDbId}:${result.rows[0].receipt_no}:${Date.now()}`,
         metadata: { receiptNo: result.rows[0].receipt_no, amount: numAmount, remainingDue: afterDue, course: effectiveCourse },
       });
     }
