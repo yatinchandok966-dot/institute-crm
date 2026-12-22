@@ -12,6 +12,7 @@ import {
   UserCog,
   RefreshCw,
   Search,
+  Award,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -31,12 +32,13 @@ function formatDate(d) {
 }
 
 export default function AdminRequestsModule({ currentUser, onRefresh }) {
-  const [activeTab, setActiveTab] = useState('leave'); // leave | transfer | profile
+  const [activeTab, setActiveTab] = useState('leave'); // leave | transfer | profile | certificate
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [leaveRequests, setLeaveRequests] = useState([]);
   const [transferRequests, setTransferRequests] = useState([]);
   const [profileRequests, setProfileRequests] = useState([]);
+  const [certificateRequests, setCertificateRequests] = useState([]);
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState(null); // { type, data }
   const [processingId, setProcessingId] = useState(null);
@@ -52,7 +54,10 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
     setLoading(true);
     setError('');
     try {
-      const res = await apiFetch('/api/trainer/admin/requests');
+      const [res, certRes] = await Promise.all([
+        apiFetch('/api/trainer/admin/requests'),
+        apiFetch('/api/admin-certificates/requests').catch(() => null),
+      ]);
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || `Failed to load requests (HTTP ${res.status})`);
@@ -60,6 +65,13 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
       setLeaveRequests(json.leaveRequests || []);
       setTransferRequests(json.transferRequests || []);
       setProfileRequests(json.profileRequests || []);
+
+      if (certRes && certRes.ok) {
+        const certJson = await certRes.json().catch(() => null);
+        if (certJson?.success) {
+          setCertificateRequests(certJson.data || []);
+        }
+      }
     } catch (err) {
       setError(err.message || 'Unable to load requests.');
     } finally {
@@ -83,6 +95,10 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
     () => profileRequests.filter((r) => r.status === 'Pending').length,
     [profileRequests]
   );
+  const pendingCertificateCount = useMemo(
+    () => certificateRequests.filter((r) => r.status === 'Pending').length,
+    [certificateRequests]
+  );
 
   const filterList = (list, keys) => {
     const q = search.trim().toLowerCase();
@@ -100,6 +116,8 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
           ? `/api/trainer/admin/requests/leave/${id}/${action}`
           : type === 'transfer'
           ? `/api/trainer/admin/requests/batch-transfer/${id}/${action}`
+          : type === 'certificate'
+          ? `/api/admin-certificates/requests/${id}/${action}`
           : `/api/trainer/admin/requests/profile/${id}/${action}`;
 
       const res = await apiFetch(endpoint, {
@@ -128,9 +146,15 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         }
       } else {
         showToast(
-          `${type === 'profile' ? 'Profile request' : type === 'leave' ? 'Leave request' : 'Transfer request'} ${
-            action === 'approve' ? 'approved' : 'rejected'
-          }`,
+          `${
+            type === 'profile'
+              ? 'Profile request'
+              : type === 'leave'
+              ? 'Leave request'
+              : type === 'certificate'
+              ? 'Certificate request'
+              : 'Transfer request'
+          } ${action === 'approve' ? 'approved' : 'rejected'}`,
           'success'
         );
       }
@@ -198,7 +222,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase text-slate-400">Pending Leave Requests</p>
@@ -220,6 +244,13 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
           </div>
           <UserCog className="w-6 h-6 text-indigo-500" />
         </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Pending Certificates</p>
+            <p className="text-2xl font-black text-emerald-600 mt-1">{pendingCertificateCount}</p>
+          </div>
+          <Award className="w-6 h-6 text-emerald-500" />
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
@@ -228,6 +259,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
             { id: 'leave', label: `Leave Requests (${leaveRequests.length})` },
             { id: 'transfer', label: `Batch Transfer (${transferRequests.length})` },
             { id: 'profile', label: `Profile Updates (${profileRequests.length})` },
+            { id: 'certificate', label: `Certificates (${certificateRequests.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -339,6 +371,52 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
                 ))}
                 {transferRequests.length === 0 && (
                   <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No batch transfer requests.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : activeTab === 'certificate' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Course</th>
+                  <th className="px-4 py-3">Certificate Type</th>
+                  <th className="px-4 py-3">Requested</th>
+                  <th className="px-4 py-3">Certificate ID</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filterList(certificateRequests, ['studentName', 'studentCode', 'courseName', 'certificateType', 'certificateCode', 'status']).map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-bold text-slate-900">
+                      {r.studentName}
+                      {r.studentCode && <span className="text-slate-400 font-normal ml-1">({r.studentCode})</span>}
+                    </td>
+                    <td className="px-4 py-3">{r.courseName}</td>
+                    <td className="px-4 py-3">{r.certificateType}</td>
+                    <td className="px-4 py-3">{formatDate(r.createdAt)}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-indigo-700">{r.certificateCode || '—'}</td>
+                    <td className="px-4 py-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_STYLES[r.status] || STATUS_STYLES.Pending}`}>
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        onClick={() => { setViewing({ type: 'certificate', data: r }); setAdminNote(''); }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> View
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {certificateRequests.length === 0 && (
+                  <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No certificate requests.</td></tr>
                 )}
               </tbody>
             </table>
@@ -464,6 +542,23 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
                       </div>
                     ))}
                   </div>
+                </>
+              )}
+              {viewing.type === 'certificate' && (
+                <>
+                  <p><b>Student:</b> {viewing.data.studentName} {viewing.data.studentCode ? `(${viewing.data.studentCode})` : ''}</p>
+                  {viewing.data.studentEmail && <p><b>Email:</b> {viewing.data.studentEmail}</p>}
+                  <p><b>Course:</b> {viewing.data.courseName}</p>
+                  <p><b>Certificate Type:</b> {viewing.data.certificateType}</p>
+                  <p><b>Requested On:</b> {formatDate(viewing.data.createdAt)}</p>
+                  {viewing.data.remarks && <p><b>Student Remarks:</b> {viewing.data.remarks}</p>}
+                  <p><b>Status:</b> {viewing.data.status}</p>
+                  {viewing.data.certificateCode && (
+                    <p><b>Certificate ID:</b> <span className="font-mono text-indigo-700">{viewing.data.certificateCode}</span></p>
+                  )}
+                  {viewing.data.adminResponse && (
+                    <p><b>Admin Response:</b> {viewing.data.adminResponse}</p>
+                  )}
                 </>
               )}
 

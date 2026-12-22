@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, Award } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
@@ -15,6 +15,8 @@ const TOAST_ICON_CONFIG = {
   student_enrolled: { icon: UserPlus, color: 'text-emerald-600 bg-emerald-50' },
   student_dropped: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
   schedule: { icon: Calendar, color: 'text-indigo-600 bg-indigo-50' },
+  certificate_request: { icon: Award, color: 'text-indigo-600 bg-indigo-50' },
+  certificate_status: { icon: Award, color: 'text-emerald-600 bg-emerald-50' },
 };
 
 function playNotificationSound() {
@@ -85,10 +87,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     [dismissToast]
   );
 
-  const isStudent = String(currentUser?.role || '').toLowerCase() === 'student';
-
   const fetchUnread = useCallback(async () => {
-    if (isStudent) return;
     try {
       const res = await apiFetch('/api/notifications?unread=true');
       const data = await res.json();
@@ -120,7 +119,6 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
   }, [enqueueToast, isStudent]);
 
   useEffect(() => {
-    if (isStudent) return;
     fetchUnread();
     const interval = setInterval(fetchUnread, 15000);
     const handleRefreshEvent = () => fetchUnread();

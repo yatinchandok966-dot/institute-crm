@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight, Award } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
@@ -73,6 +73,18 @@ const TYPE_CONFIG = {
     color: 'text-teal-600 bg-teal-50',
     chip: 'bg-teal-100 text-teal-700',
     label: 'Meeting',
+  },
+  certificate_request: {
+    icon: Award,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Certificate',
+  },
+  certificate_status: {
+    icon: Award,
+    color: 'text-emerald-600 bg-emerald-50',
+    chip: 'bg-emerald-100 text-emerald-700',
+    label: 'Certificate',
   },
 };
 

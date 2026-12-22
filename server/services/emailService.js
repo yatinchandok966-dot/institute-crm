@@ -1464,3 +1464,158 @@ export async function sendStudentActivationEmail({
     relatedEntityId: studentId || studentIdCode || toEmail,
   });
 }
+
+/**
+ * Notify Admin/Director via Brevo when a student submits a certificate request.
+ */
+export async function sendCertificateRequestAdminEmail({
+  toEmail,
+  toName = 'Administrator',
+  studentName,
+  studentCode,
+  studentEmail,
+  courseName,
+  certificateType,
+  remarks,
+  requestId,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { ok: false, skipped: true, reason: 'Invalid admin email' };
+  }
+
+  const safeStudent = String(studentName || 'Student').trim();
+  const safeCourse = String(courseName || 'Course').trim();
+  const safeType = String(certificateType || 'Course Completion').trim();
+  const subject = `New Certificate Request: ${safeStudent} (${safeCourse})`;
+
+  const textLines = [
+    `Hello ${toName},`,
+    '',
+    `${safeStudent}${studentCode ? ` (${studentCode})` : ''} has submitted a certificate request.`,
+    `Course: ${safeCourse}`,
+    `Certificate Type: ${safeType}`,
+    studentEmail ? `Student Email: ${studentEmail}` : null,
+    remarks ? `Remarks: ${remarks}` : null,
+    '',
+    'Please review and approve or reject this request in EduPulse CRM (Requests & Approvals -> Certificates).',
+  ].filter(Boolean);
+
+  const details = [
+    { label: 'Student', value: `${safeStudent}${studentCode ? ` (${studentCode})` : ''}` },
+    studentEmail ? { label: 'Email', value: studentEmail } : null,
+    { label: 'Course', value: safeCourse },
+    { label: 'Certificate Type', value: safeType },
+    remarks ? { label: 'Student Remarks', value: remarks } : null,
+  ].filter(Boolean);
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(toName)}</strong>,</p>
+    <p>A student has submitted a new certificate request for review:</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+    <p style="font-size:13px;color:#475569;">Open <strong>Requests &amp; Approvals → Certificates</strong> in EduPulse CRM to approve or reject this request.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName,
+    subject,
+    textContent: textLines.join('\n'),
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Certificate Request',
+      bodyHtml,
+    }),
+    emailType: 'certificate_request_admin',
+    relatedEntityType: 'certificate_request',
+    relatedEntityId: requestId || safeStudent,
+  });
+}
+
+/**
+ * Notify Student via Brevo when their certificate request is approved or rejected.
+ */
+export async function sendCertificateStatusStudentEmail({
+  toEmail,
+  studentName,
+  courseName,
+  certificateType,
+  status,
+  certificateCode,
+  issueDate,
+  adminResponse,
+  requestId,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { ok: false, skipped: true, reason: 'Invalid student email' };
+  }
+
+  const safeStudent = String(studentName || 'Student').trim();
+  const safeCourse = String(courseName || 'Course').trim();
+  const safeType = String(certificateType || 'Course Completion').trim();
+  const isApproved = String(status || '').toLowerCase() === 'approved';
+  const subject = isApproved
+    ? `Certificate Issued: ${safeCourse} (${certificateCode || 'Approved'})`
+    : `Certificate Request Update: ${safeCourse} (${status})`;
+
+  const textLines = [
+    `Hello ${safeStudent},`,
+    '',
+    isApproved
+      ? `Great news! Your ${safeType} certificate request for "${safeCourse}" has been approved and issued.`
+      : `Your ${safeType} certificate request for "${safeCourse}" has been ${status}.`,
+    certificateCode ? `Certificate ID: ${certificateCode}` : null,
+    issueDate ? `Issue Date: ${issueDate}` : null,
+    adminResponse ? `Admin Remarks: ${adminResponse}` : null,
+    '',
+    isApproved
+      ? 'You can view and download your certificate PDF anytime from the Certifications section in your EduPulse Student Portal.'
+      : 'If you have questions, please reach out to administration via Requests & Responses in your Student Portal.',
+  ].filter(Boolean);
+
+  const details = [
+    { label: 'Course', value: safeCourse },
+    { label: 'Certificate Type', value: safeType },
+    { label: 'Status', value: status },
+    certificateCode ? { label: 'Certificate ID', value: certificateCode } : null,
+    issueDate ? { label: 'Issue Date', value: issueDate } : null,
+    adminResponse ? { label: 'Admin Response', value: adminResponse } : null,
+  ].filter(Boolean);
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeStudent)}</strong>,</p>
+    <p>${
+      isApproved
+        ? `Great news! Your <strong>${escapeHtml(safeType)}</strong> certificate request for <strong>${escapeHtml(safeCourse)}</strong> has been <strong>Approved</strong> and issued.`
+        : `Your <strong>${escapeHtml(safeType)}</strong> certificate request for <strong>${escapeHtml(safeCourse)}</strong> has been <strong>${escapeHtml(status)}</strong>.`
+    }</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+    <p style="font-size:13px;color:#475569;">${
+      isApproved
+        ? 'Log in to your <strong>EduPulse Student Portal → Certifications</strong> to view and download your certificate PDF.'
+        : 'You can check the full request history inside <strong>EduPulse Student Portal → Certifications</strong>.'
+    }</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeStudent,
+    subject,
+    textContent: textLines.join('\n'),
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: isApproved ? 'Certificate Approved & Issued' : 'Certificate Request Update',
+      bodyHtml,
+    }),
+    emailType: 'certificate_status_student',
+    relatedEntityType: 'certificate_request',
+    relatedEntityId: requestId || certificateCode || toEmail,
+  });
+}

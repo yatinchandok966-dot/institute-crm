@@ -5,7 +5,15 @@ import { requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { getStudentActivityTimeline } from '../services/enrollmentService.js';
 import { ensureStudentAuthTables } from '../utils/studentAuthTables.js';
-import { computeNextInstallmentDueInfo, addMonthsToYMD, toISTDateStr, getTodayISTDateStr } from '../notificationHelper.js';
+import {
+  computeNextInstallmentDueInfo,
+  addMonthsToYMD,
+  toISTDateStr,
+  getTodayISTDateStr,
+  createNotification,
+} from '../notificationHelper.js';
+import { ensureCertificationTables } from '../utils/certificationTables.js';
+import { sendCertificateRequestAdminEmail } from '../services/emailService.js';
 import {
   formatDateOnly,
   addDaysToYMD,
@@ -948,6 +956,361 @@ router.get('/timetable', async (req, res) => {
   } catch (err) {
     console.error('Get student timetable error:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to load student timetable' });
+  }
+});
+
+const certificateRequestSchema = z.object({
+  enrollmentId: z.coerce.number().int().positive().optional().nullable(),
+  courseId: z.coerce.number().int().positive().optional().nullable(),
+  courseName: z.string().trim().min(2, 'Course name is required').max(255),
+  certificateType: z
+    .string()
+    .trim()
+    .min(2, 'Certificate type is required')
+    .max(100)
+    .default('Course Completion'),
+  remarks: z.string().trim().max(1000).optional().nullable(),
+});
+
+// GET /api/student/certifications
+router.get('/certifications', async (req, res) => {
+  try {
+    await ensureCertificationTables();
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Student record not linked to this account' });
+    }
+
+    const payload = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const studentRes = await client.query(
+        `SELECT id, student_id, name, email, phone, status, admission_date
+         FROM students
+         WHERE id = $1
+         LIMIT 1`,
+        [studentDbId]
+      );
+      if (!studentRes.rows.length) return null;
+      const student = studentRes.rows[0];
+
+      const enrollRes = await client.query(
+        `SELECT
+           e.id AS enrollment_id,
+           e.course_id,
+           e.batch_id,
+           e.enrollment_date,
+           e.lifecycle_status,
+           COALESCE(c.name, a.course, 'Course') AS course_name,
+           c.code AS course_code,
+           b.name AS batch_name,
+           b.batch_code,
+           b.status AS batch_status,
+           b.end_date AS batch_end_date
+         FROM enrollments e
+         LEFT JOIN courses c ON c.id = e.course_id
+         LEFT JOIN batches b ON b.id = e.batch_id
+         LEFT JOIN LATERAL (
+           SELECT course FROM admissions WHERE student_id = e.student_id ORDER BY id DESC LIMIT 1
+         ) a ON TRUE
+         WHERE e.student_id = $1
+         ORDER BY e.enrollment_date DESC NULLS LAST, e.id DESC`,
+        [studentDbId]
+      );
+
+      const coursesList = enrollRes.rows.map((r) => {
+        const isCompleted =
+          String(r.lifecycle_status || '').toLowerCase() === 'completed' ||
+          String(r.batch_status || '').toLowerCase() === 'completed';
+        return {
+          enrollmentId: r.enrollment_id,
+          courseId: r.course_id,
+          courseName: r.course_name,
+          courseCode: r.course_code || null,
+          batchId: r.batch_id,
+          batchName: r.batch_name || null,
+          batchCode: r.batch_code || null,
+          enrollmentStatus: r.lifecycle_status || 'Active',
+          batchStatus: r.batch_status || null,
+          batchEndDate: r.batch_end_date ? formatDateOnly(r.batch_end_date) : null,
+          isCompleted,
+        };
+      });
+
+      const completedCourses = coursesList.filter((c) => c.isCompleted);
+
+      const certsRes = await client.query(
+        `SELECT
+           sc.id,
+           sc.student_id,
+           sc.enrollment_id,
+           sc.course_id,
+           sc.course_name,
+           sc.certificate_code,
+           sc.certificate_type,
+           sc.status,
+           sc.issue_date,
+           sc.remarks,
+           sc.created_at,
+           u.name AS issued_by_name
+         FROM student_certificates sc
+         LEFT JOIN crm_users u ON u.id = sc.issued_by
+         WHERE sc.student_id = $1
+         ORDER BY sc.issue_date DESC, sc.id DESC`,
+        [studentDbId]
+      );
+
+      const reqsRes = await client.query(
+        `SELECT
+           r.id,
+           r.student_id,
+           r.enrollment_id,
+           r.course_id,
+           r.course_name,
+           r.certificate_type,
+           r.remarks,
+           r.status,
+           r.admin_response,
+           r.reviewed_at,
+           r.certificate_id,
+           r.created_at,
+           sc.certificate_code,
+           sc.issue_date AS certificate_issue_date,
+           u.name AS reviewed_by_name
+         FROM student_certificate_requests r
+         LEFT JOIN student_certificates sc ON sc.id = r.certificate_id
+         LEFT JOIN crm_users u ON u.id = r.reviewed_by
+         WHERE r.student_id = $1
+         ORDER BY r.created_at DESC, r.id DESC`,
+        [studentDbId]
+      );
+
+      return {
+        student: {
+          id: student.id,
+          studentCode: student.student_id,
+          name: student.name,
+          email: student.email,
+        },
+        certificates: certsRes.rows.map((c) => ({
+          id: c.id,
+          enrollmentId: c.enrollment_id,
+          courseId: c.course_id,
+          courseName: c.course_name,
+          certificateCode: c.certificate_code,
+          certificateType: c.certificate_type,
+          status: c.status,
+          issueDate: c.issue_date ? formatDateOnly(c.issue_date) : null,
+          remarks: c.remarks || null,
+          issuedByName: c.issued_by_name || 'EduPulse Administration',
+          createdAt: c.created_at,
+        })),
+        requests: reqsRes.rows.map((r) => ({
+          id: r.id,
+          enrollmentId: r.enrollment_id,
+          courseId: r.course_id,
+          courseName: r.course_name,
+          certificateType: r.certificate_type,
+          remarks: r.remarks || '',
+          status: r.status,
+          adminResponse: r.admin_response || '',
+          reviewedByName: r.reviewed_by_name || null,
+          reviewedAt: r.reviewed_at || null,
+          certificateId: r.certificate_id || null,
+          certificateCode: r.certificate_code || null,
+          certificateIssueDate: r.certificate_issue_date ? formatDateOnly(r.certificate_issue_date) : null,
+          createdAt: r.created_at,
+        })),
+        completedCourses,
+        enrolledCourses: coursesList,
+      };
+    });
+
+    if (!payload) {
+      return res.status(404).json({ success: false, error: 'Student record not found' });
+    }
+
+    return res.json({ success: true, data: payload });
+  } catch (err) {
+    console.error('Get student certifications error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load student certifications' });
+  }
+});
+
+// POST /api/student/certifications/requests
+router.post('/certifications/requests', validateBody(certificateRequestSchema), async (req, res) => {
+  try {
+    await ensureCertificationTables();
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Student record not found' });
+    }
+
+    const { enrollmentId, courseId, courseName, certificateType, remarks } = req.body;
+
+    const result = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const studentRes = await client.query(
+        `SELECT id, student_id, name, email FROM students WHERE id = $1 LIMIT 1`,
+        [studentDbId]
+      );
+      if (!studentRes.rows.length) {
+        return { errorStatus: 404, error: 'Student record not found' };
+      }
+      const student = studentRes.rows[0];
+
+      let resolvedEnrollmentId = enrollmentId || null;
+      let resolvedCourseId = courseId || null;
+      let resolvedCourseName = courseName;
+
+      if (resolvedEnrollmentId) {
+        const enrRes = await client.query(
+          `SELECT e.id, e.course_id, e.lifecycle_status, c.name AS course_name, b.status AS batch_status
+           FROM enrollments e
+           LEFT JOIN courses c ON c.id = e.course_id
+           LEFT JOIN batches b ON b.id = e.batch_id
+           WHERE e.id = $1 AND e.student_id = $2
+           LIMIT 1`,
+          [resolvedEnrollmentId, studentDbId]
+        );
+        if (!enrRes.rows.length) {
+          return { errorStatus: 403, error: 'Enrollment does not belong to this student' };
+        }
+        const enr = enrRes.rows[0];
+        const isCompleted =
+          String(enr.lifecycle_status || '').toLowerCase() === 'completed' ||
+          String(enr.batch_status || '').toLowerCase() === 'completed';
+        if (!isCompleted) {
+          return { errorStatus: 400, error: 'Certificates can only be requested for completed courses' };
+        }
+        resolvedCourseId = enr.course_id || resolvedCourseId;
+        resolvedCourseName = enr.course_name || resolvedCourseName;
+      } else {
+        // Verify student has at least one completed enrollment matching courseName
+        const completedCheck = await client.query(
+          `SELECT e.id, e.course_id, c.name AS course_name
+           FROM enrollments e
+           LEFT JOIN courses c ON c.id = e.course_id
+           LEFT JOIN batches b ON b.id = e.batch_id
+           WHERE e.student_id = $1
+             AND (LOWER(COALESCE(e.lifecycle_status, '')) = 'completed' OR LOWER(COALESCE(b.status, '')) = 'completed')
+             AND LOWER(COALESCE(c.name, '')) = LOWER($2)
+           LIMIT 1`,
+          [studentDbId, courseName]
+        );
+        if (!completedCheck.rows.length) {
+          return { errorStatus: 400, error: 'Certificates can only be requested for completed courses' };
+        }
+        resolvedEnrollmentId = completedCheck.rows[0].id;
+        resolvedCourseId = completedCheck.rows[0].course_id || resolvedCourseId;
+        resolvedCourseName = completedCheck.rows[0].course_name || resolvedCourseName;
+      }
+
+      const dupCheck = await client.query(
+        `SELECT id FROM student_certificate_requests
+         WHERE student_id = $1
+           AND LOWER(course_name) = LOWER($2)
+           AND LOWER(certificate_type) = LOWER($3)
+           AND status = 'Pending'
+         LIMIT 1`,
+        [studentDbId, resolvedCourseName, certificateType]
+      );
+      if (dupCheck.rows.length) {
+        return {
+          errorStatus: 409,
+          error: 'A pending certificate request for this course and certificate type already exists',
+        };
+      }
+
+      const insertRes = await client.query(
+        `INSERT INTO student_certificate_requests
+           (student_id, enrollment_id, course_id, course_name, certificate_type, remarks, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'Pending')
+         RETURNING *`,
+        [studentDbId, resolvedEnrollmentId, resolvedCourseId, resolvedCourseName, certificateType, remarks || null]
+      );
+
+      const directorsRes = await client.query(
+        `SELECT email, name FROM crm_users WHERE role = 'director' AND is_active = true`
+      );
+
+      return {
+        student,
+        request: insertRes.rows[0],
+        directors: directorsRes.rows,
+      };
+    });
+
+    if (result.error) {
+      return res.status(result.errorStatus || 400).json({ success: false, error: result.error });
+    }
+
+    const { student, request: createdReq, directors } = result;
+
+    // In-app notification for Admin
+    await createNotification({
+      type: 'certificate_request',
+      title: `Certificate Request: ${student.name}`,
+      description: `${student.name}${student.student_id ? ` (${student.student_id})` : ''} requested a ${createdReq.certificate_type} certificate for ${createdReq.course_name}.`,
+      category: 'certificate',
+      related_id: createdReq.id,
+      entity_type: 'certificate_request',
+      event_key: `cert_req_${createdReq.id}`,
+      metadata: {
+        targetRole: 'admin',
+        studentId: studentDbId,
+        studentCode: student.student_id,
+        requestId: createdReq.id,
+        courseName: createdReq.course_name,
+        certificateType: createdReq.certificate_type,
+      },
+    });
+
+    // Email notification to Admin/Directors via Brevo
+    const recipientMap = new Map();
+    for (const d of directors) {
+      const em = String(d.email || '').trim().toLowerCase();
+      if (em) recipientMap.set(em, d.name || 'Director');
+    }
+    if (process.env.ADMIN_EMAIL) {
+      const adminEm = String(process.env.ADMIN_EMAIL).trim().toLowerCase();
+      if (adminEm && !recipientMap.has(adminEm)) {
+        recipientMap.set(adminEm, 'Administrator');
+      }
+    }
+
+    if (recipientMap.size > 0) {
+      Promise.allSettled(
+        Array.from(recipientMap.entries()).map(([toEmail, toName]) =>
+          sendCertificateRequestAdminEmail({
+            toEmail,
+            toName,
+            studentName: student.name,
+            studentCode: student.student_id,
+            studentEmail: student.email,
+            courseName: createdReq.course_name,
+            certificateType: createdReq.certificate_type,
+            remarks: createdReq.remarks,
+            requestId: createdReq.id,
+          })
+        )
+      ).catch((emailErr) => console.warn('Certificate admin email error:', emailErr.message));
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        id: createdReq.id,
+        enrollmentId: createdReq.enrollment_id,
+        courseId: createdReq.course_id,
+        courseName: createdReq.course_name,
+        certificateType: createdReq.certificate_type,
+        remarks: createdReq.remarks || '',
+        status: createdReq.status,
+        adminResponse: createdReq.admin_response || '',
+        createdAt: createdReq.created_at,
+      },
+    });
+  } catch (err) {
+    console.error('Create certificate request error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to submit certificate request' });
   }
 });
 

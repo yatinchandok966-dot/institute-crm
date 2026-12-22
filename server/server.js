@@ -16,6 +16,7 @@ import demosRouter from './routes/demos.js';
 import demoClassesRouter from './routes/demoClasses.js';
 import trainerScheduleRouter from './routes/trainerSchedule.js';
 import studentPortalRouter from './routes/studentPortal.js';
+import adminCertificatesRouter from './routes/adminCertificates.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
@@ -196,7 +197,10 @@ app.use('/api', (req, res, next) => {
     apiLimiter(req, res, () =>
       requireCsrf(req, res, () => {
         if (reqPath.startsWith('/notifications')) {
-          return requireRole('director', 'counselor', 'trainer')(req, res, next);
+          return requireRole('director', 'counselor', 'trainer', 'student')(req, res, next);
+        }
+        if (reqPath.startsWith('/admin-certificates')) {
+          return requireRole('director', 'counselor')(req, res, next);
         }
         if (reqPath.startsWith('/demo-classes')) {
           if (method === 'DELETE') return requireRole('director')(req, res, next);
@@ -244,6 +248,7 @@ app.use('/api/demos', demosRouter);
 app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api/trainer', trainerScheduleRouter);
 app.use('/api/student', studentPortalRouter);
+app.use('/api/admin-certificates', adminCertificatesRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
 let whatsappModuleCache = null;
@@ -4873,7 +4878,8 @@ app.get('/api/notifications', async (req, res) => {
       await pool.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS target_user_id INTEGER');
     } catch {}
     const isTrainerRole = String(req.user?.role || '').toLowerCase() === 'trainer';
-    if (!isTrainerRole) {
+    const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
+    if (!isTrainerRole && !isStudentRole) {
       await syncDueAndOverdueNotifications(sync === 'true');
     }
 
@@ -4889,9 +4895,12 @@ app.get('/api/notifications', async (req, res) => {
       } else {
         roleScopeSql = ` AND target_user_id = $1`;
       }
+    } else if (isStudentRole) {
+      baseVals.push(req.user.id);
+      roleScopeSql = ` AND target_user_id = $1`;
     } else {
       baseVals.push(req.user.id);
-      roleScopeSql = ` AND (target_user_id IS NULL OR target_user_id = $1) AND COALESCE(metadata->>'targetRole', '') <> 'trainer'`;
+      roleScopeSql = ` AND (target_user_id IS NULL OR target_user_id = $1) AND COALESCE(metadata->>'targetRole', '') NOT IN ('trainer', 'student')`;
     }
 
     let sql = `SELECT * FROM notifications WHERE COALESCE(deleted, FALSE) = FALSE${roleScopeSql}`;
@@ -4923,6 +4932,15 @@ app.get('/api/notifications', async (req, res) => {
 
 app.patch('/api/notifications/read-all', async (req, res) => {
   try {
+    const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
+    if (isStudentRole) {
+      await ensureNotificationsTable();
+      const { rows } = await pool.query(
+        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE target_user_id = $1 AND read_at IS NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
+        [req.user.id]
+      );
+      return res.json({ success: true, notifications: rows });
+    }
     const updated = await markAllAsRead();
     res.json({ success: true, notifications: updated });
   } catch (err) {
@@ -4933,6 +4951,18 @@ app.patch('/api/notifications/read-all', async (req, res) => {
 
 app.patch('/api/notifications/:id/read', async (req, res) => {
   try {
+    const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
+    if (isStudentRole) {
+      await ensureNotificationsTable();
+      const { rows } = await pool.query(
+        `UPDATE notifications SET read_at = COALESCE(read_at, now()) WHERE id = $1 AND target_user_id = $2 RETURNING *`,
+        [req.params.id, req.user.id]
+      );
+      if (!rows[0]) {
+        return res.status(404).json({ success: false, message: 'Notification not found' });
+      }
+      return res.json({ success: true, notification: rows[0] });
+    }
     const updated = await markAsRead(req.params.id);
     if (!updated) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
@@ -4946,6 +4976,15 @@ app.patch('/api/notifications/:id/read', async (req, res) => {
 
 app.delete('/api/notifications/read', async (req, res) => {
   try {
+    const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
+    if (isStudentRole) {
+      await ensureNotificationsTable();
+      const { rows } = await pool.query(
+        `UPDATE notifications SET deleted = TRUE WHERE target_user_id = $1 AND read_at IS NOT NULL AND COALESCE(deleted, FALSE) = FALSE RETURNING *`,
+        [req.user.id]
+      );
+      return res.json({ success: true, deletedCount: rows.length });
+    }
     const cleared = await clearReadNotifications();
     res.json({ success: true, deletedCount: cleared.length });
   } catch (err) {
@@ -4956,6 +4995,18 @@ app.delete('/api/notifications/read', async (req, res) => {
 
 app.delete('/api/notifications/:id', async (req, res) => {
   try {
+    const isStudentRole = String(req.user?.role || '').toLowerCase() === 'student';
+    if (isStudentRole) {
+      await ensureNotificationsTable();
+      const { rows } = await pool.query(
+        `UPDATE notifications SET deleted = TRUE WHERE id = $1 AND target_user_id = $2 RETURNING *`,
+        [req.params.id, req.user.id]
+      );
+      if (!rows[0]) {
+        return res.status(404).json({ success: false, message: 'Notification not found' });
+      }
+      return res.json({ success: true, notification: rows[0] });
+    }
     const deleted = await deleteNotification(req.params.id);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Notification not found' });

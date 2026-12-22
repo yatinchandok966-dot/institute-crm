@@ -17,6 +17,11 @@ const TRAINER_FILTERS = [
   { key: 'batches', label: 'Batches/Courses', icon: Layers },
 ];
 
+const STUDENT_FILTERS = [
+  { key: 'unread', label: 'Unread', icon: Bell },
+  { key: 'read', label: 'Read', icon: CheckCheck },
+];
+
 export default function NotificationSidebar({
   onClose,
   refreshUnread,
@@ -26,8 +31,10 @@ export default function NotificationSidebar({
   onClearHighlight,
   currentUser,
 }) {
-  const isTrainer = String(currentUser?.role || '').toLowerCase() === 'trainer';
-  const FILTERS = isTrainer ? TRAINER_FILTERS : ADMIN_FILTERS;
+  const roleLower = String(currentUser?.role || '').toLowerCase();
+  const isTrainer = roleLower === 'trainer';
+  const isStudent = roleLower === 'student';
+  const FILTERS = isTrainer ? TRAINER_FILTERS : isStudent ? STUDENT_FILTERS : ADMIN_FILTERS;
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('unread');
   const [loading, setLoading] = useState(true);

@@ -1846,6 +1846,12 @@ export default function App() {
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
 
+    if (entityType === 'certificate_request' || nType === 'certificate_request' || nType === 'certificate_status') {
+      const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+      handleTabChange(isStudentUser ? 'student-certifications' : 'requests');
+      return;
+    }
+
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
       handleTabChange(isTrainerUser ? 'batches' : 'courses');
