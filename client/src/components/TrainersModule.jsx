@@ -1093,7 +1093,7 @@ export default function TrainersModule({
       )}
 
       {/* 8. Delete Confirmation Modal */}
-      {deleteConfirmationTrainer && (
+      {deleteConfirmationTrainer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-100">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-sm w-full p-6 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto shadow-2xs">
@@ -1122,7 +1122,8 @@ export default function TrainersModule({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

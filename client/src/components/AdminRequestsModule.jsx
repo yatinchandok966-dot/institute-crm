@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarDays,
   Clock,
@@ -568,7 +569,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         )}
       </div>
 
-      {viewing && (
+      {viewing && createPortal(
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
@@ -790,7 +791,8 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

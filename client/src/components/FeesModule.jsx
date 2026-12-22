@@ -1,6 +1,7 @@
 // FeesModule.jsx
 
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { CreditCard, Search, Plus, Printer, AlertCircle, Eye, X, FileText, CheckCircle2 } from 'lucide-react';
 
 export default function FeesModule({ feeTransactions, financialAdjustments = [], stats, students, currentUser = null, onOpenPayment, onOpenReceipt, focusedRecord = null }) {
@@ -295,7 +296,7 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
       </div>
 
       {/* Student Fee Details Modal */}
-      {selectedStudentForDetails && (
+      {selectedStudentForDetails && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl max-w-2xl w-full border border-slate-200 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
             {/* Modal Header */}
@@ -499,7 +500,8 @@ export default function FeesModule({ feeTransactions, financialAdjustments = [],
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

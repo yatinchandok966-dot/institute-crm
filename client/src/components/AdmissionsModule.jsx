@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { formatWhatsAppPhone } from '../utils/phone';
 import {
   UserCheck,
@@ -372,7 +373,7 @@ export default function AdmissionsModule({
       </div>
 
       {/* Delete Confirmation Modal */}
-      {admissionToDelete && (
+      {admissionToDelete && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-150">
             <div className="p-6 text-center">
@@ -411,7 +412,8 @@ export default function AdmissionsModule({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       {isDirector && (
         <DropCourseModal
