@@ -440,6 +440,27 @@ router.get('/fees', async (req, res) => {
       const student = stuRes.rows[0];
       if (!student) return null;
 
+      const colsRes = await client.query(
+        `SELECT table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name IN ('enrollments', 'fee_payments', 'admissions')`
+      );
+      const hasCol = (tbl, col) =>
+        colsRes.rows.some((r) => r.table_name === tbl && r.column_name === col);
+
+      const hasLifecycle = hasCol('enrollments', 'lifecycle_status');
+      const hasAdmissionId = hasCol('enrollments', 'admission_id');
+      const hasFeesPaid = hasCol('fee_payments', 'fees_paid');
+      const hasTotalFees = hasCol('fee_payments', 'total_fees');
+      const hasRemainingFees = hasCol('fee_payments', 'remaining_fees');
+      const hasCourseSnapshot = hasCol('fee_payments', 'course_snapshot');
+      const hasStuSnapshot = hasCol('fee_payments', 'student_id_code_snapshot');
+
+      const admJoinCond = hasAdmissionId
+        ? `(a.id = e.admission_id OR (a.admission_no IS NOT NULL AND a.admission_no = $2))`
+        : `(a.admission_no IS NOT NULL AND a.admission_no = $2)`;
+
       const enrRes = await client.query(
         `SELECT
            e.id AS enrollment_id,
@@ -448,7 +469,7 @@ router.get('/fees', async (req, res) => {
            e.paid_fee,
            e.due_fee,
            TO_CHAR(e.enrollment_date, 'YYYY-MM-DD') AS enrollment_date,
-           COALESCE(e.lifecycle_status, e.status, 'Active') AS lifecycle_status,
+           ${hasLifecycle ? `COALESCE(e.lifecycle_status, e.status, 'Active')` : `COALESCE(e.status, 'Active')`} AS lifecycle_status,
            c.name AS course_name,
            c.code AS course_code,
            b.batch_name,
@@ -459,37 +480,79 @@ router.get('/fees', async (req, res) => {
          FROM enrollments e
          LEFT JOIN courses c ON e.course_id = c.id
          LEFT JOIN batches b ON e.batch_id = b.id
-         LEFT JOIN admissions a ON (a.id = e.admission_id OR (a.admission_no IS NOT NULL AND a.admission_no = $2))
+         LEFT JOIN LATERAL (
+           SELECT payment_plan, discount_reason, admission_date, admission_fee_paid
+           FROM admissions a
+           WHERE ${admJoinCond}
+           ORDER BY id DESC
+           LIMIT 1
+         ) a ON true
          WHERE e.student_id = $1 AND e.deleted_at IS NULL
          ORDER BY e.enrollment_date DESC NULLS LAST, e.id DESC`,
         [studentDbId, student.admissionNo || null]
       );
 
-      const enrollments = enrRes.rows || [];
+      let enrollments = enrRes.rows || [];
+      if (enrollments.length === 0 && student.admissionNo) {
+        const admFallbackRes = await client.query(
+          `SELECT
+             NULL::int AS enrollment_id,
+             COALESCE(total_course_fee, 0) AS total_fee,
+             COALESCE(discount, 0) AS discount,
+             COALESCE(admission_fee_paid, 0) AS paid_fee,
+             COALESCE(fee_due, 0) AS due_fee,
+             TO_CHAR(admission_date, 'YYYY-MM-DD') AS enrollment_date,
+             COALESCE(status, 'Active') AS lifecycle_status,
+             course AS course_name,
+             NULL::text AS course_code,
+             batch AS batch_name,
+             payment_plan,
+             discount_reason,
+             TO_CHAR(admission_date, 'YYYY-MM-DD') AS admission_date,
+             admission_fee_paid
+           FROM admissions
+           WHERE admission_no = $1
+           ORDER BY id DESC
+           LIMIT 1`,
+          [student.admissionNo]
+        );
+        enrollments = admFallbackRes.rows || [];
+      }
+
       const enrollmentIds = enrollments.map((e) => e.enrollment_id).filter(Boolean);
 
       let payments = [];
-      if (enrollmentIds.length > 0 || student.studentId) {
+      if (enrollmentIds.length > 0 || (hasStuSnapshot && student.studentId)) {
+        const paidExpr = hasFeesPaid ? 'f.fees_paid' : 'f.amount';
+        const totalExpr = hasTotalFees ? 'f.total_fees' : 'NULL::numeric';
+        const remExpr = hasRemainingFees ? 'f.remaining_fees' : 'NULL::numeric';
+        const courseExpr = hasCourseSnapshot
+          ? 'COALESCE(c.name, f.course_snapshot)'
+          : 'c.name';
+        const whereClause = hasStuSnapshot
+          ? `(CARDINALITY($1::int[]) > 0 AND f.enrollment_id = ANY($1::int[])) OR ($2::text <> '' AND f.student_id_code_snapshot = $2)`
+          : `(CARDINALITY($1::int[]) > 0 AND f.enrollment_id = ANY($1::int[]))`;
+        const queryParams = hasStuSnapshot ? [enrollmentIds, student.studentId || ''] : [enrollmentIds];
+
         const payRes = await client.query(
           `SELECT
              f.id,
              f.enrollment_id,
              f.receipt_no,
-             f.fees_paid,
-             f.total_fees,
-             f.remaining_fees,
+             ${paidExpr} AS fees_paid,
+             ${totalExpr} AS total_fees,
+             ${remExpr} AS remaining_fees,
              f.payment_mode,
              f.payment_date,
              f.received_by,
              f.notes,
-             COALESCE(c.name, f.course_snapshot) AS course_name
+             ${courseExpr} AS course_name
            FROM fee_payments f
            LEFT JOIN enrollments e ON f.enrollment_id = e.id
            LEFT JOIN courses c ON e.course_id = c.id
-           WHERE (CARDINALITY($1::int[]) > 0 AND f.enrollment_id = ANY($1::int[]))
-              OR ($2::text <> '' AND f.student_id_code_snapshot = $2)
+           WHERE ${whereClause}
            ORDER BY f.payment_date DESC NULLS LAST, f.id DESC`,
-          [enrollmentIds, student.studentId || '']
+          queryParams
         );
         payments = payRes.rows || [];
       }
