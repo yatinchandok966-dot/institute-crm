@@ -648,6 +648,10 @@ export default function LoginPage({ onLoginSuccess }) {
                     if (typeof window !== 'undefined') {
                       const url = new URL(window.location.href);
                       url.searchParams.delete('resetToken');
+                      url.searchParams.delete('token');
+                      if (url.pathname.replace(/\/+$/, '') === '/reset-password') {
+                        url.pathname = '/';
+                      }
                       window.history.replaceState({}, '', url);
                     }
                     setResetToken('');
@@ -669,6 +673,10 @@ export default function LoginPage({ onLoginSuccess }) {
                     if (typeof window !== 'undefined') {
                       const url = new URL(window.location.href);
                       url.searchParams.delete('resetToken');
+                      url.searchParams.delete('token');
+                      if (url.pathname.replace(/\/+$/, '') === '/reset-password') {
+                        url.pathname = '/';
+                      }
                       window.history.replaceState({}, '', url);
                     }
                     setError('');
