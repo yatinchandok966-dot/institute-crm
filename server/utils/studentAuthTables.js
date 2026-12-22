@@ -58,6 +58,22 @@ export async function ensureStudentAuthTables() {
 
   ensurePromise = (async () => {
     try {
+      const checkRes = await pool.query(`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'crm_users' AND column_name = 'student_id'
+          ) AS has_student_id,
+          EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = 'student_activation_tokens'
+          ) AS has_tokens_table
+      `);
+      if (checkRes.rows[0]?.has_student_id && checkRes.rows[0]?.has_tokens_table) {
+        studentAuthEnsured = true;
+        return true;
+      }
+
       await pool.query(STUDENT_AUTH_TABLES_SQL);
       await pool
         .query(`
