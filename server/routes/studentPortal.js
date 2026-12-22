@@ -6,6 +6,13 @@ import { validateBody } from '../middleware/validate.js';
 import { getStudentActivityTimeline } from '../services/enrollmentService.js';
 import { ensureStudentAuthTables } from '../utils/studentAuthTables.js';
 import { computeNextInstallmentDueInfo, addMonthsToYMD, toISTDateStr, getTodayISTDateStr } from '../notificationHelper.js';
+import {
+  formatDateOnly,
+  addDaysToYMD,
+  isWorkingDayYMD,
+  getWeekBoundsYMD,
+  parseTimeSlotMinutes,
+} from '../utils/scheduleTables.js';
 
 const router = express.Router();
 
@@ -678,6 +685,269 @@ router.get('/fees', async (req, res) => {
   } catch (err) {
     console.error('Get student fees error:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to load student fees and payments' });
+  }
+});
+
+function splitTimeRange(timeSlot = '') {
+  const str = String(timeSlot || '').trim();
+  if (!str) return { startTime: 'TBD', endTime: 'TBD' };
+  const parts = str.split(/\s*[-–]\s*/);
+  if (parts.length >= 2) {
+    return {
+      startTime: parts[0].trim(),
+      endTime: parts.slice(1).join(' - ').trim(),
+    };
+  }
+  return { startTime: str, endTime: '—' };
+}
+
+function buildStudentBatchSessions(batch, rangeStart, rangeEnd, todayYmd) {
+  const results = [];
+  if (!batch || !rangeStart || !rangeEnd) return results;
+
+  const batchStatus = String(batch.status || 'Ongoing').toLowerCase();
+  if (batchStatus === 'cancelled') return results;
+
+  const batchStart = batch.startDate || rangeStart;
+  const effectiveStart = batchStart > rangeStart ? batchStart : rangeStart;
+  const effectiveEnd = batch.endDate && batch.endDate < rangeEnd ? batch.endDate : rangeEnd;
+
+  const rescheduledList = Array.isArray(batch.rescheduledSessions) ? batch.rescheduledSessions : [];
+  const rescheduledByDate = new Map();
+  rescheduledList.forEach((entry) => {
+    if (entry?.originalDate) {
+      rescheduledByDate.set(String(entry.originalDate).slice(0, 10), entry);
+    }
+  });
+
+  const seenDates = new Set();
+
+  if (effectiveStart <= effectiveEnd) {
+    let cursor = effectiveStart;
+    let guard = 0;
+    while (cursor <= effectiveEnd && guard < 120) {
+      const resched = rescheduledByDate.get(cursor);
+      const working = isWorkingDayYMD(cursor, batch.workingDays);
+      if (working || resched) {
+        seenDates.add(cursor);
+        const isCancelled = Boolean(resched?.isCancelled);
+        const isRescheduled = Boolean(resched) && !isCancelled;
+        const timeSlot = resched?.newTime || batch.timing || '09:00 AM - 11:30 AM';
+        const { startTime, endTime } = splitTimeRange(timeSlot);
+        const roomOrLink = resched?.newRoom || batch.room || (String(batch.mode).toLowerCase() === 'online' ? 'Online Meeting' : 'Lab 1');
+        const status = isCancelled
+          ? 'Cancelled'
+          : isRescheduled
+            ? 'Rescheduled'
+            : cursor < todayYmd
+              ? 'Completed'
+              : 'Scheduled';
+
+        results.push({
+          id: `stu-batch-${batch.id}-${cursor}`,
+          batchId: batch.id,
+          batchName: batch.name,
+          batchCode: batch.batchCode,
+          course: batch.course,
+          trainerName: batch.trainerName,
+          date: cursor,
+          timeSlot,
+          startTime,
+          endTime,
+          mode: batch.mode || 'Classroom',
+          locationOrLink: roomOrLink,
+          isRescheduled,
+          isCancelled,
+          rescheduleNote:
+            resched?.rescheduleNote ||
+            (isCancelled
+              ? 'Class cancelled by trainer/administration'
+              : isRescheduled
+                ? `Rescheduled to ${timeSlot} (${roomOrLink})`
+                : ''),
+          originalTime: batch.timing || '09:00 AM - 11:30 AM',
+          status,
+        });
+      }
+      cursor = addDaysToYMD(cursor, 1);
+      guard += 1;
+    }
+  }
+
+  rescheduledByDate.forEach((resched, origDate) => {
+    if (origDate >= rangeStart && origDate <= rangeEnd && !seenDates.has(origDate)) {
+      const isCancelled = Boolean(resched?.isCancelled);
+      const timeSlot = resched?.newTime || batch.timing || '09:00 AM - 11:30 AM';
+      const { startTime, endTime } = splitTimeRange(timeSlot);
+      const roomOrLink = resched?.newRoom || batch.room || 'Lab 1';
+      results.push({
+        id: `stu-batch-${batch.id}-${origDate}`,
+        batchId: batch.id,
+        batchName: batch.name,
+        batchCode: batch.batchCode,
+        course: batch.course,
+        trainerName: batch.trainerName,
+        date: origDate,
+        timeSlot,
+        startTime,
+        endTime,
+        mode: batch.mode || 'Classroom',
+        locationOrLink: roomOrLink,
+        isRescheduled: !isCancelled,
+        isCancelled,
+        rescheduleNote:
+          resched?.rescheduleNote ||
+          (isCancelled ? 'Class cancelled by trainer/administration' : `Rescheduled to ${timeSlot} (${roomOrLink})`),
+        originalTime: batch.timing || '09:00 AM - 11:30 AM',
+        status: isCancelled ? 'Cancelled' : 'Rescheduled',
+      });
+    }
+  });
+
+  return results;
+}
+
+router.get('/timetable', async (req, res) => {
+  try {
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Linked student record not found' });
+    }
+
+    const todayYmd = getTodayISTDateStr();
+    const monthParam = req.query.month && /^\d{4}-\d{2}$/.test(String(req.query.month)) ? String(req.query.month) : '';
+    let rangeStart = addDaysToYMD(todayYmd, -30);
+    let rangeEnd = addDaysToYMD(todayYmd, 45);
+    if (monthParam) {
+      const [my, mm] = monthParam.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(my, mm, 0)).getUTCDate();
+      const monthStart = `${monthParam}-01`;
+      const monthEnd = `${monthParam}-${String(lastDay).padStart(2, '0')}`;
+      if (monthStart < rangeStart) rangeStart = monthStart;
+      if (monthEnd > rangeEnd) rangeEnd = monthEnd;
+    }
+
+    const payload = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const stuRes = await client.query(
+        `SELECT s.id, s.admission_no
+         FROM students s
+         WHERE s.id = $1
+         LIMIT 1`,
+        [studentDbId]
+      );
+      const stu = stuRes.rows[0];
+      if (!stu) return null;
+
+      const enrBatchesRes = await client.query(
+        `SELECT DISTINCT
+           b.id,
+           b.batch_code,
+           b.batch_name,
+           TO_CHAR(b.start_date, 'YYYY-MM-DD') AS start_date,
+           TO_CHAR(b.end_date, 'YYYY-MM-DD') AS end_date,
+           b.schedule_time,
+           b.working_days,
+           b.mode,
+           b.room,
+           b.status,
+           b.instructor_name,
+           b.rescheduled_sessions,
+           c.name AS course_name,
+           t.name AS trainer_name
+         FROM enrollments e
+         JOIN batches b ON e.batch_id = b.id
+         LEFT JOIN courses c ON COALESCE(b.course_id, e.course_id) = c.id
+         LEFT JOIN trainers t ON b.trainer_id = t.id
+         WHERE e.student_id = $1
+           AND e.deleted_at IS NULL
+           AND b.deleted_at IS NULL
+           AND COALESCE(e.lifecycle_status, 'Active') <> 'Dropped'
+         ORDER BY b.id ASC`,
+        [studentDbId]
+      );
+
+      let batchRows = enrBatchesRes.rows || [];
+      if (batchRows.length === 0 && stu.admission_no) {
+        const admBatchRes = await client.query(
+          `SELECT DISTINCT
+             b.id,
+             b.batch_code,
+             b.batch_name,
+             TO_CHAR(b.start_date, 'YYYY-MM-DD') AS start_date,
+             TO_CHAR(b.end_date, 'YYYY-MM-DD') AS end_date,
+             b.schedule_time,
+             b.working_days,
+             b.mode,
+             b.room,
+             b.status,
+             b.instructor_name,
+             b.rescheduled_sessions,
+             COALESCE(c.name, a.course) AS course_name,
+             t.name AS trainer_name
+           FROM admissions a
+           JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(a.batch))
+           LEFT JOIN courses c ON b.course_id = c.id
+           LEFT JOIN trainers t ON b.trainer_id = t.id
+           WHERE a.admission_no = $1 AND b.deleted_at IS NULL
+           LIMIT 3`,
+          [stu.admission_no]
+        );
+        batchRows = admBatchRes.rows || [];
+      }
+
+      const batches = batchRows.map((r) => ({
+        id: r.id,
+        batchCode: r.batch_code || `BATCH-${String(r.id).padStart(3, '0')}`,
+        name: r.batch_name,
+        course: r.course_name || 'Assigned Course',
+        trainerName: r.trainer_name || r.instructor_name || 'Faculty',
+        startDate: formatDateOnly(r.start_date),
+        endDate: formatDateOnly(r.end_date),
+        timing: r.schedule_time || '09:00 AM - 11:30 AM',
+        workingDays: r.working_days || 'Mon-Fri',
+        mode: r.mode || 'Classroom',
+        room: r.room || '',
+        status: r.status || 'Ongoing',
+        rescheduledSessions: Array.isArray(r.rescheduled_sessions) ? r.rescheduled_sessions : [],
+      }));
+
+      const sessions = batches
+        .flatMap((b) => buildStudentBatchSessions(b, rangeStart, rangeEnd, todayYmd))
+        .sort((a, b) => {
+          if (a.date !== b.date) return a.date.localeCompare(b.date);
+          return parseTimeSlotMinutes(a.timeSlot) - parseTimeSlotMinutes(b.timeSlot);
+        });
+
+      const reminders = sessions.filter(
+        (s) => s.date >= todayYmd && s.date <= addDaysToYMD(todayYmd, 7) && !s.isCancelled
+      );
+
+      const changes = sessions
+        .filter((s) => s.isRescheduled || s.isCancelled)
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      const history = sessions
+        .filter((s) => s.date < todayYmd)
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      return {
+        today: todayYmd,
+        batches,
+        sessions,
+        reminders,
+        changes,
+        history,
+      };
+    });
+
+    if (!payload) {
+      return res.status(404).json({ success: false, error: 'Student record not found' });
+    }
+
+    return res.json({ success: true, data: payload });
+  } catch (err) {
+    console.error('Get student timetable error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load student timetable' });
   }
 });
 
