@@ -851,7 +851,7 @@ EduPulse`;
                 </div>
               </div>
 
-              {/* Right Side: Prefill Options & Actions */}
+              {/* Right Side: Options & Actions */}
               <div className="space-y-3.5">
                 {/* College Dropdown */}
                 <div>
@@ -890,10 +890,10 @@ EduPulse`;
                   )}
                 </div>
 
-                {/* Course Prefill Dropdown */}
+                {/* Course Dropdown */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Prefill Demo Class / Course (Optional)
+                    Select Course (Optional)
                   </label>
                   <select
                     value={selectedCourse}
@@ -909,10 +909,10 @@ EduPulse`;
                   </select>
                 </div>
 
-                {/* Timing Prefill Dropdown */}
+                {/* Timing Dropdown */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Prefill Timing (Optional)
+                    Select Timing (Optional)
                   </label>
                   <select
                     value={selectedTiming}
