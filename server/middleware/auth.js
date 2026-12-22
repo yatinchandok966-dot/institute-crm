@@ -1,5 +1,6 @@
 import { pool, withDbContext } from '../db.js';
 import { sha256Hex, verifyCsrfToken } from '../utils/crypto.js';
+import { ensureStudentAuthTables } from '../utils/studentAuthTables.js';
 
 export const IDLE_TIMEOUT_MS = 8 * 60 * 60 * 1000;      // 8 hours
 export const ABSOLUTE_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -48,6 +49,8 @@ export async function requireAuth(req, res, next) {
     if (now - lastActivityMs > IDLE_TIMEOUT_MS) {
       return res.status(401).json({ error: 'Session expired due to inactivity' });
     }
+
+    await ensureStudentAuthTables();
 
     // Load user inside RLS context (app.user_id = session.user_id)
     const user = await withDbContext({ id: session.user_id, role: '', trainer_id: null }, async (client) => {

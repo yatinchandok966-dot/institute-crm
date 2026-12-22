@@ -176,12 +176,15 @@ export default function App() {
     }
 
     let cancelled = false;
-    fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
+    const checkSession = async (attempt = 0) => {
+      try {
+        const res = await fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' });
+        if (res.status >= 500 && attempt < 1) {
+          await new Promise((r) => setTimeout(r, 700));
+          if (!cancelled) return checkSession(attempt + 1);
+          return;
+        }
+        const data = res.ok ? await res.json().catch(() => null) : null;
         if (cancelled) return;
         if (data?.user) {
           setCsrfToken(data.csrfToken);
@@ -190,10 +193,16 @@ export default function App() {
           clearCsrfToken();
           setAuthState({ checked: true, user: null });
         }
-      })
-      .catch(() => {
+      } catch {
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 700));
+          if (!cancelled) return checkSession(attempt + 1);
+          return;
+        }
         if (!cancelled) setAuthState({ checked: true, user: null });
-      });
+      }
+    };
+    checkSession(0);
 
     return () => {
       cancelled = true;
@@ -2248,8 +2257,13 @@ export default function App() {
     );
   }
 
-  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/login' && window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
-    return null;
+  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3">
+        <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium text-slate-500">Restoring your session...</p>
+      </div>
+    );
   }
 
   if (!authState.user) {

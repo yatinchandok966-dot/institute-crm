@@ -67,7 +67,7 @@ export default function LoginPage({ onLoginSuccess }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ email: email.trim(), password, keepSignedIn }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

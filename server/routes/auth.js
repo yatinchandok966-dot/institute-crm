@@ -35,11 +35,17 @@ const adminRouter = express.Router();
 
 const MFA_CHALLENGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
-function getCookieOptions(maxAgeMs) {
+function isSecureRequest(req) {
+  if (!req) return process.env.NODE_ENV === 'production';
+  const proto = String(req.get?.('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.secure || proto === 'https');
+}
+
+function getCookieOptions(maxAgeMs, req = null) {
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecureRequest(req),
     path: '/',
     maxAge: maxAgeMs,
   };
@@ -58,24 +64,26 @@ function sanitizeUser(user) {
   };
 }
 
-async function createSessionForUser(res, user, req) {
+async function createSessionForUser(res, user, req, keepSignedIn = true) {
   const rawSid = generateRandomToken(32);
   const tokenHash = sha256Hex(rawSid);
   const csrfNonce = generateRandomToken(24);
   const ip = req.ip || null;
   const ua = req.get('user-agent') || null;
+  const sessionDaysMs = keepSignedIn ? 7 * 24 * 60 * 60 * 1000 : ABSOLUTE_TIMEOUT_MS;
+  const absoluteInterval = keepSignedIn ? '7 days' : '24 hours';
 
   const ins = await pool.query(
     `INSERT INTO crm_sessions
        (user_id, token_hash, csrf_nonce, ip_address, user_agent, last_activity_at, expires_at, absolute_expires_at)
      VALUES
-       ($1, $2, $3, $4::inet, $5, NOW(), NOW() + INTERVAL '8 hours', NOW() + INTERVAL '24 hours')
+       ($1, $2, $3, $4::inet, $5, NOW(), NOW() + INTERVAL '8 hours', NOW() + ($6)::interval)
      RETURNING id`,
-    [user.id, tokenHash, csrfNonce, ip, ua ? String(ua).slice(0, 500) : null]
+    [user.id, tokenHash, csrfNonce, ip, ua ? String(ua).slice(0, 500) : null, absoluteInterval]
   );
 
   const sessionId = ins.rows[0].id;
-  res.cookie(SESSION_COOKIE_NAME, rawSid, getCookieOptions(ABSOLUTE_TIMEOUT_MS));
+  res.cookie(SESSION_COOKIE_NAME, rawSid, getCookieOptions(sessionDaysMs, req));
   return {
     sessionId,
     csrfToken: computeCsrfToken(sessionId, csrfNonce),
@@ -99,6 +107,7 @@ const mfaLimiter = createRateLimiter({
 const loginSchema = z.object({
   email: z.string().trim().email().max(150),
   password: z.string().min(1).max(200),
+  keepSignedIn: z.boolean().optional().default(true),
 });
 
 const mfaCodeSchema = z.object({
@@ -106,7 +115,7 @@ const mfaCodeSchema = z.object({
 });
 
 authRouter.post('/login', loginLimiterIp, validateBody(loginSchema), async (req, res) => {
-  const { email, password } = req.validatedBody;
+  const { email, password, keepSignedIn } = req.validatedBody;
   const normalizedEmail = email.toLowerCase();
 
   try {
@@ -196,7 +205,7 @@ authRouter.post('/login', loginLimiterIp, validateBody(loginSchema), async (req,
          VALUES ($1, $2, 'verify', NOW() + INTERVAL '10 minutes')`,
         [user.id, sha256Hex(rawChallenge)]
       );
-      res.cookie(MFA_COOKIE_NAME, rawChallenge, getCookieOptions(MFA_CHALLENGE_TTL_MS));
+      res.cookie(MFA_COOKIE_NAME, rawChallenge, getCookieOptions(MFA_CHALLENGE_TTL_MS, req));
       return res.json({ mfaRequired: true, purpose: 'verify' });
     }
 
@@ -209,7 +218,7 @@ authRouter.post('/login', loginLimiterIp, validateBody(loginSchema), async (req,
          VALUES ($1, $2, 'enroll', $3, NOW() + INTERVAL '10 minutes')`,
         [user.id, sha256Hex(rawChallenge), pendingEnc]
       );
-      res.cookie(MFA_COOKIE_NAME, rawChallenge, getCookieOptions(MFA_CHALLENGE_TTL_MS));
+      res.cookie(MFA_COOKIE_NAME, rawChallenge, getCookieOptions(MFA_CHALLENGE_TTL_MS, req));
       return res.json({
         mfaRequired: true,
         purpose: 'enroll',
@@ -218,7 +227,7 @@ authRouter.post('/login', loginLimiterIp, validateBody(loginSchema), async (req,
       });
     }
 
-    const { csrfToken } = await createSessionForUser(res, user, req);
+    const { csrfToken } = await createSessionForUser(res, user, req, keepSignedIn);
     await recordAudit(pool, {
       actor: user,
       action: 'auth_login',
@@ -432,7 +441,12 @@ authRouter.post('/mfa/enroll', mfaLimiter, validateBody(mfaCodeSchema), async (r
 authRouter.post('/logout', requireAuth, requireCsrf, async (req, res) => {
   try {
     await pool.query('UPDATE crm_sessions SET revoked_at = NOW() WHERE id = $1', [req.session.id]);
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isSecureRequest(req),
+    });
     await recordAudit(pool, {
       actor: req.user,
       action: 'auth_logout',
