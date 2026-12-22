@@ -58,7 +58,21 @@ export async function requireAuth(req, res, next) {
          LIMIT 1`,
         [session.user_id]
       );
-      return userRes.rows[0] || null;
+      const row = userRes.rows[0] || null;
+      if (row && row.role === 'student') {
+        const colCheck = await client.query(
+          `SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'crm_users' AND column_name = 'student_id'
+           LIMIT 1`
+        );
+        if (colCheck.rows.length > 0) {
+          const stuRes = await client.query('SELECT student_id FROM crm_users WHERE id = $1 LIMIT 1', [
+            session.user_id,
+          ]);
+          row.student_id = stuRes.rows[0]?.student_id ?? null;
+        }
+      }
+      return row;
     });
 
     if (!user || !user.is_active) {

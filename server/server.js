@@ -15,6 +15,7 @@ import enrollmentsRouter from './routes/enrollments.js';
 import demosRouter from './routes/demos.js';
 import demoClassesRouter from './routes/demoClasses.js';
 import trainerScheduleRouter from './routes/trainerSchedule.js';
+import studentPortalRouter from './routes/studentPortal.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
@@ -35,6 +36,8 @@ import {
   formatTrainerMeetingRow,
 } from './utils/scheduleTables.js';
 import { ensureTrainerProfileColumns } from './utils/trainerProfileSchema.js';
+import { ensureStudentAuthTables } from './utils/studentAuthTables.js';
+import { provisionStudentAccountAndSendActivation } from './services/studentAccountService.js';
 import {
   sendStudentWelcomeEmail,
   sendLeadAcknowledgementEmail,
@@ -214,6 +217,9 @@ app.use('/api', (req, res, next) => {
           }
           return requireRole('director', 'counselor', 'trainer')(req, res, next);
         }
+        if (reqPath.startsWith('/student/')) {
+          return requireRole('student')(req, res, next);
+        }
         if (method === 'DELETE') {
           return requireRole('director')(req, res, next);
         }
@@ -237,6 +243,7 @@ app.use('/api', enrollmentsRouter);
 app.use('/api/demos', demosRouter);
 app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api/trainer', trainerScheduleRouter);
+app.use('/api/student', studentPortalRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
 let whatsappModuleCache = null;
@@ -731,6 +738,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
             s.passing_year AS "passingYear",
             COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
             s.enrollment_status AS status,
+            s.activation_email_status AS "activationEmailStatus",
+            s.activation_email_sent_at AS "activationEmailSentAt",
+            s.activation_email_error AS "activationEmailError",
             COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
             COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
             COALESCE(
@@ -784,6 +794,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
             s.passing_year AS "passingYear",
             COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
             s.enrollment_status AS status,
+            s.activation_email_status AS "activationEmailStatus",
+            s.activation_email_sent_at AS "activationEmailSentAt",
+            s.activation_email_error AS "activationEmailError",
             COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
             COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
             COALESCE(
@@ -866,9 +879,23 @@ app.get('/api/dashboard/stats', async (req, res) => {
       ]);
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes, demosRes, meetingsRes] = req.user
-      ? await withDbContext(req.user, runDashboardQueries)
-      : await runDashboardQueries(pool);
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes, demosRes, meetingsRes, studentAccountsRes] = await Promise.all([
+      req.user ? withDbContext(req.user, runDashboardQueries) : runDashboardQueries(pool),
+      withDbContext({ id: 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `SELECT id, student_id, email, is_active, activated_at
+           FROM crm_users
+           WHERE role = 'student' AND student_id IS NOT NULL`
+        )
+      ).catch(() => ({ rows: [] })),
+    ]).then(([dashTuple, accRes]) => [...dashTuple, accRes]);
+
+    const dashboardAccountByStudentId = new Map();
+    for (const acc of studentAccountsRes?.rows || []) {
+      if (acc.student_id != null) {
+        dashboardAccountByStudentId.set(Number(acc.student_id), acc);
+      }
+    }
 
     const courses = coursesRes.rows.map(r => {
       const matchStu = studentsRes.rows.filter(s => isMatchCourse(s.course, r));
@@ -984,8 +1011,27 @@ app.get('/api/dashboard/stats', async (req, res) => {
     const students = studentsRes.rows.map(s => {
       const isDropped = (s.lifecycleStatus || 'Active') === 'Dropped';
       const effectiveDue = isDropped ? 0 : Number(s.feeDue || 0);
+      const acc = dashboardAccountByStudentId.get(Number(s.id)) || null;
+      const accountStatus = acc
+        ? (acc.is_active ? 'Active' : 'Pending Activation')
+        : 'Not Created';
+      const rawEmailStatus = String(s.activationEmailStatus || '').trim().toLowerCase();
+      const emailStatus =
+        rawEmailStatus === 'sent'
+          ? 'Sent'
+          : rawEmailStatus === 'failed'
+            ? 'Failed'
+            : rawEmailStatus === 'skipped'
+              ? 'Skipped'
+              : acc
+                ? 'Pending'
+                : 'Not Sent';
+
       return {
         ...s,
+        accountStatus,
+        emailStatus,
+        activationDate: acc?.activated_at || null,
         feeDue: effectiveDue,
         feeStatus:
           isDropped
@@ -1071,15 +1117,22 @@ app.get('/api/dashboard/stats', async (req, res) => {
         .filter(Boolean)
     );
 
+    const currentTrainerAssignedCourses = Array.isArray(currentTrainerProfile?.assignedCourses)
+      ? currentTrainerProfile.assignedCourses.filter(Boolean)
+      : [];
+
     const scopedBatches = isTrainerRole
       ? batches.filter((b) => {
-          if (effectiveTrainerId && b.trainerId != null && Number(b.trainerId) === Number(effectiveTrainerId)) {
-            return true;
+          const isTrainerBatch =
+            (effectiveTrainerId && b.trainerId != null && Number(b.trainerId) === Number(effectiveTrainerId)) ||
+            (b.name && currentTrainerAssignedBatchSet.has(String(b.name).trim().toLowerCase())) ||
+            Boolean(currentTrainerNameLower && (b.instructor || '').trim().toLowerCase() === currentTrainerNameLower);
+          if (!isTrainerBatch) return false;
+
+          if (currentTrainerAssignedCourses.length > 0 && b.course) {
+            return currentTrainerAssignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
           }
-          if (b.name && currentTrainerAssignedBatchSet.has(String(b.name).trim().toLowerCase())) {
-            return true;
-          }
-          return Boolean(currentTrainerNameLower && (b.instructor || '').trim().toLowerCase() === currentTrainerNameLower);
+          return true;
         })
       : batches;
 
@@ -2567,17 +2620,25 @@ app.get('/api/batches', async (req, res) => {
 
     if (isTrainerRole) {
       if (effectiveTrainerId) {
-        const tRes = await dbQuery(req, 'SELECT assigned_batches FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
+        const tRes = await dbQuery(req, 'SELECT assigned_batches, assigned_courses FROM trainers WHERE id = $1 LIMIT 1', [effectiveTrainerId]);
         const assignedSet = new Set(
           (Array.isArray(tRes.rows[0]?.assigned_batches) ? tRes.rows[0].assigned_batches : [])
             .map(n => String(n || '').trim().toLowerCase())
             .filter(Boolean)
         );
-        batches = batches.filter(
-          (b) =>
+        const assignedCourses = Array.isArray(tRes.rows[0]?.assigned_courses)
+          ? tRes.rows[0].assigned_courses.filter(Boolean)
+          : [];
+        batches = batches.filter((b) => {
+          const isTrainerBatch =
             Number(b.trainerId) === Number(effectiveTrainerId) ||
-            (b.name && assignedSet.has(String(b.name).trim().toLowerCase()))
-        );
+            (b.name && assignedSet.has(String(b.name).trim().toLowerCase()));
+          if (!isTrainerBatch) return false;
+          if (assignedCourses.length > 0 && b.course) {
+            return assignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
+          }
+          return true;
+        });
       } else {
         batches = [];
       }
@@ -3360,6 +3421,23 @@ app.post('/api/admissions', async (req, res) => {
       console.warn('Admission notification warning:', notifErr.message);
     }
 
+    if (studentDbId) {
+      try {
+        await provisionStudentAccountAndSendActivation({
+          studentId: studentDbId,
+          email: email || admRow?.email,
+          name: studentName || admRow?.student_name,
+          studentIdCode,
+          admissionNo: admRow?.admission_no || admissionNo,
+          course: course || admRow?.course || '',
+          actor: req.user,
+          req,
+        });
+      } catch (accErr) {
+        console.warn('Student account provisioning warning:', accErr.message);
+      }
+    }
+
     if (studentDbId && email) {
       try {
         const welcomeRes = await sendStudentWelcomeEmail({
@@ -3574,9 +3652,11 @@ app.delete('/api/admissions/:id', async (req, res) => {
 // ==========================================
 app.get('/api/students', async (req, res) => {
   try {
+    await ensureStudentAuthTables();
     const isTrainerRole = req.user?.role === 'trainer';
     const effectiveTrainerId = isTrainerRole ? await resolveEffectiveTrainerId(req.user) : null;
-    const result = await dbQuery(req, `
+    const [result, accountsRes] = await Promise.all([
+      dbQuery(req, `
       SELECT
         s.id,
         s.student_id_code AS "studentId",
@@ -3595,6 +3675,9 @@ app.get('/api/students', async (req, res) => {
         s.passing_year AS "passingYear",
         COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
         s.enrollment_status AS status,
+        s.activation_email_status AS "activationEmailStatus",
+        s.activation_email_sent_at AS "activationEmailSentAt",
+        s.activation_email_error AS "activationEmailError",
         COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
         COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
         COALESCE(
@@ -3626,7 +3709,22 @@ app.get('/api/students', async (req, res) => {
         LIMIT 1
       ) ac ON true
       ORDER BY s.id DESC
-    `);
+    `),
+      withDbContext({ id: 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `SELECT id, student_id, email, is_active, activated_at
+           FROM crm_users
+           WHERE role = 'student' AND student_id IS NOT NULL`
+        )
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const accountByStudentId = new Map();
+    for (const acc of accountsRes.rows || []) {
+      if (acc.student_id != null) {
+        accountByStudentId.set(Number(acc.student_id), acc);
+      }
+    }
 
     let trainerAssignedBatchSet = new Set();
     if (isTrainerRole && effectiveTrainerId) {
@@ -3648,23 +3746,121 @@ app.get('/api/students', async (req, res) => {
           : [])
       : result.rows;
 
-    const students = filteredRows.map(s => ({
-      ...s,
-      ...(isTrainerRole ? { feeTotal: 0, feePaid: 0, feeDue: 0 } : {}),
-      feeStatus: isTrainerRole
-        ? 'Active'
-        : Number(s.feeTotal) === 0
-          ? 'Not Enrolled'
-          : Number(s.feeDue) === 0
-            ? 'Paid'
-            : Number(s.feePaid) > 0
-              ? 'Partial'
-              : 'Overdue'
-    }));
+    const students = filteredRows.map(s => {
+      const acc = accountByStudentId.get(Number(s.id)) || null;
+      const accountStatus = acc
+        ? (acc.is_active ? 'Active' : 'Pending Activation')
+        : 'Not Created';
+      const rawEmailStatus = String(s.activationEmailStatus || '').trim().toLowerCase();
+      const emailStatus =
+        rawEmailStatus === 'sent'
+          ? 'Sent'
+          : rawEmailStatus === 'failed'
+            ? 'Failed'
+            : rawEmailStatus === 'skipped'
+              ? 'Skipped'
+              : acc
+                ? 'Pending'
+                : 'Not Sent';
+
+      return {
+        ...s,
+        accountStatus,
+        emailStatus,
+        activationDate: acc?.activated_at || null,
+        ...(isTrainerRole ? { feeTotal: 0, feePaid: 0, feeDue: 0 } : {}),
+        feeStatus: isTrainerRole
+          ? 'Active'
+          : Number(s.feeTotal) === 0
+            ? 'Not Enrolled'
+            : Number(s.feeDue) === 0
+              ? 'Paid'
+              : Number(s.feePaid) > 0
+                ? 'Partial'
+                : 'Overdue'
+      };
+    });
 
     res.json({ success: true, count: students.length, data: students });
   } catch (err) {
     console.error('API route error:', err.message); res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+app.post('/api/students/:id/resend-activation', requireRole('director', 'counselor'), async (req, res) => {
+  try {
+    await ensureStudentAuthTables();
+    const rawId = String(req.params.id || '').trim();
+    const numId = Number(rawId);
+    const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
+    const bodyCode = String(req.body?.studentIdCode || '').trim();
+    const bodyAdmNo = String(req.body?.admissionNo || '').trim();
+    const bodyEmail = String(req.body?.email || '').trim().toLowerCase();
+
+    const stuRes = await dbQuery(
+      req,
+      `SELECT id, student_id_code, first_name, last_name, email, admission_no, course
+       FROM students
+       WHERE ($1::int IS NOT NULL AND id = $1)
+          OR ($2::text <> '' AND (student_id_code = $2 OR admission_no = $2))
+          OR ($3::text <> '' AND student_id_code = $3)
+          OR ($4::text <> '' AND admission_no = $4)
+          OR ($5::text <> '' AND LOWER(TRIM(email)) = $5)
+       ORDER BY
+         CASE WHEN $1::int IS NOT NULL AND id = $1 THEN 0
+              WHEN $3::text <> '' AND student_id_code = $3 THEN 1
+              WHEN $4::text <> '' AND admission_no = $4 THEN 2
+              ELSE 3 END,
+         id DESC
+       LIMIT 1`,
+      [isValidInt ? numId : null, rawId, bodyCode, bodyAdmNo, bodyEmail]
+    );
+
+    const stu = stuRes.rows[0];
+    if (!stu) {
+      return res.status(404).json({ success: false, error: 'Student not found' });
+    }
+
+    const fullName = [stu.first_name, stu.last_name].filter(Boolean).join(' ').trim() || 'Student';
+    const result = await provisionStudentAccountAndSendActivation({
+      studentId: stu.id,
+      email: stu.email,
+      name: fullName,
+      studentIdCode: stu.student_id_code || '',
+      admissionNo: stu.admission_no || '',
+      course: stu.course || '',
+      actor: req.user,
+      req,
+      isResend: true,
+    });
+
+    if (result.alreadyActive) {
+      return res.status(400).json({
+        success: false,
+        alreadyActive: true,
+        error: 'This student account is already active.',
+      });
+    }
+
+    if (!result.success) {
+      const statusCode = result.emailStatus === 'skipped' ? 400 : 502;
+      return res.status(statusCode).json({
+        success: false,
+        accountStatus: result.accountStatus || 'Pending Activation',
+        emailStatus: result.emailStatus || 'failed',
+        error: result.error || 'Failed to send activation email.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Activation email sent to ${stu.email}`,
+      accountStatus: result.accountStatus,
+      emailStatus: result.emailStatus,
+    });
+  } catch (err) {
+    console.error('Resend student activation error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to resend activation email' });
   }
 });
 

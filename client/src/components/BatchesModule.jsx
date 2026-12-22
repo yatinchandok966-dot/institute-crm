@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CalendarDays, Plus, Clock, Search, MapPin, User, Edit3, Trash2, CheckCircle2, BookOpen, Users, Calendar } from 'lucide-react';
+import { isMatchCourse } from './CoursesModule';
 
 export default function BatchesModule({
   batches = [],
@@ -8,6 +9,7 @@ export default function BatchesModule({
   students = [],
   trainers = [],
   userRole = 'director',
+  currentUser = null,
   onOpenNewBatch,
   onEditBatch,
   onDeleteBatch,
@@ -17,6 +19,43 @@ export default function BatchesModule({
   const isTrainer = String(userRole || '').toLowerCase() === 'trainer';
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Scope batches strictly to the logged-in trainer when in Trainer Panel
+  const visibleBatches = isTrainer
+    ? (() => {
+        const userTrainerId = currentUser?.trainer_id != null ? Number(currentUser.trainer_id) : null;
+        const userEmail = String(currentUser?.email || '').trim().toLowerCase();
+        const userName = String(currentUser?.name || '').trim().toLowerCase();
+
+        const matchedTrainer = (trainers || []).find((t) => {
+          if (!t) return false;
+          if (userTrainerId && Number(t.id) === userTrainerId) return true;
+          if (userEmail && String(t.email || '').trim().toLowerCase() === userEmail) return true;
+          if (userName && String(t.name || '').trim().toLowerCase() === userName) return true;
+          return false;
+        });
+
+        const targetTrainerId = matchedTrainer?.id != null ? Number(matchedTrainer.id) : userTrainerId;
+        const targetTrainerName = String(matchedTrainer?.name || currentUser?.name || '').trim().toLowerCase();
+        const trainerAssignedCourses = Array.isArray(matchedTrainer?.assignedCourses)
+          ? matchedTrainer.assignedCourses.filter(Boolean)
+          : [];
+
+        return (batches || []).filter((b) => {
+          if (!b) return false;
+          const isTrainerBatch =
+            (targetTrainerId && b.trainerId != null && Number(b.trainerId) === targetTrainerId) ||
+            (targetTrainerName && String(b.instructor || '').trim().toLowerCase() === targetTrainerName);
+          if (!isTrainerBatch) return false;
+
+          // If trainer has assigned courses, ensure the batch's course is actually assigned to this trainer
+          if (trainerAssignedCourses.length > 0 && b.course) {
+            return trainerAssignedCourses.some((ac) => isMatchCourse(ac, { name: b.course }));
+          }
+          return true;
+        });
+      })()
+    : batches;
 
   const getBatchEnrolled = (batch) => {
     if (!batch) return 0;
@@ -60,7 +99,7 @@ export default function BatchesModule({
     return uniqueKeys.size;
   };
 
-  const filteredBatches = batches.filter(b => {
+  const filteredBatches = visibleBatches.filter(b => {
     const matchesStatus = statusFilter === 'All' || b.status === statusFilter;
     const query = searchQuery.toLowerCase();
     const matchesSearch = 
@@ -81,7 +120,7 @@ export default function BatchesModule({
               {isTrainer ? 'My Batches' : 'Batches & Cohort Schedules'}
             </h1>
             <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
-              {batches.length} {isTrainer ? 'Assigned' : 'Total'} Batches
+              {visibleBatches.length} {isTrainer ? 'Assigned' : 'Total'} Batches
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">

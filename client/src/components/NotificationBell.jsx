@@ -85,7 +85,10 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     [dismissToast]
   );
 
+  const isStudent = String(currentUser?.role || '').toLowerCase() === 'student';
+
   const fetchUnread = useCallback(async () => {
+    if (isStudent) return;
     try {
       const res = await apiFetch('/api/notifications?unread=true');
       const data = await res.json();
@@ -114,9 +117,10 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     } catch (e) {
       console.warn('Notifications fetch skipped', e);
     }
-  }, [enqueueToast]);
+  }, [enqueueToast, isStudent]);
 
   useEffect(() => {
+    if (isStudent) return;
     fetchUnread();
     const interval = setInterval(fetchUnread, 15000);
     const handleRefreshEvent = () => fetchUnread();
@@ -127,7 +131,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
       toastTimersRef.current.forEach((timer) => clearTimeout(timer));
       toastTimersRef.current.clear();
     };
-  }, [fetchUnread]);
+  }, [fetchUnread, isStudent]);
 
   const handleToastClick = (toast) => {
     dismissToast(toast.id);

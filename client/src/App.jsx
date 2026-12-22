@@ -37,6 +37,8 @@ import StudentIDModal from "./components/StudentIDModal";
 import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
 import LoginPage from "./components/LoginPage";
+import ActivateAccountPage from "./components/ActivateAccountPage";
+import StudentPortalModule from "./components/StudentPortalModule";
 import UsersAdminModal from "./components/UsersAdminModal";
 import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./components/SkeletonLoader";
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
@@ -46,8 +48,56 @@ import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from ".
 import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests'];
+const SESSION_USER_STORAGE_KEY = 'edupulse_crm_session_user';
+
+const getCachedSessionUser = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.id && parsed.role ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveCachedSessionUser = (user) => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (user && user.id) {
+      window.localStorage.setItem(SESSION_USER_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(SESSION_USER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const PATH_TABS = new Set(['courses', 'colleges']);
+const STUDENT_ALLOWED_TABS = ['dashboard', 'profile', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
+const STUDENT_TAB_PATHS = {
+  dashboard: '/student/dashboard',
+  profile: '/student/profile',
+  'student-courses': '/student/courses',
+  'student-fees': '/student/fees',
+  'student-requests': '/student/requests',
+  'student-timetable': '/student/timetable',
+  'student-certifications': '/student/certifications',
+  'student-notifications': '/student/notifications',
+};
+const STUDENT_PATH_TO_TAB = {
+  '/student': 'dashboard',
+  '/student/dashboard': 'dashboard',
+  '/student/profile': 'profile',
+  '/student/courses': 'student-courses',
+  '/student/fees': 'student-fees',
+  '/student/requests': 'student-requests',
+  '/student/timetable': 'student-timetable',
+  '/student/certifications': 'student-certifications',
+  '/student/notifications': 'student-notifications',
+};
 const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
 const TRAINER_TAB_PATHS = {
   dashboard: '/trainer/dashboard',
@@ -81,6 +131,9 @@ const getInitialTab = () => {
     if (TRAINER_PATH_TO_TAB[normalizedPath]) {
       return TRAINER_PATH_TO_TAB[normalizedPath];
     }
+    if (STUDENT_PATH_TO_TAB[normalizedPath]) {
+      return STUDENT_PATH_TO_TAB[normalizedPath];
+    }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
     if (paramTab && VALID_TABS.includes(paramTab)) {
@@ -106,7 +159,10 @@ const getInitialTab = () => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(getInitialTab);
-  const [authState, setAuthState] = useState({ checked: false, user: null });
+  const [authState, setAuthState] = useState(() => {
+    const cachedUser = getCachedSessionUser();
+    return { checked: Boolean(cachedUser), user: cachedUser };
+  });
   const [isUsersAdminOpen, setIsUsersAdminOpen] = useState(false);
 
   // Server-authoritative institute state (never persisted in localStorage)
@@ -158,11 +214,13 @@ export default function App() {
   useEffect(() => {
     setOnUnauthorized(() => {
       clearCsrfToken();
+      saveCachedSessionUser(null);
       setAuthState({ checked: true, user: null });
       if (
         typeof window !== 'undefined' &&
         window.location.hash !== '#inquire' &&
-        window.location.pathname !== '/reset-password'
+        window.location.pathname !== '/reset-password' &&
+        window.location.pathname !== '/activate-account'
       ) {
         window.history.replaceState({}, '', '/login');
       }
@@ -174,24 +232,42 @@ export default function App() {
     }
 
     let cancelled = false;
-    fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
+    const checkSession = async (attempt = 0) => {
+      try {
+        const res = await fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' });
+        if (res.status === 401) {
+          if (cancelled) return;
+          clearCsrfToken();
+          saveCachedSessionUser(null);
+          setAuthState({ checked: true, user: null });
+          return;
+        }
+        if (res.status >= 500 && attempt < 1) {
+          await new Promise((r) => setTimeout(r, 700));
+          if (!cancelled) return checkSession(attempt + 1);
+          return;
+        }
+        const data = res.ok ? await res.json().catch(() => null) : null;
         if (cancelled) return;
         if (data?.user) {
           setCsrfToken(data.csrfToken);
+          saveCachedSessionUser(data.user);
           setAuthState({ checked: true, user: data.user });
         } else {
-          clearCsrfToken();
-          setAuthState({ checked: true, user: null });
+          setAuthState((prev) => ({ checked: true, user: prev.user }));
         }
-      })
-      .catch(() => {
-        if (!cancelled) setAuthState({ checked: true, user: null });
-      });
+      } catch {
+        if (attempt < 1) {
+          await new Promise((r) => setTimeout(r, 700));
+          if (!cancelled) return checkSession(attempt + 1);
+          return;
+        }
+        if (!cancelled) {
+          setAuthState((prev) => ({ checked: true, user: prev.user }));
+        }
+      }
+    };
+    checkSession(0);
 
     return () => {
       cancelled = true;
@@ -206,8 +282,10 @@ export default function App() {
       }
 
       if (!authState.user) {
-        const isResetRoute = window.location.pathname === '/reset-password';
-        if (authState.checked && !isResetRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
+        const isPublicAuthRoute =
+          window.location.pathname === '/reset-password' ||
+          window.location.pathname === '/activate-account';
+        if (authState.checked && !isPublicAuthRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
           window.history.replaceState({}, '', '/login');
         }
         return;
@@ -221,6 +299,14 @@ export default function App() {
         return;
       }
 
+      if (
+        authState.user.role === 'student' &&
+        !STUDENT_ALLOWED_TABS.includes(activeTab)
+      ) {
+        setActiveTab('dashboard');
+        return;
+      }
+
       if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');
@@ -228,7 +314,14 @@ export default function App() {
           return;
         }
         const url = new URL(window.location.href);
-        if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
+        if (authState.user.role === 'student' && STUDENT_TAB_PATHS[activeTab]) {
+          const expectedPath = STUDENT_TAB_PATHS[activeTab];
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
+            window.history.replaceState({}, '', url);
+          }
+        } else if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
           const expectedPath = TRAINER_TAB_PATHS[activeTab];
           if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
             url.pathname = expectedPath;
@@ -396,6 +489,11 @@ export default function App() {
 
   // Fetch initial dashboard stats & DB status from Express backend
   const fetchDashboardData = async () => {
+    if (authState.user?.role === 'student') {
+      setIsRefreshing(false);
+      setHasLoadedOnce(true);
+      return true;
+    }
     setIsRefreshing(true);
     try {
       const ts = Date.now();
@@ -581,7 +679,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(safeUpdatedLead)
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -681,7 +782,10 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -695,7 +799,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ counselor })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -721,7 +828,10 @@ export default function App() {
         ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
       }),
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -770,7 +880,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...call, nextFollowUpDate: nextFollowUp })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -997,7 +1110,10 @@ export default function App() {
         admissionFeePaid: safePaid
       })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -1883,6 +1999,17 @@ export default function App() {
 
   // Render Module Content
   const renderContent = () => {
+    if (authState.user?.role === 'student') {
+      return (
+        <StudentPortalModule
+          activeTab={activeTab}
+          currentUser={authState.user}
+          onNavigate={handleTabChange}
+          onLogout={handleLogout}
+        />
+      );
+    }
+
     if (!hasLoadedOnce && isRefreshing) {
       if (activeTab === 'dashboard') return <DashboardSkeleton />;
       if (['courses', 'batches', 'trainers'].includes(activeTab)) return <ModuleGridSkeleton />;
@@ -2029,6 +2156,7 @@ export default function App() {
             students={instituteData.students}
             trainers={instituteData.trainers}
             userRole={authState.user?.role}
+            currentUser={authState.user}
             onOpenNewBatch={() => {
               setBatchToEdit(null);
               setIsBatchModalOpen(true);
@@ -2110,6 +2238,7 @@ export default function App() {
             onOpenStudentProfile={handleOpenStudentProfile}
             onEditStudent={handleOpenStudentProfile}
             onDeleteStudent={handleDeleteStudent}
+            onRefresh={fetchDashboardData}
           />
         );
       }
@@ -2243,14 +2372,26 @@ export default function App() {
     );
   }
 
-  if (!authState.checked && (typeof window === 'undefined' || window.location.pathname !== '/login')) {
+  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/login' && window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
     return null;
   }
 
   if (!authState.user) {
+    if (typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
+      return (
+        <ActivateAccountPage
+          onBackToLogin={(activated) => {
+            const target = activated ? '/login?activated=1' : '/login';
+            window.history.replaceState({}, '', target);
+            window.location.reload();
+          }}
+        />
+      );
+    }
     return (
       <LoginPage
         onLoginSuccess={(user) => {
+          saveCachedSessionUser(user);
           setAuthState({ checked: true, user });
         }}
       />
@@ -2264,6 +2405,7 @@ export default function App() {
       // ignore network error on logout
     }
     clearCsrfToken();
+    saveCachedSessionUser(null);
     setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
@@ -2276,7 +2418,10 @@ export default function App() {
     setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
-      if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
+      if (authState.user?.role === 'student' && STUDENT_TAB_PATHS[tab]) {
+        url.pathname = STUDENT_TAB_PATHS[tab];
+        url.searchParams.delete('tab');
+      } else if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
         url.pathname = TRAINER_TAB_PATHS[tab];
         url.searchParams.delete('tab');
       } else if (PATH_TABS.has(tab)) {

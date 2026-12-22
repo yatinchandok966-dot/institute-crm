@@ -16,13 +16,31 @@ import {
   CalendarDays,
   Presentation,
   CalendarClock,
-  ClipboardList
+  ClipboardList,
+  Award,
+  Bell
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, onOpenUsersAdmin }) {
   const role = String(currentUser?.role || 'counselor').toLowerCase();
   const isTrainer = role === 'trainer';
-  const sections = isTrainer
+  const isStudent = role === 'student';
+  const sections = isStudent
+    ? [
+        {
+          title: 'STUDENT PORTAL',
+          items: [
+            { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+            { id: 'student-courses', label: 'Enrolled Courses / Batches', icon: BookOpen },
+            { id: 'student-fees', label: 'Fees & Payments', icon: CreditCard },
+            { id: 'student-requests', label: 'Requests & Responses', icon: ClipboardList },
+            { id: 'student-timetable', label: 'My Timetable', icon: CalendarDays },
+            { id: 'student-certifications', label: 'Certifications', icon: Award },
+            { id: 'student-notifications', label: 'Notifications', icon: Bell },
+          ],
+        },
+      ]
+    : isTrainer
     ? [
         {
           title: 'TRAINER PANEL',
@@ -146,10 +164,10 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
       <div className="p-3 border-t border-slate-200 bg-slate-50/60">
         <button
           type="button"
-          onClick={() => setActiveTab(isTrainer ? 'profile' : 'account-settings')}
-          title={isTrainer ? 'Open My Profile' : 'Open Account Settings'}
+          onClick={() => setActiveTab((isTrainer || isStudent) ? 'profile' : 'account-settings')}
+          title={(isTrainer || isStudent) ? 'Open My Profile' : 'Open Account Settings'}
           className={`w-full text-left flex items-center justify-between p-2.5 rounded-xl bg-white border shadow-2xs transition-all cursor-pointer ${
-            activeTab === 'account-settings' || (isTrainer && activeTab === 'profile')
+            activeTab === 'account-settings' || ((isTrainer || isStudent) && activeTab === 'profile')
               ? 'border-indigo-300 ring-2 ring-indigo-500/15'
               : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50/60'
           }`}

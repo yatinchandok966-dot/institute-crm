@@ -179,15 +179,19 @@ export default function NotificationSidebar({
       const t = String(n.type || '').toLowerCase();
       const e = String(n.entity_type || '').toLowerCase();
       const c = String(n.category || '').toLowerCase();
+      const titleLower = String(n.title || '').toLowerCase();
       return (
         !n.read_at &&
-        (t === 'batch_assigned' ||
-          t === 'batch_full' ||
-          t === 'course_assigned' ||
+        (t === 'batch' ||
+          t === 'course' ||
+          t.startsWith('batch') ||
+          t.startsWith('course') ||
           e === 'batch' ||
           e === 'course' ||
           c === 'batches' ||
-          c === 'courses')
+          c === 'courses' ||
+          titleLower.includes('batch') ||
+          titleLower.includes('course'))
       );
     }
     return true;

@@ -1149,7 +1149,7 @@ export default function AdmissionModal({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
                   {Array.isArray(selectedTrainerObj.schedule) && selectedTrainerObj.schedule.length > 0 ? (
                     selectedTrainerObj.schedule.map((slot, idx) => {
                       const slotKey = getSlotKey(slot, idx, 'sched');
@@ -1167,45 +1167,38 @@ export default function AdmissionModal({
                               handlePickSlot(slot, slotKey);
                             }
                           }}
-                          className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
+                          className={`px-2.5 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-2 text-left select-none group ${
                             selected
-                              ? 'bg-indigo-50/80 border-2 border-indigo-600 ring-2 ring-indigo-500/20 shadow-xs'
-                              : 'bg-white border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/80 shadow-2xs'
+                              ? 'bg-indigo-50/90 border-2 border-indigo-600 ring-1 ring-indigo-500/20 shadow-2xs'
+                              : 'bg-white border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/80'
                           }`}
                         >
-                          <div className="flex items-start gap-2.5">
-                            <div className="mt-0.5 shrink-0">
-                              {selected ? (
-                                <div className="w-4 h-4 rounded-full bg-indigo-600 flex items-center justify-center text-white shadow-2xs">
-                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                                </div>
-                              ) : (
-                                <div className="w-4 h-4 rounded-full border-2 border-slate-300 group-hover:border-indigo-400 bg-white" />
+                          <div className="shrink-0">
+                            {selected ? (
+                              <div className="w-3.5 h-3.5 rounded-full bg-indigo-600 flex items-center justify-center text-white">
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              </div>
+                            ) : (
+                              <div className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 group-hover:border-indigo-400 bg-white" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-bold text-slate-900 truncate">{slot.day || 'Mon-Fri'}</span>
+                              {slot.batch && (
+                                <span className="text-[10px] font-semibold text-slate-600 truncate max-w-[140px]">
+                                  {slot.batch}
+                                </span>
                               )}
                             </div>
-                            <div>
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-slate-900 block leading-tight">{slot.day || 'Mon-Fri'}</span>
-                                {selected ? (
-                                  <span className="text-[9px] font-bold text-indigo-700 bg-indigo-100/90 px-1.5 py-0.5 rounded border border-indigo-200 leading-none">
-                                    Selected Slot
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] font-medium text-slate-400 group-hover:text-indigo-600 transition-colors leading-none">
-                                    Click to pick
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[11px] text-indigo-600 font-semibold block leading-tight mt-1">{slot.time}</span>
+                            <div className="flex items-center justify-between gap-1.5 mt-0.5">
+                              <span className="text-[11px] text-indigo-600 font-semibold whitespace-nowrap">{slot.time}</span>
+                              {slot.room && (
+                                <span className="text-[10px] text-slate-400 font-mono truncate">
+                                  [{slot.room}]{slot.mode ? ` • ${slot.mode}` : ''}
+                                </span>
+                              )}
                             </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            {slot.batch && <span className="block text-[11px] font-bold text-slate-800 leading-tight">{slot.batch}</span>}
-                            {slot.room && (
-                              <span className="text-[10px] text-slate-400 font-mono block leading-tight mt-0.5">
-                                [{slot.room}]{slot.mode ? ` • ${slot.mode}` : ''}
-                              </span>
-                            )}
                           </div>
                         </div>
                       );
@@ -1227,41 +1220,34 @@ export default function AdmissionModal({
                               handlePickSlot(b, slotKey);
                             }
                           }}
-                          className={`p-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 text-left select-none relative group ${
+                          className={`px-2.5 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer flex items-center gap-2 text-left select-none group ${
                             selected
-                              ? 'bg-indigo-50/80 border-2 border-indigo-600 ring-2 ring-indigo-500/20 shadow-xs'
-                              : 'bg-white border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/80 shadow-2xs'
+                              ? 'bg-indigo-50/90 border-2 border-indigo-600 ring-1 ring-indigo-500/20 shadow-2xs'
+                              : 'bg-white border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/80'
                           }`}
                         >
-                          <div className="flex items-start gap-2.5">
-                            <div className="mt-0.5 shrink-0">
-                              {selected ? (
-                                <div className="w-4 h-4 rounded-full bg-indigo-600 flex items-center justify-center text-white shadow-2xs">
-                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                                </div>
-                              ) : (
-                                <div className="w-4 h-4 rounded-full border-2 border-slate-300 group-hover:border-indigo-400 bg-white" />
+                          <div className="shrink-0">
+                            {selected ? (
+                              <div className="w-3.5 h-3.5 rounded-full bg-indigo-600 flex items-center justify-center text-white">
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              </div>
+                            ) : (
+                              <div className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 group-hover:border-indigo-400 bg-white" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-bold text-slate-900 truncate">{b.name}</span>
+                              {b.mode && (
+                                <span className="text-[10px] font-semibold text-slate-600 shrink-0">{b.mode}</span>
                               )}
                             </div>
-                            <div>
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-slate-900 block leading-tight">{b.name}</span>
-                                {selected ? (
-                                  <span className="text-[9px] font-bold text-indigo-700 bg-indigo-100/90 px-1.5 py-0.5 rounded border border-indigo-200 leading-none">
-                                    Selected Slot
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] font-medium text-slate-400 group-hover:text-indigo-600 transition-colors leading-none">
-                                    Click to pick
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[11px] text-indigo-600 font-semibold block leading-tight mt-1">{b.timing || 'Mon-Fri 09:00 AM - 11:30 AM'}</span>
+                            <div className="flex items-center justify-between gap-1.5 mt-0.5">
+                              <span className="text-[11px] text-indigo-600 font-semibold truncate">{b.timing || 'Mon-Fri 09:00 AM - 11:30 AM'}</span>
+                              {b.room && (
+                                <span className="text-[10px] text-slate-400 font-mono shrink-0">[{b.room}]</span>
+                              )}
                             </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            {b.mode && <span className="block text-[11px] font-bold text-slate-800 leading-tight">{b.mode}</span>}
-                            {b.room && <span className="text-[10px] text-slate-400 font-mono block leading-tight mt-0.5">[{b.room}]</span>}
                           </div>
                         </div>
                       );
