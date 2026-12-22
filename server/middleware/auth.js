@@ -1,6 +1,5 @@
 import { pool, withDbContext } from '../db.js';
 import { sha256Hex, verifyCsrfToken } from '../utils/crypto.js';
-import { ensureStudentAuthTables } from '../utils/studentAuthTables.js';
 
 export const IDLE_TIMEOUT_MS = 8 * 60 * 60 * 1000;      // 8 hours
 export const ABSOLUTE_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -50,18 +49,30 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Session expired due to inactivity' });
     }
 
-    await ensureStudentAuthTables();
-
     // Load user inside RLS context (app.user_id = session.user_id)
     const user = await withDbContext({ id: session.user_id, role: '', trainer_id: null }, async (client) => {
-      const userRes = await client.query(
-        `SELECT id, email, name, role, trainer_id, student_id, is_active, mfa_enabled, created_at
-         FROM crm_users
-         WHERE id = $1
-         LIMIT 1`,
-        [session.user_id]
-      );
-      return userRes.rows[0] || null;
+      try {
+        const userRes = await client.query(
+          `SELECT id, email, name, role, trainer_id, student_id, is_active, mfa_enabled, created_at
+           FROM crm_users
+           WHERE id = $1
+           LIMIT 1`,
+          [session.user_id]
+        );
+        return userRes.rows[0] || null;
+      } catch (colErr) {
+        if (colErr?.code === '42703') {
+          const fallbackRes = await client.query(
+            `SELECT id, email, name, role, trainer_id, is_active, mfa_enabled, created_at
+             FROM crm_users
+             WHERE id = $1
+             LIMIT 1`,
+            [session.user_id]
+          );
+          return fallbackRes.rows[0] || null;
+        }
+        throw colErr;
+      }
     });
 
     if (!user || !user.is_active) {

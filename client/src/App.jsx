@@ -47,6 +47,32 @@ import { initialInstituteData, isConvertedLeadStatus, isLostLeadStatus } from ".
 import { isFollowUpDue, getAutoFollowUpDateTime } from "./utils/followUp";
 
 const TAB_STORAGE_KEY = 'edupulse_crm_active_tab';
+const SESSION_USER_STORAGE_KEY = 'edupulse_crm_session_user';
+
+const getCachedSessionUser = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.id && parsed.role ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveCachedSessionUser = (user) => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (user && user.id) {
+      window.localStorage.setItem(SESSION_USER_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(SESSION_USER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
 const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
@@ -107,7 +133,10 @@ const getInitialTab = () => {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(getInitialTab);
-  const [authState, setAuthState] = useState({ checked: false, user: null });
+  const [authState, setAuthState] = useState(() => {
+    const cachedUser = getCachedSessionUser();
+    return { checked: Boolean(cachedUser), user: cachedUser };
+  });
   const [isUsersAdminOpen, setIsUsersAdminOpen] = useState(false);
 
   // Server-authoritative institute state (never persisted in localStorage)
@@ -159,6 +188,7 @@ export default function App() {
   useEffect(() => {
     setOnUnauthorized(() => {
       clearCsrfToken();
+      saveCachedSessionUser(null);
       setAuthState({ checked: true, user: null });
       if (
         typeof window !== 'undefined' &&
@@ -179,6 +209,13 @@ export default function App() {
     const checkSession = async (attempt = 0) => {
       try {
         const res = await fetch('/api/auth/me', { credentials: 'include', cache: 'no-store' });
+        if (res.status === 401) {
+          if (cancelled) return;
+          clearCsrfToken();
+          saveCachedSessionUser(null);
+          setAuthState({ checked: true, user: null });
+          return;
+        }
         if (res.status >= 500 && attempt < 1) {
           await new Promise((r) => setTimeout(r, 700));
           if (!cancelled) return checkSession(attempt + 1);
@@ -188,10 +225,10 @@ export default function App() {
         if (cancelled) return;
         if (data?.user) {
           setCsrfToken(data.csrfToken);
+          saveCachedSessionUser(data.user);
           setAuthState({ checked: true, user: data.user });
         } else {
-          clearCsrfToken();
-          setAuthState({ checked: true, user: null });
+          setAuthState((prev) => ({ checked: true, user: prev.user }));
         }
       } catch {
         if (attempt < 1) {
@@ -199,7 +236,9 @@ export default function App() {
           if (!cancelled) return checkSession(attempt + 1);
           return;
         }
-        if (!cancelled) setAuthState({ checked: true, user: null });
+        if (!cancelled) {
+          setAuthState((prev) => ({ checked: true, user: prev.user }));
+        }
       }
     };
     checkSession(0);
@@ -2257,13 +2296,8 @@ export default function App() {
     );
   }
 
-  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3">
-        <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-        <p className="text-xs font-medium text-slate-500">Restoring your session...</p>
-      </div>
-    );
+  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/login' && window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
+    return null;
   }
 
   if (!authState.user) {
@@ -2281,6 +2315,7 @@ export default function App() {
     return (
       <LoginPage
         onLoginSuccess={(user) => {
+          saveCachedSessionUser(user);
           setAuthState({ checked: true, user });
         }}
       />
@@ -2311,6 +2346,7 @@ export default function App() {
                 await apiFetch('/api/auth/logout', { method: 'POST' });
               } catch {}
               clearCsrfToken();
+              saveCachedSessionUser(null);
               setAuthState({ checked: true, user: null });
               window.history.replaceState({}, '', '/login');
             }}
@@ -2330,6 +2366,7 @@ export default function App() {
       // ignore network error on logout
     }
     clearCsrfToken();
+    saveCachedSessionUser(null);
     setHasLoadedOnce(false);
     setAuthState({ checked: true, user: null });
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
