@@ -1290,9 +1290,11 @@ export default function App() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         console.warn("Failed to delete student from server:", errData.error || res.status);
+        fetchDashboardData();
       }
     } catch (err) {
       console.warn("Failed to delete student from server:", err);
+      fetchDashboardData();
     }
   };
 
