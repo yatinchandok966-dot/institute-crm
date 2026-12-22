@@ -6,7 +6,6 @@ import LeadsModule from './components/LeadsModule';
 import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
-import WhatsAppHubModule from './components/WhatsAppHubModule';
 import CoursesModule from './components/CoursesModule';
 import BatchesModule from './components/BatchesModule';
 import StudentsModule from './components/StudentsModule';
@@ -74,7 +73,7 @@ const saveCachedSessionUser = (user) => {
     // ignore storage errors
   }
 };
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 const STUDENT_ALLOWED_TABS = ['dashboard', 'profile', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const STUDENT_TAB_PATHS = {
@@ -2148,14 +2147,6 @@ export default function App() {
             onWithdrawalSuccess={fetchDashboardData}
             currentUser={authState.user}
             focusedRecord={focusedAdmissionRecord}
-          />
-        );
-      case "whatsapp":
-        return (
-          <WhatsAppHubModule
-            data={instituteData}
-            leads={instituteData.recentLeads}
-            students={instituteData.students}
           />
         );
       case "courses":
