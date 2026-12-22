@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { pool, withDbContext } from '../db.js';
 import { validateBody } from '../middleware/validate.js';
 import { recordAudit } from '../utils/audit.js';
+import { createNotification } from '../notificationHelper.js';
 import {
   escapeHtml,
   isBrevoConfigured,
@@ -12,6 +13,7 @@ import {
   wrapBrandedEmailHtml,
 } from '../services/emailService.js';
 import { ensureEmailTables } from '../utils/emailTables.js';
+import { isImapConfigured, syncImapInbox } from '../services/imapSyncService.js';
 
 const emailCampaignsRouter = express.Router();
 
@@ -404,6 +406,319 @@ emailCampaignsRouter.post('/send', validateBody(sendCampaignSchema), async (req,
   } catch (err) {
     console.error('Send email campaign error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to send email campaign' });
+  }
+});
+
+// ================= INBOUND EMAILS & REPLIES (Students, Trainers, Leads) =================
+
+function extractEmailAddress(val) {
+  if (!val) return { email: '', name: '' };
+  if (typeof val === 'object') {
+    return {
+      email: String(val.Address || val.address || val.email || '').trim().toLowerCase(),
+      name: String(val.Name || val.name || '').trim(),
+    };
+  }
+  const str = String(val).trim();
+  const match = str.match(/^(.*?)\s*<([^<>]+@[^<>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].replace(/^["']|["']$/g, '').trim(),
+      email: match[2].trim().toLowerCase(),
+    };
+  }
+  return { email: str.toLowerCase(), name: '' };
+}
+
+async function resolveInboundSenderIdentity(senderEmail) {
+  const clean = String(senderEmail || '').trim().toLowerCase();
+  if (!clean) return { role: 'unknown', entityType: null, entityId: null, displayName: '' };
+
+  const trainerRes = await pool
+    .query('SELECT id, name FROM trainers WHERE LOWER(TRIM(email)) = $1 AND deleted_at IS NULL LIMIT 1', [clean])
+    .catch(() => ({ rows: [] }));
+  if (trainerRes.rows[0]) {
+    return {
+      role: 'trainer',
+      entityType: 'trainer',
+      entityId: String(trainerRes.rows[0].id),
+      displayName: trainerRes.rows[0].name || '',
+    };
+  }
+
+  const studentRes = await pool
+    .query(
+      `SELECT id, TRIM(CONCAT_WS(' ', first_name, last_name)) AS full_name
+       FROM students
+       WHERE LOWER(TRIM(email)) = $1 AND deleted_at IS NULL
+       LIMIT 1`,
+      [clean]
+    )
+    .catch(() => ({ rows: [] }));
+  if (studentRes.rows[0]) {
+    return {
+      role: 'student',
+      entityType: 'student',
+      entityId: String(studentRes.rows[0].id),
+      displayName: studentRes.rows[0].full_name || '',
+    };
+  }
+
+  const leadRes = await pool
+    .query('SELECT id, full_name FROM leads WHERE LOWER(TRIM(email)) = $1 AND deleted_at IS NULL LIMIT 1', [clean])
+    .catch(() => ({ rows: [] }));
+  if (leadRes.rows[0]) {
+    return {
+      role: 'lead',
+      entityType: 'lead',
+      entityId: String(leadRes.rows[0].id),
+      displayName: leadRes.rows[0].full_name || '',
+    };
+  }
+
+  return { role: 'unknown', entityType: null, entityId: null, displayName: '' };
+}
+
+export async function processBrevoInboundPayload(payload) {
+  await ensureEmailTables();
+  const items = Array.isArray(payload?.items)
+    ? payload.items
+    : Array.isArray(payload)
+      ? payload
+      : payload && typeof payload === 'object'
+        ? [payload]
+        : [];
+
+  const saved = [];
+  for (const item of items) {
+    const fromParsed = extractEmailAddress(item.From || item.from || item.sender || item.senderEmail);
+    if (!isValidEmail(fromParsed.email)) continue;
+
+    const toParsed = extractEmailAddress(
+      Array.isArray(item.To) ? item.To[0] : item.To || item.to || item.recipientEmail || process.env.BREVO_SENDER_EMAIL
+    );
+    const subject = String(item.Subject || item.subject || '(No Subject)').trim().slice(0, 255);
+    const bodyText = String(
+      item.ExtractedMarkdownMessage ||
+        item.RawTextBody ||
+        item.TextBody ||
+        item.text ||
+        item.bodyText ||
+        ''
+    ).trim();
+    const bodyHtml = String(item.RawHtmlBody || item.HtmlBody || item.html || item.bodyHtml || '').trim();
+    const messageId = String(item.MessageId || item.messageId || '').trim().slice(0, 255) || null;
+    if (messageId) {
+      const existing = await pool
+        .query('SELECT 1 FROM inbound_emails WHERE message_id = $1 LIMIT 1', [messageId])
+        .catch(() => ({ rows: [] }));
+      if (existing.rows.length > 0) continue;
+    }
+    const inReplyTo = String(item.InReplyTo || item.inReplyTo || item.Headers?.['In-Reply-To'] || '').trim().slice(0, 255) || null;
+
+    const identity = await resolveInboundSenderIdentity(fromParsed.email);
+    const finalName = fromParsed.name || identity.displayName || fromParsed.email;
+
+    const safeRawPayload = {
+      from: fromParsed.email,
+      to: toParsed.email || '',
+      subject,
+      messageId,
+      inReplyTo,
+      textPreview: bodyText.slice(0, 2000),
+    };
+
+    const ins = await pool.query(
+      `INSERT INTO inbound_emails (
+         sender_email, sender_name, sender_role, recipient_email, subject,
+         body_text, body_html, in_reply_to, message_id,
+         related_entity_type, related_entity_id, raw_payload
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+       RETURNING *`,
+      [
+        fromParsed.email.slice(0, 150),
+        finalName.slice(0, 150),
+        identity.role,
+        (toParsed.email || '').slice(0, 150),
+        subject,
+        bodyText,
+        bodyHtml,
+        inReplyTo,
+        messageId,
+        identity.entityType,
+        identity.entityId,
+        JSON.stringify(safeRawPayload),
+      ]
+    );
+    const row = ins.rows[0];
+    saved.push(row);
+
+    const roleLabel =
+      identity.role === 'student'
+        ? 'Student'
+        : identity.role === 'trainer'
+          ? 'Trainer'
+          : identity.role === 'lead'
+            ? 'Lead'
+            : 'Contact';
+
+    await createNotification({
+      type: 'email_reply',
+      title: `Email Reply from ${roleLabel}: ${finalName}`,
+      description: `${subject}${bodyText ? ` — ${bodyText.slice(0, 120)}` : ''}`,
+      category: 'Email Inbox',
+      related_id: row.id,
+      entity_type: 'inbound_email',
+      event_key: `inbound_email:${row.id}`,
+      metadata: {
+        inboundEmailId: row.id,
+        senderEmail: fromParsed.email,
+        senderRole: identity.role,
+        targetRoles: ['superadmin', 'director', 'admin', 'counselor'],
+      },
+    }).catch(() => null);
+  }
+  return saved;
+}
+
+emailCampaignsRouter.get('/inbox', async (req, res) => {
+  try {
+    await ensureEmailTables().catch(() => false);
+    const roleFilter = String(req.query.role || 'all').trim().toLowerCase();
+    const params = [];
+    let whereSql = '';
+    if (['student', 'trainer', 'lead'].includes(roleFilter)) {
+      params.push(roleFilter);
+      whereSql = 'WHERE sender_role = $1';
+    }
+
+    const [messagesRes, unreadRes] = await withDbContext(req.user, (client) =>
+      Promise.all([
+        client.query(
+          `SELECT id, sender_email, sender_name, sender_role, recipient_email, subject,
+                  body_text, body_html, in_reply_to, message_id,
+                  related_entity_type, related_entity_id, is_read, received_at
+           FROM inbound_emails
+           ${whereSql}
+           ORDER BY received_at DESC, id DESC
+           LIMIT 100`,
+          params
+        ),
+        client.query(`SELECT COUNT(*)::int AS cnt FROM inbound_emails WHERE is_read = FALSE`),
+      ])
+    );
+
+    return res.json({
+      success: true,
+      messages: messagesRes.rows,
+      unreadCount: Number(unreadRes.rows[0]?.cnt || 0),
+      imapConfigured: isImapConfigured(),
+    });
+  } catch (err) {
+    console.error('Load email inbox error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load email inbox' });
+  }
+});
+
+emailCampaignsRouter.put('/inbox/:id/read', async (req, res) => {
+  try {
+    await ensureEmailTables().catch(() => false);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'Invalid message ID' });
+    }
+    const upd = await withDbContext(req.user, (client) =>
+      client.query(
+        `UPDATE inbound_emails SET is_read = TRUE WHERE id = $1 RETURNING id, is_read`,
+        [id]
+      )
+    );
+    if (!upd.rows[0]) {
+      return res.status(404).json({ success: false, error: 'Message not found' });
+    }
+    return res.json({ success: true, message: upd.rows[0] });
+  } catch (err) {
+    console.error('Mark inbound email read error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to update message' });
+  }
+});
+
+const replyInboxSchema = z.object({
+  inboundId: z.coerce.number().int().positive().optional().nullable(),
+  toEmail: z.string().trim().email('Valid recipient email required'),
+  toName: z.string().trim().max(150).optional().default(''),
+  subject: z.string().trim().min(1, 'Subject is required').max(255),
+  body: z.string().trim().min(1, 'Reply message is required').max(15000),
+});
+
+emailCampaignsRouter.post('/inbox/reply', validateBody(replyInboxSchema), async (req, res) => {
+  try {
+    await ensureEmailTables().catch(() => false);
+    const { inboundId, toEmail, toName, subject, body } = req.validatedBody;
+    if (!isDeliverableEmail(toEmail)) {
+      return res.status(400).json({ success: false, error: 'Recipient email is not deliverable' });
+    }
+
+    const htmlBody = `<div style="white-space:pre-line;">${escapeHtml(body)}</div>`;
+    const sendRes = await sendBrevoEmail({
+      toEmail,
+      toName: toName || toEmail,
+      subject,
+      textContent: body,
+      htmlContent: wrapBrandedEmailHtml({
+        subject,
+        heading: 'Reply from EduPulse CRM',
+        bodyHtml: htmlBody,
+      }),
+      emailType: 'inbox_reply',
+      relatedEntityType: 'inbound_email',
+      relatedEntityId: inboundId || null,
+    });
+
+    if (inboundId) {
+      await pool
+        .query('UPDATE inbound_emails SET is_read = TRUE WHERE id = $1', [inboundId])
+        .catch(() => null);
+    }
+
+    return res.json({
+      success: Boolean(sendRes?.sent),
+      messageId: sendRes?.messageId || null,
+      error: sendRes?.error || null,
+    });
+  } catch (err) {
+    console.error('Reply to inbound email error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to send reply' });
+  }
+});
+
+emailCampaignsRouter.post('/inbox/sync', async (req, res) => {
+  try {
+    const result = await syncImapInbox({ limit: 30 });
+    return res.status(result.configured ? 200 : 400).json(result);
+  } catch (err) {
+    console.error('Sync IMAP inbox error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to sync inbox' });
+  }
+});
+
+export const brevoInboundWebhookRouter = express.Router();
+
+brevoInboundWebhookRouter.post('/inbound', async (req, res) => {
+  try {
+    const expectedSecret = String(process.env.BREVO_INBOUND_SECRET || '').trim();
+    if (expectedSecret) {
+      const provided = String(req.headers['x-brevo-secret'] || req.query.secret || '').trim();
+      if (provided !== expectedSecret) {
+        return res.status(401).json({ success: false, error: 'Invalid webhook secret' });
+      }
+    }
+    const saved = await processBrevoInboundPayload(req.body);
+    return res.status(200).json({ success: true, received: saved.length });
+  } catch (err) {
+    console.error('Brevo inbound webhook error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to process inbound email' });
   }
 });
 

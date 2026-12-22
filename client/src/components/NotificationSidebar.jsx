@@ -17,6 +17,13 @@ const TRAINER_FILTERS = [
   { key: 'batches', label: 'Batches/Courses', icon: Layers },
 ];
 
+const STUDENT_FILTERS = [
+  { key: 'unread', label: 'Unread', icon: Bell },
+  { key: 'read', label: 'Read', icon: CheckCheck },
+  { key: 'academics', label: 'Academics', icon: BookOpen },
+  { key: 'fees', label: 'Fees & Certs', icon: CreditCard },
+];
+
 export default function NotificationSidebar({
   onClose,
   refreshUnread,
@@ -26,8 +33,10 @@ export default function NotificationSidebar({
   onClearHighlight,
   currentUser,
 }) {
-  const isTrainer = String(currentUser?.role || '').toLowerCase() === 'trainer';
-  const FILTERS = isTrainer ? TRAINER_FILTERS : ADMIN_FILTERS;
+  const roleLower = String(currentUser?.role || '').toLowerCase();
+  const isTrainer = roleLower === 'trainer';
+  const isStudent = roleLower === 'student';
+  const FILTERS = isTrainer ? TRAINER_FILTERS : isStudent ? STUDENT_FILTERS : ADMIN_FILTERS;
   const [notifications, setNotifications] = useState([]);
   const [filter, setFilter] = useState('unread');
   const [loading, setLoading] = useState(true);
@@ -163,6 +172,45 @@ export default function NotificationSidebar({
     if (filter === 'read') return Boolean(n.read_at);
     if (filter === 'leads_admissions') return !n.read_at && ['lead', 'admission'].includes(n.type);
     if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
+    if (filter === 'academics') {
+      const t = String(n.type || '').toLowerCase();
+      const e = String(n.entity_type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      const titleLower = String(n.title || '').toLowerCase();
+      return (
+        !n.read_at &&
+        ([
+          'admission',
+          'course',
+          'course_assigned',
+          'batch',
+          'batch_assigned',
+          'batch_transfer_status',
+          'trainer_assigned',
+          'schedule',
+          'attendance',
+          'attendance_warning',
+          'announcement',
+          'request_status',
+          'student_request',
+          'certificate_status',
+        ].includes(t) ||
+          t.startsWith('batch') ||
+          t.startsWith('course') ||
+          e === 'batch' ||
+          e === 'course' ||
+          e === 'student_request' ||
+          e === 'certificate_request' ||
+          ['academics', 'batches', 'courses', 'requests', 'certificate'].includes(c) ||
+          titleLower.includes('batch') ||
+          titleLower.includes('course') ||
+          titleLower.includes('request'))
+      );
+    }
+    if (filter === 'fees') {
+      const t = String(n.type || '').toLowerCase();
+      return !n.read_at && ['payment', 'overdue', 'fee_due', 'certificate_status'].includes(t);
+    }
     if (filter === 'classes') {
       const t = String(n.type || '').toLowerCase();
       const c = String(n.category || '').toLowerCase();

@@ -19,7 +19,7 @@ import {
   parseTimeSlotMinutes,
 } from '../utils/scheduleTables.js';
 import { ensureTrainerProfileColumns } from '../utils/trainerProfileSchema.js';
-import { createNotification, getTodayISTDateStr } from '../notificationHelper.js';
+import { createNotification, getTodayISTDateStr, notifyStudent } from '../notificationHelper.js';
 import { recordAudit } from '../utils/audit.js';
 
 const trainerScheduleRouter = express.Router();
@@ -1851,6 +1851,26 @@ trainerScheduleRouter.post(
         },
       }).catch(() => {});
 
+      await notifyStudent({
+        studentId: existing.student_id,
+        type: 'request_status',
+        title: `Batch Transfer Request ${nextStatus}`,
+        description:
+          nextStatus === 'Approved'
+            ? `Your batch transfer from ${existing.current_batch_name} to ${existing.requested_batch_name} has been approved.`
+            : `Your batch transfer request to ${existing.requested_batch_name} was rejected.${adminNote ? ` Note: ${adminNote}` : ''}`,
+        category: 'Requests',
+        related_id: requestId,
+        entity_type: 'student_request',
+        event_key: `stu_transfer_${nextStatus.toLowerCase()}:${requestId}`,
+        metadata: {
+          requestId,
+          status: nextStatus,
+          currentBatchName: existing.current_batch_name,
+          requestedBatchName: existing.requested_batch_name,
+        },
+      });
+
       return res.json({
         success: true,
         request: formatTransferRequestRow(updatedRes.rows[0]),
@@ -1976,6 +1996,26 @@ trainerScheduleRouter.post(
           status: nextStatus,
         },
       }).catch(() => {});
+
+      await notifyStudent({
+        studentId: existing.student_id,
+        type: 'request_status',
+        title: `Batch Transfer Request ${nextStatus}`,
+        description:
+          nextStatus === 'Approved'
+            ? `Your batch transfer from ${existing.current_batch_name} to ${existing.requested_batch_name} has been approved.`
+            : `Your batch transfer request to ${existing.requested_batch_name} was rejected.${adminNote ? ` Note: ${adminNote}` : ''}`,
+        category: 'Requests',
+        related_id: requestId,
+        entity_type: 'student_request',
+        event_key: `stu_transfer_${nextStatus.toLowerCase()}:${requestId}`,
+        metadata: {
+          requestId,
+          status: nextStatus,
+          currentBatchName: existing.current_batch_name,
+          requestedBatchName: existing.requested_batch_name,
+        },
+      });
 
       return res.json({
         success: true,

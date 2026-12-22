@@ -71,6 +71,30 @@ CREATE TABLE IF NOT EXISTS email_campaigns (
   created_by INT REFERENCES crm_users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS inbound_emails (
+  id BIGSERIAL PRIMARY KEY,
+  sender_email VARCHAR(150) NOT NULL,
+  sender_name VARCHAR(150) DEFAULT '',
+  sender_role VARCHAR(30) NOT NULL DEFAULT 'unknown',
+  recipient_email VARCHAR(150) DEFAULT '',
+  subject VARCHAR(255) NOT NULL DEFAULT '(No Subject)',
+  body_text TEXT DEFAULT '',
+  body_html TEXT DEFAULT '',
+  in_reply_to VARCHAR(255),
+  message_id VARCHAR(255),
+  related_entity_type VARCHAR(50),
+  related_entity_id VARCHAR(80),
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  raw_payload JSONB DEFAULT '{}'::jsonb,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_received
+  ON inbound_emails(received_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_sender_role
+  ON inbound_emails(sender_role, is_read);
 `;
 
 export async function ensureEmailTables() {
@@ -88,6 +112,7 @@ export async function ensureEmailTables() {
             GRANT SELECT, INSERT, UPDATE ON password_reset_tokens TO crm_app_user;
             GRANT SELECT, INSERT, UPDATE, DELETE ON email_templates TO crm_app_user;
             GRANT SELECT, INSERT, UPDATE ON email_campaigns TO crm_app_user;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON inbound_emails TO crm_app_user;
             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO crm_app_user;
           END IF;
         END
@@ -99,6 +124,7 @@ export async function ensureEmailTables() {
       try {
         await pool.query('SELECT 1 FROM email_history LIMIT 1');
         await pool.query('SELECT 1 FROM password_reset_tokens LIMIT 1');
+        await pool.query('SELECT 1 FROM inbound_emails LIMIT 1');
         emailSchemaEnsured = true;
         return true;
       } catch {

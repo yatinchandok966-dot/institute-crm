@@ -1831,6 +1831,41 @@ export default function App() {
     const titleStr = String(notification.title || '');
     const nType = String(notification.type || '').toLowerCase();
     const entityType = String(notification.entity_type || '').toLowerCase();
+    const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+
+    if (isStudentUser) {
+      if (entityType === 'certificate_request' || nType === 'certificate_status') {
+        handleTabChange('student-certifications');
+        return;
+      }
+      if (entityType === 'fee' || ['payment', 'overdue', 'fee_due'].includes(nType)) {
+        handleTabChange('student-fees');
+        return;
+      }
+      if (entityType === 'schedule' || nType === 'schedule') {
+        handleTabChange('student-timetable');
+        return;
+      }
+      if (entityType === 'student_request' || nType === 'request_status') {
+        handleTabChange('student-requests');
+        return;
+      }
+      if (
+        entityType === 'batch' ||
+        entityType === 'course' ||
+        entityType === 'admission' ||
+        ['admission', 'course_assigned', 'batch_assigned', 'trainer_assigned'].includes(nType)
+      ) {
+        handleTabChange('student-courses');
+        return;
+      }
+      if (['attendance', 'attendance_warning', 'announcement'].includes(nType) || entityType === 'attendance' || entityType === 'announcement') {
+        handleTabChange('dashboard');
+        return;
+      }
+      handleTabChange('dashboard');
+      return;
+    }
 
     const extractNameFromTitle = (t) => {
       if (!t) return '';
@@ -1845,6 +1880,17 @@ export default function App() {
 
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
+
+    if (entityType === 'certificate_request' || nType === 'certificate_request' || nType === 'certificate_status') {
+      const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+      handleTabChange(isStudentUser ? 'student-certifications' : 'requests');
+      return;
+    }
+
+    if (entityType === 'student_request' || nType === 'student_request') {
+      handleTabChange('requests');
+      return;
+    }
 
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
@@ -2142,6 +2188,7 @@ export default function App() {
           <EmailCampaignsModule
             leads={instituteData.recentLeads}
             students={instituteData.students}
+            trainers={instituteData.trainers}
             courses={instituteData.courses}
             userRole={authState.user?.role}
           />

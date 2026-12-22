@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import StudentProfileModule from './StudentProfileModule';
 import StudentCoursesModule from './StudentCoursesModule';
 import StudentFeesModule from './StudentFeesModule';
+import StudentTimetableModule from './StudentTimetableModule';
+import StudentCertificationsModule from './StudentCertificationsModule';
+import StudentRequestsModule from './StudentRequestsModule';
 import {
   LayoutDashboard,
   User,
@@ -160,6 +163,23 @@ export default function StudentPortalModule({
 
   if (activeTab === 'student-fees') {
     return <StudentFeesModule />;
+  }
+
+  if (activeTab === 'student-timetable') {
+    return <StudentTimetableModule />;
+  }
+
+  if (activeTab === 'student-certifications') {
+    return <StudentCertificationsModule />;
+  }
+
+  if (activeTab === 'student-requests') {
+    return (
+      <StudentRequestsModule
+        initialDraft={pendingRequestDraft}
+        onClearDraft={() => setPendingRequestDraft(null)}
+      />
+    );
   }
 
   if (activeTab !== 'dashboard') {
