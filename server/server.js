@@ -2920,30 +2920,37 @@ app.post('/api/batches/:id/assign', async (req, res) => {
     const batchCourseName = batchInfo.course_name || '';
 
     for (const stuId of studentIds) {
-      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 AND deleted_at IS NULL LIMIT 1', [stuId]);
-      if (enrCheck.rows.length > 0) {
-        await dbQuery(
+      const sameBatchCheck = await dbQuery(
+        req,
+        `SELECT id FROM enrollments
+         WHERE student_id = $1 AND batch_id = $2 AND deleted_at IS NULL
+           AND COALESCE(lifecycle_status, 'Active') <> 'Dropped'
+         LIMIT 1`,
+        [stuId, batchId]
+      );
+      if (sameBatchCheck.rows.length === 0) {
+        const unbatchedCheck = await dbQuery(
           req,
-          'UPDATE enrollments SET batch_id = $1, course_id = COALESCE($2, course_id) WHERE id = $3',
-          [batchId, batchCourseId, enrCheck.rows[0].id]
+          `SELECT id FROM enrollments
+           WHERE student_id = $1 AND batch_id IS NULL AND deleted_at IS NULL
+             AND ($2::int IS NULL OR course_id IS NULL OR course_id = $2)
+           ORDER BY id ASC LIMIT 1`,
+          [stuId, batchCourseId]
         );
-      } else {
-        await dbQuery(
-          req,
-          'INSERT INTO enrollments (student_id, course_id, batch_id, status) VALUES ($1, $2, $3, $4)',
-          [stuId, batchCourseId, batchId, 'Enrolled']
-        );
-      }
-
-      // Sync Admissions + all denormalized batch columns per student
-      try {
-        await syncStudentBatchEverywhere(req, {
-          studentId: Number(stuId),
-          batchId: Number(batchId),
-          batchName,
-        });
-      } catch (syncErr) {
-        console.warn(`Batch assign admissions sync warning (student ${stuId}):`, syncErr.message);
+        if (unbatchedCheck.rows.length > 0) {
+          await dbQuery(
+            req,
+            'UPDATE enrollments SET batch_id = $1, course_id = COALESCE(course_id, $2) WHERE id = $3',
+            [batchId, batchCourseId, unbatchedCheck.rows[0].id]
+          );
+        } else {
+          await dbQuery(
+            req,
+            `INSERT INTO enrollments (student_id, course_id, batch_id, status, lifecycle_status)
+             VALUES ($1, $2, $3, 'Enrolled', 'Active')`,
+            [stuId, batchCourseId, batchId]
+          );
+        }
       }
 
       await notifyStudent({
@@ -2958,6 +2965,18 @@ app.post('/api/batches/:id/assign', async (req, res) => {
         metadata: { batchId: Number(batchId), batchName, courseName: batchCourseName },
       });
     }
+
+    await dbQuery(
+      req,
+      `UPDATE batches
+       SET current_enrolled = (
+         SELECT COUNT(DISTINCT student_id)::int
+         FROM enrollments
+         WHERE batch_id = $1 AND deleted_at IS NULL AND COALESCE(lifecycle_status, 'Active') <> 'Dropped'
+       )
+       WHERE id = $1`,
+      [batchId]
+    ).catch(() => null);
 
     try {
       const stuEmailRes = await dbQuery(

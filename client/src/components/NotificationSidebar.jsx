@@ -209,7 +209,7 @@ export default function NotificationSidebar({
     }
     if (filter === 'fees') {
       const t = String(n.type || '').toLowerCase();
-      return !n.read_at && ['payment', 'overdue', 'fee_due', 'certificate_status', 'request_status'].includes(t);
+      return !n.read_at && ['payment', 'overdue', 'fee_due', 'certificate_status'].includes(t);
     }
     if (filter === 'classes') {
       const t = String(n.type || '').toLowerCase();
