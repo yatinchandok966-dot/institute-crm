@@ -279,15 +279,6 @@ export default function StudentsModule({
           </p>
         </div>
 
-        {!isTrainer && (
-          <button
-            onClick={onOpenPayment}
-            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>Record Fee Payment</span>
-          </button>
-        )}
       </div>
 
       {/* Toolbar */}
