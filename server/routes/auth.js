@@ -14,6 +14,7 @@ import { intIdParamSchema, validateBody, validateParams } from '../middleware/va
 import { recordAudit, recordSecurityEvent } from '../utils/audit.js';
 import { ensureEmailTables } from '../utils/emailTables.js';
 import { sendPasswordResetEmail, sendPasswordChangedEmail } from '../services/emailService.js';
+import { activateStudentAccount, validateActivationToken } from '../services/studentAccountService.js';
 import {
   buildOtpAuthUri,
   computeCsrfToken,
@@ -51,6 +52,7 @@ function sanitizeUser(user) {
     name: user.name,
     role: user.role,
     trainer_id: user.trainer_id ?? null,
+    student_id: user.student_id ?? null,
     is_active: user.is_active,
     mfa_enabled: user.mfa_enabled,
   };
@@ -658,6 +660,54 @@ authRouter.post('/reset-password', forgotPasswordLimiter, validateBody(resetPass
   } catch (err) {
     console.error('Reset password error:', err.message);
     return res.status(500).json({ error: 'Failed to reset password' });
+  }
+});
+
+const activateAccountSchema = z
+  .object({
+    token: z.string().trim().min(10, 'Activation token is required').max(500),
+    newPassword: z.string().min(10, 'Password must be at least 10 characters').max(200),
+    confirmPassword: z.string().min(10, 'Please confirm your password').max(200),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    message: 'Passwords do not match',
+    path: ['confirmPassword'],
+  });
+
+authRouter.get('/activate-account/validate', forgotPasswordLimiter, async (req, res) => {
+  try {
+    const token = String(req.query.token || '').trim();
+    const result = await validateActivationToken(token);
+    if (!result.valid) {
+      return res.status(400).json({ success: false, valid: false, error: result.error });
+    }
+    return res.json({
+      success: true,
+      valid: true,
+      email: result.email,
+      name: result.name,
+      expiresAt: result.expiresAt,
+    });
+  } catch (err) {
+    console.error('Validate activation token error:', err.message);
+    return res.status(500).json({ success: false, valid: false, error: 'Unable to validate activation link' });
+  }
+});
+
+authRouter.post('/activate-account', forgotPasswordLimiter, validateBody(activateAccountSchema), async (req, res) => {
+  try {
+    const { token, newPassword } = req.validatedBody;
+    const result = await activateStudentAccount({ token, newPassword, req });
+    if (!result.success) {
+      return res.status(result.status || 400).json({ success: false, error: result.error });
+    }
+    return res.json({
+      success: true,
+      message: result.message,
+    });
+  } catch (err) {
+    console.error('Activate student account error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to activate student account' });
   }
 });
 

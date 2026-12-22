@@ -1396,3 +1396,71 @@ export async function sendLeadDemoScheduledEmail({
     relatedEntityId: demoId,
   });
 }
+
+export async function sendStudentActivationEmail({
+  toEmail,
+  studentName,
+  studentIdCode = '',
+  admissionNo = '',
+  course = '',
+  activationUrl,
+  expiresHours = 24,
+  studentId = null,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { sent: false, skipped: true, reason: 'No valid student email provided' };
+  }
+
+  const safeName = studentName || 'Student';
+  const subject = 'Activate Your EduPulse Student Portal Account';
+  const details = [
+    studentIdCode ? { label: 'Student ID', value: studentIdCode } : null,
+    admissionNo ? { label: 'Admission No', value: admissionNo } : null,
+    course ? { label: 'Course', value: course } : null,
+    { label: 'Login Email', value: toEmail },
+  ].filter(Boolean);
+
+  const textContent = [
+    `Hello ${safeName},`,
+    '',
+    'Your admission has been confirmed and your EduPulse Student Portal account is ready for activation.',
+    ...details.map((d) => `${d.label}: ${d.value}`),
+    '',
+    `Activate your account and set your password using this secure single-use link (valid for ${expiresHours} hours):`,
+    activationUrl,
+    '',
+    'If you did not expect this email, please contact the institute admissions desk.',
+  ].join('\n');
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeName)}</strong>,</p>
+    <p>Congratulations on your admission! Your <strong>EduPulse Student Portal</strong> account has been created and is ready to activate.</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+    <p style="margin:22px 0;">
+      <a href="${escapeHtml(activationUrl)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:8px;">
+        Activate Account &amp; Set Password
+      </a>
+    </p>
+    <p style="font-size:12px;color:#475569;">This activation link is single-use and expires in <strong>${Number(expiresHours)} hours</strong>.</p>
+    <p style="font-size:12px;color:#64748b;">If the button does not work, copy and paste this link into your browser:<br/><span style="word-break:break-all;color:#4f46e5;">${escapeHtml(activationUrl)}</span></p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeName,
+    subject,
+    textContent,
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'Activate Your Student Account',
+      bodyHtml,
+    }),
+    emailType: 'student_activation',
+    relatedEntityType: 'student',
+    relatedEntityId: studentId || studentIdCode || toEmail,
+  });
+}

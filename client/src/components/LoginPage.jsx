@@ -43,7 +43,12 @@ export default function LoginPage({ onLoginSuccess }) {
   const [resetToken, setResetToken] = useState(initialResetToken);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
+  const [resetSuccessMsg, setResetSuccessMsg] = useState(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('activated') === '1') {
+      return 'Your student account is now active. Please sign in with your email and password.';
+    }
+    return '';
+  });
   const [code, setCode] = useState('');
   const [enrollData, setEnrollData] = useState(null);
   const [recoveryCodes, setRecoveryCodes] = useState([]);

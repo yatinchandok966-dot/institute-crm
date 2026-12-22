@@ -37,6 +37,7 @@ import StudentIDModal from "./components/StudentIDModal";
 import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
 import LoginPage from "./components/LoginPage";
+import ActivateAccountPage from "./components/ActivateAccountPage";
 import UsersAdminModal from "./components/UsersAdminModal";
 import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./components/SkeletonLoader";
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
@@ -162,7 +163,8 @@ export default function App() {
       if (
         typeof window !== 'undefined' &&
         window.location.hash !== '#inquire' &&
-        window.location.pathname !== '/reset-password'
+        window.location.pathname !== '/reset-password' &&
+        window.location.pathname !== '/activate-account'
       ) {
         window.history.replaceState({}, '', '/login');
       }
@@ -206,8 +208,10 @@ export default function App() {
       }
 
       if (!authState.user) {
-        const isResetRoute = window.location.pathname === '/reset-password';
-        if (authState.checked && !isResetRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
+        const isPublicAuthRoute =
+          window.location.pathname === '/reset-password' ||
+          window.location.pathname === '/activate-account';
+        if (authState.checked && !isPublicAuthRoute && (window.location.pathname !== '/login' || window.location.search !== '')) {
           window.history.replaceState({}, '', '/login');
         }
         return;
@@ -2110,6 +2114,7 @@ export default function App() {
             onOpenStudentProfile={handleOpenStudentProfile}
             onEditStudent={handleOpenStudentProfile}
             onDeleteStudent={handleDeleteStudent}
+            onRefresh={fetchDashboardData}
           />
         );
       }
@@ -2243,17 +2248,64 @@ export default function App() {
     );
   }
 
-  if (!authState.checked && (typeof window === 'undefined' || window.location.pathname !== '/login')) {
+  if (!authState.checked && (typeof window === 'undefined' || (window.location.pathname !== '/login' && window.location.pathname !== '/activate-account' && window.location.pathname !== '/reset-password'))) {
     return null;
   }
 
   if (!authState.user) {
+    if (typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
+      return (
+        <ActivateAccountPage
+          onBackToLogin={(activated) => {
+            const target = activated ? '/login?activated=1' : '/login';
+            window.history.replaceState({}, '', target);
+            window.location.reload();
+          }}
+        />
+      );
+    }
     return (
       <LoginPage
         onLoginSuccess={(user) => {
           setAuthState({ checked: true, user });
         }}
       />
+    );
+  }
+
+  if (authState.user?.role === 'student') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto font-bold text-lg">
+            {(authState.user.name || 'S').charAt(0).toUpperCase()}
+          </div>
+          <div>
+            <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+              Student Account Active
+            </span>
+            <h1 className="text-xl font-bold text-slate-900 mt-2">Welcome, {authState.user.name}</h1>
+            <p className="text-xs text-slate-500 mt-1">{authState.user.email}</p>
+          </div>
+          <p className="text-xs text-slate-600">
+            Your EduPulse Student Portal account is active and verified.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await apiFetch('/api/auth/logout', { method: 'POST' });
+              } catch {}
+              clearCsrfToken();
+              setAuthState({ checked: true, user: null });
+              window.history.replaceState({}, '', '/login');
+            }}
+            className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition-colors"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
     );
   }
 
