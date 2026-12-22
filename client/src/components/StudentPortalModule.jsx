@@ -1,4 +1,5 @@
 import React from 'react';
+import StudentProfileModule from './StudentProfileModule';
 import {
   LayoutDashboard,
   User,
@@ -136,6 +137,10 @@ export default function StudentPortalModule({
   onNavigate,
   onLogout,
 }) {
+  if (activeTab === 'profile') {
+    return <StudentProfileModule currentUser={currentUser} onLogout={onLogout} />;
+  }
+
   if (activeTab !== 'dashboard') {
     const meta = BLANK_MODULES[activeTab] || BLANK_MODULES.profile;
     const Icon = meta.icon;

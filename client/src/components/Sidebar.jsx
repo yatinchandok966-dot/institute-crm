@@ -17,7 +17,6 @@ import {
   Presentation,
   CalendarClock,
   ClipboardList,
-  User,
   Award,
   Bell
 } from 'lucide-react';
@@ -32,7 +31,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           title: 'STUDENT PORTAL',
           items: [
             { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-            { id: 'profile', label: 'My Profile', icon: User },
             { id: 'student-courses', label: 'Enrolled Courses / Batches', icon: BookOpen },
             { id: 'student-fees', label: 'Fees & Payments', icon: CreditCard },
             { id: 'student-requests', label: 'Requests & Responses', icon: ClipboardList },
