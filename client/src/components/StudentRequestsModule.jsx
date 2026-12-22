@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   MessageSquareText,
   Send,
@@ -465,7 +466,7 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
       </div>
 
       {/* Request Tracking Detail Modal */}
-      {selectedRequest && (
+      {selectedRequest && createPortal(
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white">
@@ -574,7 +575,8 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

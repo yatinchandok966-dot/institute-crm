@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { GraduationCap, Search, Mail, CreditCard, Pencil, Trash2, AlertTriangle, X, Calendar, ChevronDown, Send, Loader2, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -683,7 +684,7 @@ export default function StudentsModule({
       </div>
 
       {/* Delete Student Confirmation Modal */}
-      {studentToDelete && (
+      {studentToDelete && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between">
@@ -726,7 +727,8 @@ export default function StudentsModule({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
