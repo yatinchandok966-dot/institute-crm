@@ -522,23 +522,23 @@ export default function StudentsModule({
       )}
 
       {/* Students Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden w-full min-w-0">
+        <div className="overflow-x-auto w-full">
 
-          <table className="w-full text-left text-xs">
+          <table className={`w-full ${isTrainer ? 'min-w-[720px]' : 'min-w-[1220px]'} text-left text-xs`}>
             <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
               <tr>
-                <th className="px-4 py-3">Student Name & ID</th>
-                <th className="px-4 py-3">Admission #</th>
-                <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">Course & Batch</th>
-                <th className="px-4 py-3">Email</th>
-                {!isTrainer && <th className="px-4 py-3">Account Status</th>}
-                {!isTrainer && <th className="px-4 py-3">Email Status</th>}
-                {!isTrainer && <th className="px-4 py-3">Activation Date</th>}
-                {!isTrainer && <th className="px-4 py-3">Total Fee</th>}
-                {!isTrainer && <th className="px-4 py-3">Fee Status</th>}
-                {!isTrainer && <th className="px-4 py-3 text-right">Actions</th>}
+                <th className="px-4 py-3 whitespace-nowrap">Student Name & ID</th>
+                <th className="px-4 py-3 whitespace-nowrap">Admission #</th>
+                <th className="px-4 py-3 whitespace-nowrap">Date</th>
+                <th className="px-4 py-3 whitespace-nowrap">Course & Batch</th>
+                <th className="px-4 py-3 whitespace-nowrap">Email</th>
+                {!isTrainer && <th className="px-4 py-3 whitespace-nowrap">Account Status</th>}
+                {!isTrainer && <th className="px-4 py-3 whitespace-nowrap">Email Status</th>}
+                {!isTrainer && <th className="px-4 py-3 whitespace-nowrap">Activation Date</th>}
+                {!isTrainer && <th className="px-4 py-3 whitespace-nowrap">Total Fee</th>}
+                {!isTrainer && <th className="px-4 py-3 whitespace-nowrap">Fee Status</th>}
+                {!isTrainer && <th className="px-4 py-3 text-right whitespace-nowrap">Actions</th>}
               </tr>
             </thead>
 
@@ -562,24 +562,24 @@ export default function StudentsModule({
                     key={student.id}
                     className="hover:bg-slate-50 transition-colors"
                   >
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap">
                       <button
                         onClick={() => onOpenStudentProfile && onOpenStudentProfile(student)}
-                        className="font-bold text-slate-900 text-sm hover:text-indigo-600 hover:underline text-left transition-colors cursor-pointer"
+                        className="font-bold text-slate-900 text-sm hover:text-indigo-600 hover:underline text-left transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {student.name}
                       </button>
-                      <div className="text-[11px] text-indigo-700 font-mono font-semibold">
+                      <div className="text-[11px] text-indigo-700 font-mono font-semibold whitespace-nowrap">
                         {student.studentId}
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono font-semibold text-slate-800">
-                      {student.admissionNo || "â€”"}
+                    <td className="px-4 py-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                      {student.admissionNo || "—"}
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                       {formatDisplayDate(getStudentDate(student))}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap">
                       <div className="font-semibold text-slate-800">
                         {student.course}
                       </div>
