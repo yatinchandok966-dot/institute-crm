@@ -990,9 +990,10 @@ router.get('/certifications', async (req, res) => {
 
     const payload = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
       const studentRes = await client.query(
-        `SELECT id, student_id, name, email, phone, status, admission_date
+        `SELECT id, student_id_code AS student_id, CONCAT_WS(' ', first_name, last_name) AS name,
+                email, phone, enrollment_status AS status, date AS admission_date, admission_no
          FROM students
-         WHERE id = $1
+         WHERE id = $1 AND deleted_at IS NULL
          LIMIT 1`,
         [studentDbId]
       );
@@ -1008,17 +1009,20 @@ router.get('/certifications', async (req, res) => {
            e.lifecycle_status,
            COALESCE(c.name, a.course, 'Course') AS course_name,
            c.code AS course_code,
-           b.name AS batch_name,
+           b.batch_name,
            b.batch_code,
            b.status AS batch_status,
            b.end_date AS batch_end_date
          FROM enrollments e
          LEFT JOIN courses c ON c.id = e.course_id
          LEFT JOIN batches b ON b.id = e.batch_id
+         LEFT JOIN students s ON s.id = e.student_id
          LEFT JOIN LATERAL (
-           SELECT course FROM admissions WHERE student_id = e.student_id ORDER BY id DESC LIMIT 1
+           SELECT course FROM admissions
+           WHERE admission_no = s.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND phone = s.phone)
+           ORDER BY (admission_no = s.admission_no) DESC, id DESC LIMIT 1
          ) a ON TRUE
-         WHERE e.student_id = $1
+         WHERE e.student_id = $1 AND e.deleted_at IS NULL
          ORDER BY e.enrollment_date DESC NULLS LAST, e.id DESC`,
         [studentDbId]
       );
@@ -1155,7 +1159,8 @@ router.post('/certifications/requests', validateBody(certificateRequestSchema), 
 
     const result = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
       const studentRes = await client.query(
-        `SELECT id, student_id, name, email FROM students WHERE id = $1 LIMIT 1`,
+        `SELECT id, student_id_code AS student_id, CONCAT_WS(' ', first_name, last_name) AS name, email
+         FROM students WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
         [studentDbId]
       );
       if (!studentRes.rows.length) {
@@ -1405,7 +1410,8 @@ router.post('/requests', validateBody(createStudentRequestSchema), async (req, r
 
     const result = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
       const stuRes = await client.query(
-        `SELECT id, student_id, name, email FROM students WHERE id = $1 LIMIT 1`,
+        `SELECT id, student_id_code AS student_id, CONCAT_WS(' ', first_name, last_name) AS name, email
+         FROM students WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
         [studentDbId]
       );
       if (!stuRes.rows.length) {

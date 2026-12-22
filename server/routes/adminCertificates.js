@@ -65,8 +65,8 @@ router.get('/requests', async (req, res) => {
            r.reviewed_at,
            r.certificate_id,
            r.created_at,
-           s.name AS student_name,
-           s.student_id AS student_code,
+           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+           s.student_id_code AS student_code,
            s.email AS student_email,
            s.phone AS student_phone,
            sc.certificate_code,
@@ -120,7 +120,7 @@ router.post('/requests/:id/approve', async (req, res) => {
 
     const outcome = await withDbContext(req.user, async (client) => {
       const reqRes = await client.query(
-        `SELECT r.*, s.name AS student_name, s.email AS student_email, s.student_id AS student_code
+        `SELECT r.*, CONCAT_WS(' ', s.first_name, s.last_name) AS student_name, s.email AS student_email, s.student_id_code AS student_code
          FROM student_certificate_requests r
          JOIN students s ON s.id = r.student_id
          WHERE r.id = $1
@@ -258,7 +258,7 @@ router.post('/requests/:id/reject', async (req, res) => {
 
     const outcome = await withDbContext(req.user, async (client) => {
       const reqRes = await client.query(
-        `SELECT r.*, s.name AS student_name, s.email AS student_email, s.student_id AS student_code
+        `SELECT r.*, CONCAT_WS(' ', s.first_name, s.last_name) AS student_name, s.email AS student_email, s.student_id_code AS student_code
          FROM student_certificate_requests r
          JOIN students s ON s.id = r.student_id
          WHERE r.id = $1

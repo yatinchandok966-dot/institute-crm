@@ -1575,8 +1575,10 @@ export async function notifyBatchStudents({
 
     if (batchName) {
       const admRes = await pool.query(
-        `SELECT DISTINCT student_id FROM admissions
-         WHERE student_id IS NOT NULL AND LOWER(TRIM(COALESCE(batch, ''))) = LOWER(TRIM($1))`,
+        `SELECT DISTINCT s.id AS student_id
+         FROM admissions a
+         JOIN students s ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
+         WHERE s.deleted_at IS NULL AND LOWER(TRIM(COALESCE(a.batch, ''))) = LOWER(TRIM($1))`,
         [batchName]
       );
       for (const r of admRes.rows) {
@@ -1619,7 +1621,7 @@ export async function notifyAllActiveStudents({
 }) {
   try {
     const { rows } = await pool.query(
-      `SELECT id FROM students WHERE COALESCE(status, 'Active') <> 'Dropped'`
+      `SELECT id FROM students WHERE deleted_at IS NULL AND COALESCE(enrollment_status, 'Active') <> 'Dropped'`
     );
     let count = 0;
     for (const row of rows) {
@@ -1651,12 +1653,23 @@ export async function syncStudentFeeNotifications({ studentId, userId }) {
   try {
     if (!studentId) return;
     const todayStr = getTodayISTDateStr();
-    const { rows: admRows } = await pool.query(
-      `SELECT id, student_id, student_name, course, admission_date, total_fees, paid_fees, due_fees,
-              installment_plan, installment_months, next_due_date
-       FROM admissions
-       WHERE student_id = $1 AND COALESCE(due_fees, 0) > 0`,
+    const stuInfoRes = await pool.query(
+      `SELECT id, admission_no, phone FROM students WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
       [studentId]
+    );
+    const stuInfo = stuInfoRes.rows[0];
+    if (!stuInfo) return;
+
+    const { rows: admRows } = await pool.query(
+      `SELECT id, student_name, course, admission_date, total_course_fee AS total_fees,
+              admission_fee_paid AS paid_fees, fee_due AS due_fees
+       FROM admissions
+       WHERE COALESCE(fee_due, 0) > 0
+         AND (
+           ($1 <> '' AND admission_no = $1)
+           OR ($2 <> '' AND phone = $2)
+         )`,
+      [stuInfo.admission_no || '', stuInfo.phone || '']
     );
 
     for (const adm of admRows) {

@@ -29,8 +29,8 @@ router.get('/', async (req, res) => {
       const resDb = await client.query(
         `SELECT
            r.*,
-           s.name AS student_name,
-           s.student_id AS student_code,
+           CONCAT_WS(' ', s.first_name, s.last_name) AS student_name,
+           s.student_id_code AS student_code,
            s.email AS student_email,
            s.phone AS student_phone,
            u.name AS reviewed_by_name
@@ -92,7 +92,7 @@ router.patch('/:id/status', validateBody(updateStatusSchema), async (req, res) =
 
     const outcome = await withDbContext(req.user, async (client) => {
       const existingRes = await client.query(
-        `SELECT r.*, s.name AS student_name, s.email AS student_email, s.student_id AS student_code
+        `SELECT r.*, CONCAT_WS(' ', s.first_name, s.last_name) AS student_name, s.email AS student_email, s.student_id_code AS student_code
          FROM student_requests r
          JOIN students s ON s.id = r.student_id
          WHERE r.id = $1
