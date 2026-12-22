@@ -94,6 +94,8 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
   const [openDropdown, setOpenDropdown] = useState(null);
   const [publicCourses, setPublicCourses] = useState([]);
   const [publicColleges, setPublicColleges] = useState([]);
+  const [customCollege, setCustomCollege] = useState('');
+  const [isOtherCollege, setIsOtherCollege] = useState(false);
   const formContainerRef = useRef(null);
 
   useEffect(() => {
@@ -108,7 +110,14 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
           const match = list.find(
             (c) => String(c.name || '').trim().toLowerCase() === String(prev.college).trim().toLowerCase()
           );
-          return match ? { ...prev, college: match.name } : prev;
+          if (match) {
+            setIsOtherCollege(false);
+            return { ...prev, college: match.name };
+          }
+          // Je URL vich koi aisa college aave jo list vich nahi hai, taan Other select karke input box khol do
+          setIsOtherCollege(true);
+          setCustomCollege(prev.college);
+          return { ...prev, college: 'other' };
         });
       })
       .catch(() => null);
@@ -157,6 +166,8 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
     setOpenDropdown((prev) => (prev === id ? null : id));
   };
 
+  const displayCollege = (isOtherCollege ? customCollege : formData.college || '').trim();
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.name.trim()) {
@@ -195,7 +206,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       name: formData.name.trim(),
       phone: formatPhoneWithCountryCode(formData.countryCode, cleanPhone),
       email: cleanEmail,
-      college: (formData.college || '').trim(),
+      college: displayCollege,
       course: formData.course,
       source: 'QR Code (Campus Reception)',
       status: 'New',
@@ -221,7 +232,6 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
       try {
         res = await postLead();
       } catch (firstErr) {
-        // iOS Safari can fail with "TypeError: Load failed" on a stale HTTP/2 keep-alive socket after form idle time; retry once on a fresh connection.
         await new Promise((r) => setTimeout(r, 400));
         res = await postLead();
       }
@@ -277,10 +287,10 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
               <span className="text-slate-400">Contact Number:</span>
               <strong className="text-slate-800 font-mono">{formData.phone}</strong>
             </div>
-            {formData.college && (
+            {displayCollege && (
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">College Name:</span>
-                <span className="font-semibold text-slate-800 truncate max-w-[200px]">{formData.college}</span>
+                <span className="font-semibold text-slate-800 truncate max-w-[200px]">{displayCollege}</span>
               </div>
             )}
             {formData.course && (
@@ -317,6 +327,8 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
                   qualification: '',
                   notes: ''
                 });
+                setIsOtherCollege(false);
+                setCustomCollege('');
                 setIsSubmitted(false);
               }}
               className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors"
@@ -447,23 +459,41 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
             </label>
             <CustomSelect
               id="college"
-              value={formData.college}
-              options={publicColleges.map((c) => ({
-                value: c.name,
-                label: c.city ? `${c.name} (${c.city})` : c.name
-              }))}
-              placeholder={
-                publicColleges.length > 0
-                  ? 'Select College Name'
-                  : 'No partner colleges added yet'
-              }
+              value={isOtherCollege ? 'other' : formData.college}
+              options={[
+                ...publicColleges.map((c) => ({
+                  value: c.name,
+                  label: c.city ? `${c.name} (${c.city})` : c.name
+                })),
+                { value: 'other', label: 'Other (Enter College Name)' }
+              ]}
+              placeholder="Select College Name"
               isOpen={openDropdown === 'college'}
               onToggle={toggleDropdown}
               onSelect={(val) => {
-                setFormData({ ...formData, college: val });
+                if (val === 'other') {
+                  setIsOtherCollege(true);
+                  setFormData({ ...formData, college: 'other' });
+                } else {
+                  setIsOtherCollege(false);
+                  setCustomCollege('');
+                  setFormData({ ...formData, college: val });
+                }
                 setOpenDropdown(null);
               }}
             />
+
+            {isOtherCollege && (
+              <input
+                type="text"
+                required
+                value={customCollege}
+                onChange={(e) => setCustomCollege(e.target.value)}
+                placeholder="Enter your college name..."
+                className="w-full mt-2 px-3.5 py-2.5 bg-white border border-indigo-400 rounded-xl text-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-medium"
+                autoFocus
+              />
+            )}
           </div>
 
           {/* Program of Interest */}

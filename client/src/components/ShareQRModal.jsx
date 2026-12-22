@@ -77,6 +77,7 @@ export default function ShareQRModal({ isOpen, onClose, courses }) {
   const [activeTab, setActiveTab] = useState('qr'); // 'qr' | 'standee'
   const [partnerColleges, setPartnerColleges] = useState([]);
   const [selectedCollege, setSelectedCollege] = useState('');
+  const [customCollege, setCustomCollege] = useState('');
   const printRef = useRef(null);
 
   useEffect(() => {
@@ -95,11 +96,12 @@ export default function ShareQRModal({ isOpen, onClose, courses }) {
 
   if (!isOpen) return null;
 
-  // Compute public form inquiry URL (optionally tagged with a Partner College for college visits)
+  // Compute public form inquiry URL (optionally tagged with a Partner College or custom college)
   const baseUrl = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : 'http://localhost:3000';
   const cleanBase = baseUrl.replace(/\/$/, '');
-  const publicInquiryUrl = selectedCollege
-    ? `${cleanBase}/?college=${encodeURIComponent(selectedCollege)}#inquire`
+  const finalCollege = selectedCollege === 'other' ? customCollege.trim() : selectedCollege;
+  const publicInquiryUrl = finalCollege
+    ? `${cleanBase}/?college=${encodeURIComponent(finalCollege)}#inquire`
     : `${cleanBase}/#inquire`;
 
   // High-res QR code URL using standard public QR generator API with high error correction
@@ -145,7 +147,7 @@ EduPulse`;
     return await res.blob();
   };
 
-  // Platform Share Handler: shares the direct link and invitation message across any selected platform
+  // Platform Share Handler
   const handlePlatformShare = async (platformId) => {
     switch (platformId) {
       case 'whatsapp': {
@@ -239,7 +241,7 @@ EduPulse`;
     }
   };
 
-  // Supported Platforms List with Official Brand Styling matching reference image
+  // Supported Platforms List
   const sharePlatforms = [
     {
       id: 'whatsapp',
@@ -307,7 +309,7 @@ EduPulse`;
     }
   ];
 
-  // Generate a Paytm-style clean branded QR card image with clear admission text on the card itself
+  // Generate a Paytm-style clean branded QR card image
   const generatePaytmQRCardBlob = async () => {
     try {
       const qrBlob = await getQrBlob();
@@ -326,11 +328,9 @@ EduPulse`;
               return resolve(qrBlob);
             }
 
-            // 1. Card Background
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // 2. Paytm-style top header band (EduPulse Indigo)
             ctx.fillStyle = '#4f46e5';
             if (ctx.roundRect) {
               ctx.beginPath();
@@ -340,7 +340,6 @@ EduPulse`;
               ctx.fillRect(24, 24, canvas.width - 48, 88);
             }
 
-            // Header Brand Text
             ctx.fillStyle = '#ffffff';
             ctx.font = 'bold 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.textAlign = 'center';
@@ -350,12 +349,10 @@ EduPulse`;
             ctx.fillStyle = '#e0e7ff';
             ctx.fillText('OFFICIAL CAMPUS ADMISSIONS', canvas.width / 2, 88);
 
-            // 3. User Requested Message Heading
             ctx.fillStyle = '#0f172a';
             ctx.font = 'bold 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillText("Here's our official QR Code!", canvas.width / 2, 150);
 
-            // 4. User Requested Message Subheading
             ctx.fillStyle = '#4f46e5';
             ctx.font = 'bold 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillText("Scan & get admission in our academy", canvas.width / 2, 178);
@@ -364,7 +361,6 @@ EduPulse`;
             ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillText("Quick admission form • Free demo class • Career counseling", canvas.width / 2, 202);
 
-            // 5. QR Code Box
             ctx.fillStyle = '#f8fafc';
             ctx.strokeStyle = '#e2e8f0';
             ctx.lineWidth = 2;
@@ -377,10 +373,8 @@ EduPulse`;
               ctx.strokeRect(145, 226, 350, 350);
             }
 
-            // Draw QR Code
             ctx.drawImage(img, 165, 246, 310, 310);
 
-            // 6. Pill Badge under QR
             ctx.fillStyle = '#eef2ff';
             if (ctx.roundRect) {
               ctx.beginPath();
@@ -394,7 +388,6 @@ EduPulse`;
             ctx.font = 'bold 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillText("📷 Point phone camera or WhatsApp scanner to apply", canvas.width / 2, 618);
 
-            // 7. Direct Link & Footer
             ctx.fillStyle = '#0f172a';
             ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace';
             ctx.fillText(publicInquiryUrl, canvas.width / 2, 665);
@@ -677,16 +670,6 @@ EduPulse`;
           </div>
 
           <div className="flex items-center gap-1.5">
-            {/* {isShareSheetOpen && (
-              <button
-                onClick={() => setIsShareSheetOpen(false)}
-                className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
-                title="Back to QR Code"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to QR</span>
-              </button>
-            )} */}
             <button
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition-colors cursor-pointer"
@@ -704,7 +687,7 @@ EduPulse`;
           </div>
         )}
 
-        {/* Tab Switcher (Only visible when not in sub-share-sheet view) */}
+        {/* Tab Switcher */}
         {!isShareSheetOpen && (
           <div className="flex border-b border-slate-200 bg-white px-6">
             <button
@@ -733,12 +716,9 @@ EduPulse`;
 
         {/* Modal Body */}
         <div className={`${isShareSheetOpen ? 'p-4 space-y-3.5' : 'p-6 space-y-6'} overflow-y-auto flex-1`}>
-          {/* ========================================================
-              VIEW 1: SHARE SHEET (Requested by User like 2nd reference image)
-              ======================================================== */}
           {isShareSheetOpen ? (
             <div className="space-y-3.5 animate-in fade-in duration-150">
-              {/* Item Preview Card (Compact, matches reference image 2 top card) */}
+              {/* Item Preview Card */}
               <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2.5 shadow-2xs">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
@@ -773,7 +753,6 @@ EduPulse`;
                 </button>
               </div>
 
-              {/* Section Heading: "Share using" with compact spacing */}
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
@@ -784,7 +763,6 @@ EduPulse`;
                   </span>
                 </div>
 
-                {/* Platforms Grid: Reduced gap and compact cards */}
                 <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
                   {sharePlatforms.map((platform) => (
                     <button
@@ -792,14 +770,12 @@ EduPulse`;
                       onClick={() => handlePlatformShare(platform.id)}
                       className="group flex flex-col items-center text-center p-1.5 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-all cursor-pointer active:scale-95"
                     >
-                      {/* Compact Brand Logo Container */}
                       <div
                         className={`w-11 h-11 rounded-xl flex items-center justify-center shadow-2xs transition-transform duration-200 group-hover:scale-108 group-hover:shadow-xs ${platform.bg} ${platform.hoverBg}`}
                       >
                         {platform.icon}
                       </div>
 
-                      {/* Compact Labels with tight gap */}
                       <span className="text-[11px] font-semibold text-slate-800 mt-1.5 truncate w-full group-hover:text-indigo-600 transition-colors leading-tight">
                         {platform.name}
                       </span>
@@ -810,49 +786,16 @@ EduPulse`;
                   ))}
                 </div>
               </div>
-
-              {/* Bottom Quick Action: Copy Full Invitation Text */}
-              {/* <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
-                <button
-                  onClick={handleCopyFullMessage}
-                  className="flex-1 py-1.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer truncate"
-                >
-                  {copiedFullMessage ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="text-emerald-700 truncate">Copied Full Message!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                      <span className="truncate">Copy Full Invitation Message</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  onClick={() => setIsShareSheetOpen(false)}
-                  className="py-1.5 px-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Back</span>
-                </button>
-              </div> */}
             </div>
           ) : activeTab === 'qr' ? (
-            /* ========================================================
-               VIEW 2: QR CODE & SHARE LINK (Standard Modal View)
-               ======================================================== */
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
               {/* Left Side: Branded Admission QR Card Preview */}
               <div className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-2xl border border-slate-200 text-center shadow-2xs">
-                {/* Brand Header Band */}
                 <div className="w-full bg-indigo-600 text-white rounded-xl py-2 px-3 mb-3 shadow-2xs">
                   <div className="font-bold text-xs tracking-tight">EduPulse Academy</div>
                   <div className="text-[9px] uppercase tracking-wider text-indigo-200 font-semibold">Campus Admissions Desk</div>
                 </div>
 
-                {/* Primary Heading requested by user */}
                 <h4 className="text-xs font-bold text-slate-900 leading-tight">
                   Here's our official QR Code!
                 </h4>
@@ -860,7 +803,6 @@ EduPulse`;
                   Scan & get admission in our academy
                 </p>
 
-                {/* QR Code Container */}
                 <div className="bg-white p-2.5 rounded-xl border border-slate-200 shadow-xs my-2.5">
                   <img
                     src={qrImageUrl}
@@ -869,7 +811,6 @@ EduPulse`;
                   />
                 </div>
 
-                {/* Scan Badge */}
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold rounded-full">
                   <Sparkles className="w-3 h-3" />
                   <span>Scan with Phone Camera or WhatsApp</span>
@@ -879,7 +820,6 @@ EduPulse`;
                   {publicInquiryUrl}
                 </p>
 
-                {/* QR Image Download and Copy Buttons */}
                 <div className="grid grid-cols-2 gap-2 w-full mt-3 pt-3 border-t border-slate-200/80">
                   <button
                     onClick={handleDownloadQR}
@@ -911,7 +851,7 @@ EduPulse`;
                 </div>
               </div>
 
-              {/* URL & Instant Actions */}
+              {/* Right Side: URL & Instant Actions */}
               <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -919,7 +859,13 @@ EduPulse`;
                   </label>
                   <select
                     value={selectedCollege}
-                    onChange={(e) => setSelectedCollege(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedCollege(val);
+                      if (val !== 'other') {
+                        setCustomCollege('');
+                      }
+                    }}
                     className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   >
                     <option value="">General QR / Link (Student selects college in form)</option>
@@ -928,8 +874,21 @@ EduPulse`;
                         {c.name}{c.city ? ` (${c.city})` : ''}
                       </option>
                     ))}
+                    <option value="other">Other (Enter College Name)</option>
                   </select>
+
+                  {selectedCollege === 'other' && (
+                    <input
+                      type="text"
+                      value={customCollege}
+                      onChange={(e) => setCustomCollege(e.target.value)}
+                      placeholder="Enter college name..."
+                      className="w-full mt-2 px-3 py-1.5 bg-white border border-indigo-400 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      autoFocus
+                    />
+                  )}
                 </div>
+
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Direct Public Inquiry URL
@@ -961,7 +920,6 @@ EduPulse`;
                   </div>
                 </div>
 
-                {/* Primary Share Button: Opens the platform Share Sheet requested by user */}
                 <div className="pt-1 space-y-2.5">
                   <button
                     onClick={() => setIsShareSheetOpen(true)}
@@ -975,36 +933,6 @@ EduPulse`;
                   <p className="text-[10.5px] text-slate-500 text-center leading-relaxed">
                     Shares direct link with: <span className="text-indigo-700 font-semibold">"Here's our official admission link! Apply & get admission in our academy"</span>
                   </p>
-
-                  {/* Quick-Access Platform Icons right on modal for instant 1-click sharing */}
-                  {/* <div className="pt-1">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Quick Share to:
-                      </span>
-                      <button
-                        onClick={() => setIsShareSheetOpen(true)}
-                        className="text-[10.5px] text-indigo-600 font-bold hover:underline cursor-pointer"
-                      >
-                        View all platforms &rarr;
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-1.5">
-                      {sharePlatforms.slice(0, 6).map((p) => (
-                        <button
-                          key={p.id}
-                          onClick={() => handlePlatformShare(p.id)}
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-2xs transition-all hover:scale-110 active:scale-95 cursor-pointer ${p.bg} ${p.hoverBg}`}
-                          title={`Share directly to ${p.name}`}
-                        >
-                          <div className="scale-75">
-                            {p.icon}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div> */}
 
                   <div className="flex items-center gap-2 pt-1">
                     <button
@@ -1025,7 +953,6 @@ EduPulse`;
                   </div>
                 </div>
 
-                {/* Workflow explanation box */}
                 <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 space-y-1">
                   <div className="font-bold flex items-center gap-1.5 text-emerald-800">
                     <Info className="w-3.5 h-3.5" />
@@ -1038,9 +965,6 @@ EduPulse`;
               </div>
             </div>
           ) : (
-            /* ========================================================
-               VIEW 3: FRONT-DESK STANDEE PREVIEW & PRINT
-               ======================================================== */
             <div className="space-y-4">
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 text-center max-w-md mx-auto shadow-xs">
                 <div className="flex items-center justify-center gap-2 mb-2">
@@ -1085,7 +1009,6 @@ EduPulse`;
 
         {/* Footer */}
         <div className={`${isShareSheetOpen ? 'px-4 py-2.5' : 'px-6 py-3'} bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500`}>
-          {/* <span>Target Destination: <strong>Leads & Inquiries Table</strong></span> */}
           <div className="flex items-center gap-2">
             {isShareSheetOpen && (
               <button
