@@ -21,8 +21,8 @@ const TOAST_ICON_CONFIG = {
   attendance: { icon: ClipboardCheck, color: 'text-lime-700 bg-lime-50', border: 'border-l-lime-500 ring-lime-500/20', dot: 'bg-lime-600' },
   attendance_warning: { icon: AlertTriangle, color: 'text-orange-600 bg-orange-50', border: 'border-l-orange-500 ring-orange-500/20', dot: 'bg-orange-600' },
   fee_due: { icon: CreditCard, color: 'text-amber-600 bg-amber-50', border: 'border-l-amber-500 ring-amber-500/20', dot: 'bg-amber-600' },
-  request_status: { icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50', border: 'border-l-indigo-500 ring-indigo-500/20', dot: 'bg-indigo-600' },
-  student_request: { icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50', border: 'border-l-indigo-500 ring-indigo-500/20', dot: 'bg-indigo-600' },
+  request_status: { icon: ClipboardCheck, color: 'text-blue-600 bg-blue-50', border: 'border-l-blue-500 ring-blue-500/20', dot: 'bg-blue-600' },
+  student_request: { icon: ClipboardCheck, color: 'text-blue-600 bg-blue-50', border: 'border-l-blue-500 ring-blue-500/20', dot: 'bg-blue-600' },
   announcement: { icon: Megaphone, color: 'text-pink-600 bg-pink-50', border: 'border-l-pink-500 ring-pink-500/20', dot: 'bg-pink-600' },
 };
 
