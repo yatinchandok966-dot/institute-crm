@@ -2907,7 +2907,8 @@ app.post('/api/batches/:id/assign', async (req, res) => {
 
     const bRes = await dbQuery(
       req,
-      `SELECT b.batch_name, b.course_id, c.name AS course_name, b.instructor_name, b.schedule_time, b.working_days
+      `SELECT b.batch_name, b.course_id, c.name AS course_name, COALESCE(c.fee_amount, 0) AS course_fee,
+              b.instructor_name, b.schedule_time, b.working_days
        FROM batches b
        LEFT JOIN courses c ON c.id = b.course_id
        WHERE b.id = $1`,
@@ -2918,6 +2919,7 @@ app.post('/api/batches/:id/assign', async (req, res) => {
     const batchName = batchInfo.batch_name;
     const batchCourseId = batchInfo.course_id || null;
     const batchCourseName = batchInfo.course_name || '';
+    const batchCourseFee = Number(batchInfo.course_fee || 0);
 
     for (const stuId of studentIds) {
       const sameBatchCheck = await dbQuery(
@@ -2946,9 +2948,9 @@ app.post('/api/batches/:id/assign', async (req, res) => {
         } else {
           await dbQuery(
             req,
-            `INSERT INTO enrollments (student_id, course_id, batch_id, status, lifecycle_status)
-             VALUES ($1, $2, $3, 'Enrolled', 'Active')`,
-            [stuId, batchCourseId, batchId]
+            `INSERT INTO enrollments (student_id, course_id, batch_id, total_fee, discount, paid_fee, due_fee, status, lifecycle_status)
+             VALUES ($1, $2, $3, $4, 0, 0, $4, 'Enrolled', 'Active')`,
+            [stuId, batchCourseId, batchId, batchCourseFee]
           );
         }
       }
