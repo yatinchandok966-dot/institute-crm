@@ -1054,47 +1054,7 @@ router.get('/certifications', async (req, res) => {
 
       const completedCourses = coursesList.filter((c) => c.isCompleted);
 
-      const certByEnrollment = new Map();
-certsRes.rows.forEach((c) => {
-  if (c.enrollment_id) certByEnrollment.set(String(c.enrollment_id), c);
-});
-
-const pendingByEnrollment = new Map();
-reqsRes.rows.forEach((r) => {
-  if (r.enrollment_id && r.status === 'Pending') {
-    pendingByEnrollment.set(String(r.enrollment_id), r);
-  }
-});
-
-const enrolledCourses = coursesList.map((c) => {
-  const cert = certByEnrollment.get(String(c.enrollmentId)) || null;
-  const pending = pendingByEnrollment.get(String(c.enrollmentId)) || null;
-
-  return {
-    ...c,
-    hasIssuedCertificate: Boolean(cert),
-    issuedCertificate: cert
-      ? {
-          id: cert.id,
-          enrollmentId: cert.enrollment_id,
-          courseId: cert.course_id,
-          courseName: cert.course_name,
-          certificateCode: cert.certificate_code,
-          certificateType: cert.certificate_type,
-          status: cert.status,
-          issueDate: cert.issue_date ? formatDateOnly(cert.issue_date) : null,
-          remarks: cert.remarks || null,
-          issuedByName: cert.issued_by_name || 'EduPulse Administration',
-        }
-      : null,
-    hasPendingRequest: Boolean(pending),
-    pendingRequestId: pending?.id || null,
-  };
-});
-
-const eligibleCourses = enrolledCourses.filter((c) => c.canRequestCompletion);
-
-      const certsRes = await client.query(
+            const certsRes = await client.query(
         `SELECT
            sc.id,
            sc.student_id,
@@ -1139,6 +1099,48 @@ const eligibleCourses = enrolledCourses.filter((c) => c.canRequestCompletion);
          ORDER BY r.created_at DESC, r.id DESC`,
         [studentDbId]
       );
+
+            const certByEnrollment = new Map();
+certsRes.rows.forEach((c) => {
+  if (c.enrollment_id) certByEnrollment.set(String(c.enrollment_id), c);
+});
+
+const pendingByEnrollment = new Map();
+reqsRes.rows.forEach((r) => {
+  if (r.enrollment_id && r.status === 'Pending') {
+    pendingByEnrollment.set(String(r.enrollment_id), r);
+  }
+});
+
+const enrolledCourses = coursesList.map((c) => {
+  const cert = certByEnrollment.get(String(c.enrollmentId)) || null;
+  const pending = pendingByEnrollment.get(String(c.enrollmentId)) || null;
+
+  return {
+    ...c,
+    hasIssuedCertificate: Boolean(cert),
+    issuedCertificate: cert
+      ? {
+          id: cert.id,
+          enrollmentId: cert.enrollment_id,
+          courseId: cert.course_id,
+          courseName: cert.course_name,
+          certificateCode: cert.certificate_code,
+          certificateType: cert.certificate_type,
+          status: cert.status,
+          issueDate: cert.issue_date ? formatDateOnly(cert.issue_date) : null,
+          remarks: cert.remarks || null,
+          issuedByName: cert.issued_by_name || 'EduPulse Administration',
+        }
+      : null,
+    hasPendingRequest: Boolean(pending),
+    pendingRequestId: pending?.id || null,
+  };
+});
+
+const eligibleCourses = enrolledCourses.filter((c) => c.canRequestCompletion);
+
+
 
       return {
         student: {

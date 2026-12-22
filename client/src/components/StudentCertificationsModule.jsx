@@ -227,6 +227,58 @@ export function downloadCertificatePdf(cert, student) {
   win.document.close();
 }
 
+export function openOngoingLetter(course, student) {
+  const win = window.open('', '_blank', 'width=900,height=700');
+  if (!win) {
+    alert('Please allow pop-ups to open the ongoing letter.');
+    return;
+  }
+  const name = escapeHtml(student?.name || 'Student');
+  const code = escapeHtml(student?.studentCode || '');
+  const courseName = escapeHtml(course?.courseName || 'Course');
+  const batchName = escapeHtml(course?.batchName || '—');
+  const today = escapeHtml(
+    new Date().toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })
+  );
+  win.document.write(`
+    <!doctype html><html><head><meta charset="utf-8" />
+    <title>Ongoing Course Letter</title>
+    <style>
+      @page { size: A4; margin: 18mm; }
+      body { font-family: 'Segoe UI', Roboto, Arial, sans-serif; color: #0f172a; padding: 24px; }
+      .head { text-align: center; border-bottom: 2px solid #4f46e5; padding-bottom: 12px; margin-bottom: 24px; }
+      .brand { font-size: 12px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; color: #4f46e5; }
+      .title { font-size: 22px; font-weight: 800; margin-top: 6px; }
+      .meta { font-size: 12px; color: #64748b; margin-top: 4px; }
+      .body { font-size: 14px; line-height: 1.8; }
+      .sig { margin-top: 60px; text-align: right; }
+      .sig-line { width: 200px; border-top: 1.5px solid #334155; margin-left: auto; margin-bottom: 6px; }
+      @media print { body { padding: 0; } }
+    </style></head><body>
+      <div class="head">
+        <div class="brand">EduPulse Academy</div>
+        <div class="title">Course Ongoing / Bonafide Certificate</div>
+        <div class="meta">Date: ${today}</div>
+      </div>
+      <div class="body">
+        <p>This is to certify that <strong>${name}</strong>${code ? ` (Student ID: ${code})` : ''} is currently enrolled and actively pursuing the course <strong>${courseName}</strong>${batchName !== '—' ? ` in batch <strong>${batchName}</strong>` : ''} at EduPulse Academy.</p>
+        <p>The course is currently ongoing as on ${today}. This letter is issued upon request for bonafide / ongoing-course purposes.</p>
+      </div>
+      <div class="sig">
+        <div class="sig-line"></div>
+        <div style="font-weight:700;font-size:13px;">Authorized Signatory</div>
+        <div style="font-size:11px;color:#64748b;">EduPulse Administration</div>
+      </div>
+      <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
+    </body></html>
+  `);
+  win.document.close();
+}
+
 export default function StudentCertificationsModule() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -324,6 +376,10 @@ const chosen = requestable.find(
   const requestableCourses = data.eligibleCourses?.length
   ? data.eligibleCourses
   : data.completedCourses;
+
+  const ongoingCourses = (data.enrolledCourses || []).filter(
+  (c) => !c.isCompleted && String(c.enrollmentStatus || '').toLowerCase() !== 'dropped'
+);
 
 const selectedCert = data.certificates.find(
   (c) => String(c.enrollmentId) === String(selectedEnrollmentId) && c.status === 'Issued'
@@ -459,6 +515,47 @@ const selectedPendingRequest = data.requests.find(
           </div>
         )}
       </div>
+
+            {/* Ongoing Courses — Ongoing / Bonafide Letter */}
+      {ongoingCourses.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[#4F46E5]" />
+              <h2 className="text-sm font-bold text-slate-900">Ongoing Courses</h2>
+            </div>
+            <span className="text-xs text-slate-500">{ongoingCourses.length} active</span>
+          </div>
+
+          <div className="p-5 space-y-3">
+            {ongoingCourses.map((course) => (
+              <div
+                key={course.enrollmentId || course.courseId}
+                className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    {course.courseName}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                    Batch: {course.batchName || 'Not assigned'} • Status:{' '}
+                    {course.enrollmentStatus || 'Active'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openOngoingLetter(course, data.student)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Ongoing Letter
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
 
       {/* Certificate Request Form + Request History */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
