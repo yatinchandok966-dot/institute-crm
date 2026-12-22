@@ -12,7 +12,6 @@ import {
   Users,
   Building2,
   Mail,
-  MessageSquareText,
   CalendarDays,
   Presentation,
   CalendarClock,
@@ -84,12 +83,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           title: 'FINANCE & BILLING',
           items: [
             { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'superadmin', 'counselor'] }
-          ]
-        },
-        {
-          title: 'COMMUNICATION & WORKFLOWS',
-          items: [
-            { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
           ]
         }
       ];
