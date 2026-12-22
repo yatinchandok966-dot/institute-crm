@@ -337,7 +337,7 @@ router.get('/courses', async (req, res) => {
              ct.name AS course_trainer_name,
              b.id AS batch_id,
              b.batch_code,
-             COALESCE(b.batch_name, s.batch) AS batch_name,
+             COALESCE(b.batch_name, a.batch) AS batch_name,
              TO_CHAR(b.start_date, 'YYYY-MM-DD') AS start_date,
              TO_CHAR(b.end_date, 'YYYY-MM-DD') AS end_date,
              b.schedule_time,
@@ -348,11 +348,12 @@ router.get('/courses', async (req, res) => {
              b.instructor_name AS batch_instructor_name,
              bt.name AS batch_trainer_name
            FROM students s
-           LEFT JOIN courses c ON LOWER(TRIM(c.name)) = LOWER(TRIM(s.course))
+           LEFT JOIN admissions a ON a.admission_no = s.admission_no AND a.deleted_at IS NULL
+           LEFT JOIN courses c ON LOWER(TRIM(c.name)) = LOWER(TRIM(COALESCE(NULLIF(s.course, ''), a.course)))
            LEFT JOIN trainers ct ON c.trainer_id = ct.id
-           LEFT JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(s.batch)) AND b.deleted_at IS NULL
+           LEFT JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(a.batch)) AND b.deleted_at IS NULL
            LEFT JOIN trainers bt ON b.trainer_id = bt.id
-           WHERE s.id = $1 AND (s.course IS NOT NULL OR s.batch IS NOT NULL)
+           WHERE s.id = $1 AND (s.course IS NOT NULL OR a.course IS NOT NULL OR a.batch IS NOT NULL)
            LIMIT 1`,
           [studentDbId]
         );
@@ -431,7 +432,8 @@ router.get('/fees', async (req, res) => {
       const stuRes = await client.query(
         `SELECT s.id, s.student_id_code AS "studentId",
                 CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-                s.email, s.phone, s.admission_no AS "admissionNo", s.course, s.batch
+                s.email, s.phone, s.admission_no AS "admissionNo", s.course,
+                NULL::text AS batch
          FROM students s
          WHERE s.id = $1
          LIMIT 1`,
@@ -519,6 +521,9 @@ router.get('/fees', async (req, res) => {
         enrollments = admFallbackRes.rows || [];
       }
 
+      if (!student.batch && enrollments[0]?.batch_name) {
+        student.batch = enrollments[0].batch_name;
+      }
       const enrollmentIds = enrollments.map((e) => e.enrollment_id).filter(Boolean);
 
       let payments = [];
