@@ -122,7 +122,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     } catch (e) {
       console.warn('Notifications fetch skipped', e);
     }
-  }, [enqueueToast, isStudent]);
+  }, [enqueueToast]);
 
   useEffect(() => {
     fetchUnread();
@@ -135,7 +135,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
       toastTimersRef.current.forEach((timer) => clearTimeout(timer));
       toastTimersRef.current.clear();
     };
-  }, [fetchUnread, isStudent]);
+  }, [fetchUnread]);
 
   const handleToastClick = (toast) => {
     dismissToast(toast.id);
