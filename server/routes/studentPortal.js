@@ -1031,6 +1031,10 @@ router.get('/certifications', async (req, res) => {
         const isCompleted =
           String(r.lifecycle_status || '').toLowerCase() === 'completed' ||
           String(r.batch_status || '').toLowerCase() === 'completed';
+        const batchEndDate = r.batch_end_date ? formatDateOnly(r.batch_end_date) : null;
+        const requestOpensAt = batchEndDate ? addDaysToYMD(batchEndDate, -7) : null;
+        const canRequestCompletion =
+          isCompleted || Boolean(requestOpensAt && getTodayISTDateStr() >= requestOpensAt);
         return {
           enrollmentId: r.enrollment_id,
           courseId: r.course_id,
@@ -1043,10 +1047,52 @@ router.get('/certifications', async (req, res) => {
           batchStatus: r.batch_status || null,
           batchEndDate: r.batch_end_date ? formatDateOnly(r.batch_end_date) : null,
           isCompleted,
+          requestOpensAt,
+          canRequestCompletion,
         };
       });
 
       const completedCourses = coursesList.filter((c) => c.isCompleted);
+
+      const certByEnrollment = new Map();
+certsRes.rows.forEach((c) => {
+  if (c.enrollment_id) certByEnrollment.set(String(c.enrollment_id), c);
+});
+
+const pendingByEnrollment = new Map();
+reqsRes.rows.forEach((r) => {
+  if (r.enrollment_id && r.status === 'Pending') {
+    pendingByEnrollment.set(String(r.enrollment_id), r);
+  }
+});
+
+const enrolledCourses = coursesList.map((c) => {
+  const cert = certByEnrollment.get(String(c.enrollmentId)) || null;
+  const pending = pendingByEnrollment.get(String(c.enrollmentId)) || null;
+
+  return {
+    ...c,
+    hasIssuedCertificate: Boolean(cert),
+    issuedCertificate: cert
+      ? {
+          id: cert.id,
+          enrollmentId: cert.enrollment_id,
+          courseId: cert.course_id,
+          courseName: cert.course_name,
+          certificateCode: cert.certificate_code,
+          certificateType: cert.certificate_type,
+          status: cert.status,
+          issueDate: cert.issue_date ? formatDateOnly(cert.issue_date) : null,
+          remarks: cert.remarks || null,
+          issuedByName: cert.issued_by_name || 'EduPulse Administration',
+        }
+      : null,
+    hasPendingRequest: Boolean(pending),
+    pendingRequestId: pending?.id || null,
+  };
+});
+
+const eligibleCourses = enrolledCourses.filter((c) => c.canRequestCompletion);
 
       const certsRes = await client.query(
         `SELECT
@@ -1131,7 +1177,8 @@ router.get('/certifications', async (req, res) => {
           createdAt: r.created_at,
         })),
         completedCourses,
-        enrolledCourses: coursesList,
+eligibleCourses,
+enrolledCourses,
       };
     });
 
@@ -1174,7 +1221,8 @@ router.post('/certifications/requests', validateBody(certificateRequestSchema), 
 
       if (resolvedEnrollmentId) {
         const enrRes = await client.query(
-          `SELECT e.id, e.course_id, e.lifecycle_status, c.name AS course_name, b.status AS batch_status
+          `SELECT e.id, e.course_id, e.lifecycle_status, c.name AS course_name,
+       b.status AS batch_status, b.end_date AS batch_end_date
            FROM enrollments e
            LEFT JOIN courses c ON c.id = e.course_id
            LEFT JOIN batches b ON b.id = e.batch_id
@@ -1187,33 +1235,72 @@ router.post('/certifications/requests', validateBody(certificateRequestSchema), 
         }
         const enr = enrRes.rows[0];
         const isCompleted =
-          String(enr.lifecycle_status || '').toLowerCase() === 'completed' ||
-          String(enr.batch_status || '').toLowerCase() === 'completed';
-        if (!isCompleted) {
-          return { errorStatus: 400, error: 'Certificates can only be requested for completed courses' };
-        }
+  String(enr.lifecycle_status || '').toLowerCase() === 'completed' ||
+  String(enr.batch_status || '').toLowerCase() === 'completed';
+
+const batchEndDate = enr.batch_end_date ? formatDateOnly(enr.batch_end_date) : null;
+const requestOpensAt = batchEndDate ? addDaysToYMD(batchEndDate, -7) : null;
+const withinPreCompletionWindow = Boolean(
+  requestOpensAt && getTodayISTDateStr() >= requestOpensAt
+);
+
+if (!isCompleted && !withinPreCompletionWindow) {
+  return {
+    errorStatus: 400,
+    error: `Completion certificates can be requested at least 1 week before course completion${
+      requestOpensAt ? ` (opens on ${requestOpensAt})` : ''
+    }.`,
+  };
+}
         resolvedCourseId = enr.course_id || resolvedCourseId;
         resolvedCourseName = enr.course_name || resolvedCourseName;
       } else {
         // Verify student has at least one completed enrollment matching courseName
         const completedCheck = await client.query(
-          `SELECT e.id, e.course_id, c.name AS course_name
-           FROM enrollments e
-           LEFT JOIN courses c ON c.id = e.course_id
-           LEFT JOIN batches b ON b.id = e.batch_id
-           WHERE e.student_id = $1
-             AND (LOWER(COALESCE(e.lifecycle_status, '')) = 'completed' OR LOWER(COALESCE(b.status, '')) = 'completed')
-             AND LOWER(COALESCE(c.name, '')) = LOWER($2)
-           LIMIT 1`,
-          [studentDbId, courseName]
-        );
-        if (!completedCheck.rows.length) {
-          return { errorStatus: 400, error: 'Certificates can only be requested for completed courses' };
-        }
+  `SELECT e.id, e.course_id, c.name AS course_name
+   FROM enrollments e
+   LEFT JOIN courses c ON c.id = e.course_id
+   LEFT JOIN batches b ON b.id = e.batch_id
+   WHERE e.student_id = $1
+     AND LOWER(COALESCE(c.name, '')) = LOWER($2)
+     AND (
+       LOWER(COALESCE(e.lifecycle_status, '')) = 'completed'
+       OR LOWER(COALESCE(b.status, '')) = 'completed'
+       OR (b.end_date IS NOT NULL AND CURRENT_DATE >= (b.end_date - INTERVAL '7 days'))
+     )
+   LIMIT 1`,
+  [studentDbId, courseName]
+);
+if (!completedCheck.rows.length) {
+  return {
+    errorStatus: 400,
+    error: 'Certificates can only be requested for completed courses or within 1 week before completion',
+  };
+}
         resolvedEnrollmentId = completedCheck.rows[0].id;
         resolvedCourseId = completedCheck.rows[0].course_id || resolvedCourseId;
         resolvedCourseName = completedCheck.rows[0].course_name || resolvedCourseName;
       }
+
+      const issuedCheck = await client.query(
+  `SELECT id, certificate_code
+   FROM student_certificates
+   WHERE student_id = $1
+     AND status = 'Issued'
+     AND (
+       ($2::int IS NOT NULL AND enrollment_id = $2)
+       OR ($3::int IS NOT NULL AND course_id = $3 AND LOWER(course_name) = LOWER($4))
+     )
+   LIMIT 1`,
+  [studentDbId, resolvedEnrollmentId, resolvedCourseId, resolvedCourseName]
+);
+
+if (issuedCheck.rows.length) {
+  return {
+    errorStatus: 409,
+    error: `Certificate already issued (${issuedCheck.rows[0].certificate_code})`,
+  };
+}
 
       const dupCheck = await client.query(
         `SELECT id FROM student_certificate_requests

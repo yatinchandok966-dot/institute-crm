@@ -46,7 +46,7 @@ function escapeHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
-function downloadCertificatePdf(cert, student) {
+export function downloadCertificatePdf(cert, student) {
   const win = window.open('', '_blank', 'width=1050,height=740');
   if (!win) {
     alert('Please allow pop-ups to download or print your certificate.');
@@ -236,6 +236,7 @@ export default function StudentCertificationsModule() {
     requests: [],
     completedCourses: [],
     enrolledCourses: [],
+    eligibleCourses: [],
   });
 
   const [selectedEnrollmentId, setSelectedEnrollmentId] = useState('');
@@ -260,10 +261,12 @@ export default function StudentCertificationsModule() {
         requests: nextData.requests || [],
         completedCourses: nextData.completedCourses || [],
         enrolledCourses: nextData.enrolledCourses || [],
+        eligibleCourses: nextData.eligibleCourses || nextData.completedCourses || [],
       });
-      if ((nextData.completedCourses || []).length > 0) {
-        setSelectedEnrollmentId((prev) => prev || String(nextData.completedCourses[0].enrollmentId));
-      }
+      const requestable = nextData.eligibleCourses || nextData.completedCourses || [];
+if (requestable.length > 0) {
+  setSelectedEnrollmentId((prev) => prev || String(requestable[0].enrollmentId));
+}
     } catch (err) {
       setError(err.message || 'Unable to load certifications.');
     } finally {
@@ -278,7 +281,8 @@ export default function StudentCertificationsModule() {
   const handleSubmitRequest = async (e) => {
     e.preventDefault();
     setFeedback(null);
-    const chosen = data.completedCourses.find(
+    const requestable = data.eligibleCourses?.length ? data.eligibleCourses : data.completedCourses;
+const chosen = requestable.find(
       (c) => String(c.enrollmentId) === String(selectedEnrollmentId)
     );
     if (!chosen) {
@@ -316,6 +320,18 @@ export default function StudentCertificationsModule() {
   };
 
   const pendingCount = data.requests.filter((r) => r.status === 'Pending').length;
+
+  const requestableCourses = data.eligibleCourses?.length
+  ? data.eligibleCourses
+  : data.completedCourses;
+
+const selectedCert = data.certificates.find(
+  (c) => String(c.enrollmentId) === String(selectedEnrollmentId) && c.status === 'Issued'
+);
+
+const selectedPendingRequest = data.requests.find(
+  (r) => String(r.enrollmentId) === String(selectedEnrollmentId) && r.status === 'Pending'
+);
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
@@ -470,7 +486,7 @@ export default function StudentCertificationsModule() {
             </div>
           )}
 
-          {data.completedCourses.length === 0 ? (
+          {requestableCourses.length === 0 ? (
             <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-800 space-y-1">
               <p className="font-bold">No completed courses eligible yet</p>
               <p>
@@ -478,7 +494,27 @@ export default function StudentCertificationsModule() {
                 <strong>Completed</strong>.
               </p>
             </div>
-          ) : (
+          ) : selectedCert ? (
+  <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-3">
+    <p className="font-bold text-emerald-800">Certificate Approved &amp; Issued</p>
+    <p className="text-emerald-700">
+      Your {selectedCert.certificateType} certificate for {selectedCert.courseName} is ready.
+    </p>
+    <button
+      type="button"
+      onClick={() => downloadCertificatePdf(selectedCert, data.student)}
+      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold"
+    >
+      <Download className="w-4 h-4" />
+      Open / Download PDF
+    </button>
+  </div>
+) : selectedPendingRequest ? (
+  <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1">
+    <p className="font-bold">Request Pending Approval</p>
+    <p>Your certificate request for this course is being reviewed by administration.</p>
+  </div>
+) : (
             <form onSubmit={handleSubmitRequest} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Completed Course</label>
