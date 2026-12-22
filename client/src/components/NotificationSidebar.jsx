@@ -174,18 +174,37 @@ export default function NotificationSidebar({
     if (filter === 'fees_payment') return !n.read_at && ['payment', 'overdue'].includes(n.type);
     if (filter === 'academics') {
       const t = String(n.type || '').toLowerCase();
+      const e = String(n.entity_type || '').toLowerCase();
+      const c = String(n.category || '').toLowerCase();
+      const titleLower = String(n.title || '').toLowerCase();
       return (
         !n.read_at &&
-        [
+        ([
           'admission',
+          'course',
           'course_assigned',
+          'batch',
           'batch_assigned',
+          'batch_transfer_status',
           'trainer_assigned',
           'schedule',
           'attendance',
           'attendance_warning',
           'announcement',
-        ].includes(t)
+          'request_status',
+          'student_request',
+          'certificate_status',
+        ].includes(t) ||
+          t.startsWith('batch') ||
+          t.startsWith('course') ||
+          e === 'batch' ||
+          e === 'course' ||
+          e === 'student_request' ||
+          e === 'certificate_request' ||
+          ['academics', 'batches', 'courses', 'requests', 'certificate'].includes(c) ||
+          titleLower.includes('batch') ||
+          titleLower.includes('course') ||
+          titleLower.includes('request'))
       );
     }
     if (filter === 'fees') {

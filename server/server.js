@@ -2905,18 +2905,35 @@ app.post('/api/batches/:id/assign', async (req, res) => {
       return res.status(400).json({ success: false, message: 'No students selected' });
     }
 
-    const bRes = await dbQuery(req, 'SELECT batch_name FROM batches WHERE id = $1', [batchId]);
+    const bRes = await dbQuery(
+      req,
+      `SELECT b.batch_name, b.course_id, c.name AS course_name, b.instructor_name, b.schedule_time, b.working_days
+       FROM batches b
+       LEFT JOIN courses c ON c.id = b.course_id
+       WHERE b.id = $1`,
+      [batchId]
+    );
     if (bRes.rows.length === 0) return res.status(404).json({ success: false, message: 'Batch not found' });
-    const batchName = bRes.rows[0].batch_name;
+    const batchInfo = bRes.rows[0];
+    const batchName = batchInfo.batch_name;
+    const batchCourseId = batchInfo.course_id || null;
+    const batchCourseName = batchInfo.course_name || '';
 
     for (const stuId of studentIds) {
-      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 LIMIT 1', [stuId]);
+      const enrCheck = await dbQuery(req, 'SELECT id FROM enrollments WHERE student_id = $1 AND deleted_at IS NULL LIMIT 1', [stuId]);
       if (enrCheck.rows.length > 0) {
-        await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [batchId, stuId]);
+        await dbQuery(
+          req,
+          'UPDATE enrollments SET batch_id = $1, course_id = COALESCE($2, course_id) WHERE id = $3',
+          [batchId, batchCourseId, enrCheck.rows[0].id]
+        );
       } else {
-        await dbQuery(req, 'INSERT INTO enrollments (student_id, batch_id, status) VALUES ($1, $2, $3)', [stuId, batchId, 'Enrolled']);
+        await dbQuery(
+          req,
+          'INSERT INTO enrollments (student_id, course_id, batch_id, status) VALUES ($1, $2, $3, $4)',
+          [stuId, batchCourseId, batchId, 'Enrolled']
+        );
       }
-      await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [batchName, stuId]);
 
       // Sync Admissions + all denormalized batch columns per student
       try {
@@ -2932,26 +2949,29 @@ app.post('/api/batches/:id/assign', async (req, res) => {
       await notifyStudent({
         studentId: Number(stuId),
         type: 'batch_assigned',
-        title: `Batch Assigned: ${batchName}`,
-        description: `You have been assigned to batch "${batchName}". Check your Courses & Timetable for schedule details.`,
+        title: `Course & Batch Assigned: ${batchCourseName || batchName}`,
+        description: `You have been assigned to ${batchCourseName ? `${batchCourseName} (` : ''}${batchName}${batchCourseName ? ')' : ''}.${batchInfo.schedule_time ? ` Schedule: ${batchInfo.schedule_time}` : ''}`,
         category: 'Academics',
         related_id: Number(batchId),
         entity_type: 'batch',
         event_key: `stu_batch_assign:${batchId}:${stuId}:${Date.now()}`,
-        metadata: { batchId: Number(batchId), batchName },
+        metadata: { batchId: Number(batchId), batchName, courseName: batchCourseName },
       });
     }
 
     try {
       const stuEmailRes = await dbQuery(
         req,
-        `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-                COALESCE(NULLIF(s.email, ''), a.email) AS email,
-                COALESCE(NULLIF(s.course, ''), a.course) AS course
+        `SELECT DISTINCT ON (s.id)
+                s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                COALESCE(NULLIF(s.email, ''), u.email) AS email,
+                COALESCE(NULLIF($2, ''), NULLIF(s.course, ''), a.course) AS course
          FROM students s
-         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
-         WHERE s.id = ANY($1::int[])`,
-        [studentIds.map(Number).filter(Number.isFinite)]
+         LEFT JOIN crm_users u ON u.student_id = s.id AND u.role = 'student'
+         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
+         WHERE s.id = ANY($1::int[])
+         ORDER BY s.id`,
+        [studentIds.map(Number).filter(Number.isFinite), batchCourseName]
       );
       for (const st of stuEmailRes.rows) {
         if (!isDeliverableEmail(st.email)) continue;
@@ -2959,12 +2979,15 @@ app.post('/api/batches/:id/assign', async (req, res) => {
           toEmail: st.email,
           studentName: st.name,
           studentIdCode: st.student_id_code,
-          subject: `Batch Assignment Confirmed: ${batchName}`,
-          heading: 'Batch Assignment Update',
-          introText: `You have been assigned to batch "${batchName}".`,
+          subject: `Course & Batch Assigned: ${st.course || batchName}`,
+          heading: 'Course & Batch Assignment Confirmed',
+          introText: `You have been enrolled/assigned to ${st.course ? `course "${st.course}" in ` : ''}batch "${batchName}".`,
           details: [
-            { label: 'Batch', value: batchName },
             ...(st.course ? [{ label: 'Course', value: st.course }] : []),
+            { label: 'Batch', value: batchName },
+            ...(batchInfo.instructor_name ? [{ label: 'Trainer', value: batchInfo.instructor_name }] : []),
+            ...(batchInfo.schedule_time ? [{ label: 'Timing', value: batchInfo.schedule_time }] : []),
+            ...(batchInfo.working_days ? [{ label: 'Days', value: batchInfo.working_days }] : []),
           ],
           emailType: 'student_batch_assigned',
           studentId: st.id,
@@ -2989,12 +3012,24 @@ app.post('/api/batches/transfer', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Student and New Batch are required' });
     }
 
-    const bRes = await dbQuery(req, 'SELECT batch_name FROM batches WHERE id = $1', [newBatchId]);
+    const bRes = await dbQuery(
+      req,
+      `SELECT b.batch_name, b.course_id, c.name AS course_name
+       FROM batches b
+       LEFT JOIN courses c ON c.id = b.course_id
+       WHERE b.id = $1`,
+      [newBatchId]
+    );
     if (bRes.rows.length === 0) return res.status(404).json({ success: false, message: 'New Batch not found' });
     const newBatchName = bRes.rows[0].batch_name;
+    const newCourseId = bRes.rows[0].course_id || null;
+    const newCourseName = bRes.rows[0].course_name || '';
 
-    await dbQuery(req, 'UPDATE enrollments SET batch_id = $1 WHERE student_id = $2', [newBatchId, studentId]);
-    await dbQuery(req, 'UPDATE students SET batch = $1 WHERE id = $2', [newBatchName, studentId]);
+    await dbQuery(
+      req,
+      'UPDATE enrollments SET batch_id = $1, course_id = COALESCE($2, course_id) WHERE student_id = $3 AND deleted_at IS NULL',
+      [newBatchId, newCourseId, studentId]
+    );
 
     // Sync Admissions + all denormalized batch columns (so Admissions Register updates too)
     try {
@@ -3011,12 +3046,13 @@ app.post('/api/batches/transfer', async (req, res) => {
       const stuRes = await dbQuery(
         req,
         `SELECT s.id, s.student_id_code, CONCAT_WS(' ', s.first_name, s.last_name) AS name,
-                COALESCE(NULLIF(s.email, ''), a.email) AS email,
-                COALESCE(NULLIF(s.course, ''), a.course) AS course
+                COALESCE(NULLIF(s.email, ''), u.email) AS email,
+                COALESCE(NULLIF($2, ''), NULLIF(s.course, ''), a.course) AS course
          FROM students s
-         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR s.phone = a.phone)
+         LEFT JOIN crm_users u ON u.student_id = s.id AND u.role = 'student'
+         LEFT JOIN admissions a ON (s.admission_no = a.admission_no OR (s.phone IS NOT NULL AND s.phone <> '' AND s.phone = a.phone))
          WHERE s.id = $1 LIMIT 1`,
-        [studentId]
+        [studentId, newCourseName]
       );
       const st = stuRes.rows[0];
       if (st && isDeliverableEmail(st.email)) {
