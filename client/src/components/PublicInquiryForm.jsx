@@ -58,16 +58,17 @@ function CustomSelect({ id, value, options, placeholder = 'Select an option', is
   );
 }
 
-function getInitialCollegeFromUrl() {
+// Helper: Reads any parameter (college, course, timing) from URL search or hash
+function getParamFromUrl(paramName) {
   if (typeof window === 'undefined') return '';
   try {
-    const searchCollege = new URLSearchParams(window.location.search).get('college');
-    if (searchCollege) return searchCollege.trim();
+    const val = new URLSearchParams(window.location.search).get(paramName);
+    if (val) return val.trim();
     const hash = window.location.hash || '';
     const qIdx = hash.indexOf('?');
     if (qIdx !== -1) {
-      const hashCollege = new URLSearchParams(hash.slice(qIdx + 1)).get('college');
-      if (hashCollege) return hashCollege.trim();
+      const hashVal = new URLSearchParams(hash.slice(qIdx + 1)).get(paramName);
+      if (hashVal) return hashVal.trim();
     }
   } catch {
     // ignore URL parse issues
@@ -81,9 +82,9 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
     countryCode: '+91',
     phone: '',
     email: '',
-    college: getInitialCollegeFromUrl(),
-    course: '',
-    timing: '',
+    college: getParamFromUrl('college'),
+    course: getParamFromUrl('course'),
+    timing: getParamFromUrl('timing'),
     qualification: '',
     notes: ''
   }));
@@ -114,7 +115,6 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
             setIsOtherCollege(false);
             return { ...prev, college: match.name };
           }
-          // Je URL vich koi aisa college aave jo list vich nahi hai, taan Other select karke input box khol do
           setIsOtherCollege(true);
           setCustomCollege(prev.college);
           return { ...prev, college: 'other' };
@@ -321,9 +321,9 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
                   countryCode: '+91',
                   phone: '',
                   email: '',
-                  college: getInitialCollegeFromUrl(),
-                  course: '',
-                  timing: '',
+                  college: getParamFromUrl('college'),
+                  course: getParamFromUrl('course'),
+                  timing: getParamFromUrl('timing'),
                   qualification: '',
                   notes: ''
                 });
@@ -343,7 +343,6 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
 
   return (
     <div className="min-h-screen bg-slate-100 py-8 px-4 font-sans flex flex-col items-center justify-center">
-      {/* Main Google-Forms Style Card */}
       <div ref={formContainerRef} className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-xl w-full">
         {/* Top Header Card */}
         <div className="p-6 md:p-8 rounded-t-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white relative">

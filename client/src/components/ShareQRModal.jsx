@@ -66,19 +66,24 @@ const TelegramIcon = ({ className = "w-6 h-6 text-white" }) => (
   </svg>
 );
 
+const TIMING_OPTIONS = [
+  'Morning (09:00 AM - 11:30 AM)',
+  'Evening (06:30 PM - 08:30 PM)',
+  'Weekend (Sat-Sun 10:00 AM - 02:00 PM)'
+];
+
 export default function ShareQRModal({ isOpen, onClose, courses }) {
   const [copied, setCopied] = useState(false);
   const [copiedImage, setCopiedImage] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const [sharing, setSharing] = useState(false);
   const [shareSuccessToast, setShareSuccessToast] = useState(null);
   const [isShareSheetOpen, setIsShareSheetOpen] = useState(false);
-  const [copiedFullMessage, setCopiedFullMessage] = useState(false);
   const [activeTab, setActiveTab] = useState('qr'); // 'qr' | 'standee'
   const [partnerColleges, setPartnerColleges] = useState([]);
   const [selectedCollege, setSelectedCollege] = useState('');
   const [customCollege, setCustomCollege] = useState('');
-  const printRef = useRef(null);
+  const [selectedCourse, setSelectedCourse] = useState('');
+  const [selectedTiming, setSelectedTiming] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -96,18 +101,24 @@ export default function ShareQRModal({ isOpen, onClose, courses }) {
 
   if (!isOpen) return null;
 
-  // Compute public form inquiry URL (optionally tagged with a Partner College or custom college)
+  // Build public form inquiry URL with College, Course, and Timing params
   const baseUrl = typeof window !== 'undefined' ? window.location.origin + window.location.pathname : 'http://localhost:3000';
   const cleanBase = baseUrl.replace(/\/$/, '');
   const finalCollege = selectedCollege === 'other' ? customCollege.trim() : selectedCollege;
-  const publicInquiryUrl = finalCollege
-    ? `${cleanBase}/?college=${encodeURIComponent(finalCollege)}#inquire`
+
+  const queryParams = new URLSearchParams();
+  if (finalCollege) queryParams.set('college', finalCollege);
+  if (selectedCourse) queryParams.set('course', selectedCourse);
+  if (selectedTiming) queryParams.set('timing', selectedTiming);
+  const queryString = queryParams.toString();
+
+  const publicInquiryUrl = queryString
+    ? `${cleanBase}/?${queryString}#inquire`
     : `${cleanBase}/#inquire`;
 
-  // High-res QR code URL using standard public QR generator API with high error correction
+  // High-res QR code URL
   const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(publicInquiryUrl)}&margin=10`;
 
-  // Clear, accurate admission message requested by user (Shares ONLY link, no scanner image)
   const admissionCaption = `Thank you for your interest in our academy.
 
 Please scan the attached QR code or use the link below to fill out our admission enquiry form:
@@ -134,20 +145,12 @@ EduPulse`;
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleCopyFullMessage = () => {
-    navigator.clipboard.writeText(admissionCaption);
-    setCopiedFullMessage(true);
-    showToast('Full invitation message & link copied to clipboard!');
-    setTimeout(() => setCopiedFullMessage(false), 2500);
-  };
-
   const getQrBlob = async () => {
     const res = await fetch(qrImageUrl);
     if (!res.ok) throw new Error('Failed to fetch QR image');
     return await res.blob();
   };
 
-  // Platform Share Handler
   const handlePlatformShare = async (platformId) => {
     switch (platformId) {
       case 'whatsapp': {
@@ -241,7 +244,6 @@ EduPulse`;
     }
   };
 
-  // Supported Platforms List
   const sharePlatforms = [
     {
       id: 'whatsapp',
@@ -309,7 +311,6 @@ EduPulse`;
     }
   ];
 
-  // Generate a Paytm-style clean branded QR card image
   const generatePaytmQRCardBlob = async () => {
     try {
       const qrBlob = await getQrBlob();
@@ -718,7 +719,6 @@ EduPulse`;
         <div className={`${isShareSheetOpen ? 'p-4 space-y-3.5' : 'p-6 space-y-6'} overflow-y-auto flex-1`}>
           {isShareSheetOpen ? (
             <div className="space-y-3.5 animate-in fade-in duration-150">
-              {/* Item Preview Card */}
               <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2.5 shadow-2xs">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs text-sm">
@@ -851,8 +851,9 @@ EduPulse`;
                 </div>
               </div>
 
-              {/* Right Side: URL & Instant Actions */}
-              <div className="space-y-4">
+              {/* Right Side: Prefill Options & Actions */}
+              <div className="space-y-3.5">
+                {/* College Dropdown */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Select College (Optional)
@@ -889,6 +890,45 @@ EduPulse`;
                   )}
                 </div>
 
+                {/* Course Prefill Dropdown */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Prefill Demo Class / Course (Optional)
+                  </label>
+                  <select
+                    value={selectedCourse}
+                    onChange={(e) => setSelectedCourse(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">None (Student selects course in form)</option>
+                    {(courses || []).map((c) => (
+                      <option key={c.id || c.name} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Timing Prefill Dropdown */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Prefill Timing (Optional)
+                  </label>
+                  <select
+                    value={selectedTiming}
+                    onChange={(e) => setSelectedTiming(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">None (Student selects timing in form)</option>
+                    {TIMING_OPTIONS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Direct Public Inquiry URL */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Direct Public Inquiry URL
@@ -929,10 +969,6 @@ EduPulse`;
                     <Share2 className="w-4 h-4" />
                     <span>Share Link</span>
                   </button>
-
-                  <p className="text-[10.5px] text-slate-500 text-center leading-relaxed">
-                    Shares direct link with: <span className="text-indigo-700 font-semibold">"Here's our official admission link! Apply & get admission in our academy"</span>
-                  </p>
 
                   <div className="flex items-center gap-2 pt-1">
                     <button
