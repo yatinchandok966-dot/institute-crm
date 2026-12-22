@@ -2015,6 +2015,7 @@ export default function App() {
           <EmailCampaignsModule
             leads={instituteData.recentLeads}
             students={instituteData.students}
+            trainers={instituteData.trainers}
             courses={instituteData.courses}
             userRole={authState.user?.role}
           />

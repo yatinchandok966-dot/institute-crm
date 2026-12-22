@@ -10,7 +10,7 @@ import { pool, isConnected, withDbContext } from './db.js';
 import { requireAuth, requireCsrf, requireRole } from './middleware/auth.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { authRouter, adminRouter } from './routes/auth.js';
-import emailCampaignsRouter from './routes/emailCampaigns.js';
+import emailCampaignsRouter, { brevoInboundWebhookRouter } from './routes/emailCampaigns.js';
 import enrollmentsRouter from './routes/enrollments.js';
 import demosRouter from './routes/demos.js';
 import demoClassesRouter from './routes/demoClasses.js';
@@ -120,6 +120,7 @@ app.use('/api/auth', authRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/admin/social-integrations', socialAdminRouter);
 app.use('/api/webhooks/social', socialWebhookRouter);
+app.use('/api/webhooks/brevo', brevoInboundWebhookRouter);
 app.use('/api/colleges', collegesRouter);
 
 // Public course catalog (approved public fields only)

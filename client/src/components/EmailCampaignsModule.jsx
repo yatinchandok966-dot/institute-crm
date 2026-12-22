@@ -17,6 +17,9 @@ import {
   Sparkles,
   X,
   Check,
+  Inbox,
+  Reply,
+  Copy,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -100,15 +103,28 @@ function isAdmittedOrConvertedStatus(status) {
 export default function EmailCampaignsModule({
   leads = [],
   students = [],
+  trainers = [],
   courses = [],
   userRole = 'director',
 }) {
   const isDirector = userRole === 'director' || userRole === 'superadmin';
-  const [subTab, setSubTab] = useState('compose'); // 'compose' | 'templates' | 'history'
+  const [subTab, setSubTab] = useState('compose'); // 'compose' | 'inbox' | 'templates' | 'history'
   const [brevoStatus, setBrevoStatus] = useState({ configured: true, senderEmail: '' });
   const [templates, setTemplates] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [history, setHistory] = useState([]);
+  const [inboxMessages, setInboxMessages] = useState([]);
+  const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
+  const [inboxRoleFilter, setInboxRoleFilter] = useState('all');
+  const [selectedInbound, setSelectedInbound] = useState(null);
+  const [replyText, setReplyText] = useState('');
+  const [replying, setReplying] = useState(false);
+  const [replyFeedback, setReplyFeedback] = useState('');
+  const [showWebhookHelp, setShowWebhookHelp] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [imapConfigured, setImapConfigured] = useState(false);
+  const [syncingInbox, setSyncingInbox] = useState(false);
+  const [syncStatusMsg, setSyncStatusMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sendResult, setSendResult] = useState(null);
@@ -147,11 +163,12 @@ export default function EmailCampaignsModule({
     setLoading(true);
     setError('');
     try {
-      const [statusRes, tplRes, campRes, leadsRes] = await Promise.all([
+      const [statusRes, tplRes, campRes, leadsRes, inboxRes] = await Promise.all([
         apiFetch('/api/email/status').catch(() => null),
         apiFetch('/api/email/templates').catch(() => null),
         apiFetch('/api/email/campaigns').catch(() => null),
         apiFetch('/api/leads').catch(() => null),
+        apiFetch('/api/email/inbox').catch(() => null),
       ]);
       if (statusRes?.ok) {
         const s = await statusRes.json().catch(() => ({}));
@@ -170,6 +187,16 @@ export default function EmailCampaignsModule({
         const lJson = await leadsRes.json().catch(() => ({}));
         if (Array.isArray(lJson.data)) {
           setLiveLeads(lJson.data);
+        }
+      }
+      if (inboxRes?.ok) {
+        const inJson = await inboxRes.json().catch(() => ({}));
+        const msgs = Array.isArray(inJson.messages) ? inJson.messages : [];
+        setInboxMessages(msgs);
+        setInboxUnreadCount(Number(inJson.unreadCount || 0));
+        setImapConfigured(Boolean(inJson.imapConfigured));
+        if (msgs.length > 0 && !selectedInbound) {
+          setSelectedInbound(msgs[0]);
         }
       }
     } catch {
@@ -274,20 +301,48 @@ export default function EmailCampaignsModule({
     [students]
   );
 
+  const validTrainersWithEmail = useMemo(
+    () =>
+      (trainers || [])
+        .filter((t) => isRealEmailAddress(t?.email))
+        .map((t) => ({
+          key: `trainer_${t.id}`,
+          email: t.email.trim(),
+          name: t.name || '',
+          course: t.department || 'Faculty',
+          counselor: 'Admin Desk',
+          priority: '',
+          status: t.status || 'Active',
+          entityType: 'trainer',
+          entityId: t.id,
+        })),
+    [trainers]
+  );
+
   const availableFilterCourses = useMemo(() => {
     const names = new Set();
     (courses || []).forEach((c) => {
       if (c?.name) names.add(String(c.name).trim());
     });
-    const list = audienceSource === 'students' ? validStudentsWithEmail : validLeadsWithEmail;
+    const list =
+      audienceSource === 'students'
+        ? validStudentsWithEmail
+        : audienceSource === 'trainers'
+          ? validTrainersWithEmail
+          : validLeadsWithEmail;
     list.forEach((item) => {
       if (item.course) names.add(String(item.course).trim());
     });
     return Array.from(names).filter(Boolean).sort((a, b) => a.localeCompare(b));
-  }, [courses, audienceSource, validLeadsWithEmail, validStudentsWithEmail]);
+  }, [courses, audienceSource, validLeadsWithEmail, validStudentsWithEmail, validTrainersWithEmail]);
 
   const audiencePool = useMemo(() => {
-    const base = audienceSource === 'students' ? validStudentsWithEmail : validLeadsWithEmail;
+    const base =
+      audienceSource === 'students'
+        ? validStudentsWithEmail
+        : audienceSource === 'trainers'
+          ? validTrainersWithEmail
+          : validLeadsWithEmail;
     const q = audienceSearch.trim().toLowerCase();
     return base.filter((item) => {
       const priorityOk =
@@ -310,10 +365,85 @@ export default function EmailCampaignsModule({
     audienceSource,
     validLeadsWithEmail,
     validStudentsWithEmail,
+    validTrainersWithEmail,
     audiencePriorityFilter,
     audienceCourseFilter,
     audienceSearch,
   ]);
+
+  const filteredInboxMessages = useMemo(() => {
+    if (inboxRoleFilter === 'all') return inboxMessages;
+    return inboxMessages.filter((m) => String(m.sender_role || '').toLowerCase() === inboxRoleFilter);
+  }, [inboxMessages, inboxRoleFilter]);
+
+  const handleSelectInbound = async (msg) => {
+    setSelectedInbound(msg);
+    setReplyFeedback('');
+    setReplyText('');
+    if (msg && !msg.is_read) {
+      try {
+        const res = await apiFetch(`/api/email/inbox/${msg.id}/read`, { method: 'PUT' });
+        if (res.ok) {
+          setInboxMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_read: true } : m)));
+          setInboxUnreadCount((c) => Math.max(0, c - 1));
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+  };
+
+  const handleSendInboxReply = async (e) => {
+    e.preventDefault();
+    if (!selectedInbound || !replyText.trim()) return;
+    setReplying(true);
+    setReplyFeedback('');
+    try {
+      const subj = selectedInbound.subject?.toLowerCase().startsWith('re:')
+        ? selectedInbound.subject
+        : `Re: ${selectedInbound.subject || 'Your Message'}`;
+      const res = await apiFetch('/api/email/inbox/reply', {
+        method: 'POST',
+        body: JSON.stringify({
+          inboundId: selectedInbound.id,
+          toEmail: selectedInbound.sender_email,
+          toName: selectedInbound.sender_name || '',
+          subject: subj,
+          body: replyText.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Failed to send reply');
+      }
+      setReplyText('');
+      setReplyFeedback(`Reply sent to ${selectedInbound.sender_email}`);
+      await loadEmailData();
+    } catch (err) {
+      setReplyFeedback(err.message || 'Could not send reply');
+    } finally {
+      setReplying(false);
+    }
+  };
+
+  const handleSyncInbox = async () => {
+    setSyncingInbox(true);
+    setSyncStatusMsg('');
+    try {
+      const res = await apiFetch('/api/email/inbox/sync', { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        setSyncStatusMsg(json?.error || 'Could not sync inbox');
+      } else {
+        setSyncStatusMsg(`Synced ${json.syncedCount || 0} new email(s) from Gmail/IMAP.`);
+        await loadEmailData();
+      }
+    } catch (err) {
+      setSyncStatusMsg(err.message || 'Could not sync inbox');
+    } finally {
+      setSyncingInbox(false);
+    }
+  };
 
   const parsedCustomRecipients = useMemo(() => {
     const tokens = customEmailsText
@@ -598,9 +728,15 @@ export default function EmailCampaignsModule({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200">
         {[
           { id: 'compose', label: 'Compose & Send', icon: Mail },
+          {
+            id: 'inbox',
+            label: `Inbox & Replies (${inboxMessages.length})`,
+            badge: inboxUnreadCount > 0 ? inboxUnreadCount : null,
+            icon: Inbox,
+          },
           { id: 'templates', label: `Templates (${templates.length})`, icon: FileText },
           { id: 'history', label: `Campaign & Delivery Logs (${history.length})`, icon: Clock },
         ].map((tab) => {
@@ -619,6 +755,11 @@ export default function EmailCampaignsModule({
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{tab.label}</span>
+              {tab.badge ? (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black leading-none">
+                  {tab.badge}
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -844,7 +985,7 @@ export default function EmailCampaignsModule({
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
                       />
                       <datalist id="crm-email-suggestions">
-                        {[...validLeadsWithEmail, ...validStudentsWithEmail].map((item) => (
+                        {[...validLeadsWithEmail, ...validStudentsWithEmail, ...validTrainersWithEmail].map((item) => (
                           <option key={item.key} value={item.email}>
                             {item.name} ({item.priority ? `${item.priority} • ` : ''}{item.course || item.entityType})
                           </option>
@@ -866,10 +1007,11 @@ export default function EmailCampaignsModule({
               ) : (
                 <div className="space-y-3 pt-1 border-t border-slate-100">
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {[
                         { id: 'leads', label: `Leads (${validLeadsWithEmail.length})` },
                         { id: 'students', label: `Students (${validStudentsWithEmail.length})` },
+                        { id: 'trainers', label: `Trainers (${validTrainersWithEmail.length})` },
                         { id: 'custom', label: 'Custom Emails' },
                       ].map((src) => (
                         <button
@@ -951,7 +1093,7 @@ export default function EmailCampaignsModule({
                       ) : (
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-bold text-slate-600">
-                            Filter Students ({audiencePool.length})
+                            {audienceSource === 'trainers' ? 'Filter Trainers' : 'Filter Students'} ({audiencePool.length})
                           </span>
                           <button
                             type="button"
@@ -1314,6 +1456,216 @@ export default function EmailCampaignsModule({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 4: INBOX & REPLIES (Students, Trainers, Leads) */}
+      {subTab === 'inbox' && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: `All (${inboxMessages.length})` },
+                { id: 'student', label: `Students (${inboxMessages.filter((m) => m.sender_role === 'student').length})` },
+                { id: 'trainer', label: `Trainers (${inboxMessages.filter((m) => m.sender_role === 'trainer').length})` },
+                { id: 'lead', label: `Leads (${inboxMessages.filter((m) => m.sender_role === 'lead').length})` },
+              ].map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setInboxRoleFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-lg font-bold border transition-colors ${
+                    inboxRoleFilter === pill.id
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSyncInbox}
+                disabled={syncingInbox}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingInbox ? 'animate-spin' : ''}`} />
+                <span>{syncingInbox ? 'Syncing...' : 'Sync Replies'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWebhookHelp((v) => !v)}
+                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+              >
+                {showWebhookHelp ? 'Hide Inbound Setup' : 'Brevo Inbound Setup'}
+              </button>
+              <button
+                type="button"
+                onClick={loadEmailData}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {syncStatusMsg && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
+              {syncStatusMsg}
+            </div>
+          )}
+
+          {!imapConfigured && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+              <strong>Gmail IMAP Sync not configured yet:</strong> Add <code className="px-1 bg-amber-100 rounded">IMAP_HOST=imap.gmail.com</code>, <code className="px-1 bg-amber-100 rounded">IMAP_USER</code>, and <code className="px-1 bg-amber-100 rounded">IMAP_PASS</code> (16-char Gmail App Password) in <code className="px-1 bg-amber-100 rounded">server/.env</code> to pull real Gmail replies with <strong>Sync Replies</strong>.
+            </div>
+          )}
+
+          {showWebhookHelp && (
+            <div className="p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 text-xs space-y-2">
+              <div className="font-bold text-indigo-950">Brevo Inbound Email Webhook URL</div>
+              <p className="text-indigo-800">
+                To receive real replies from Students &amp; Trainers directly in this Inbox, configure Brevo Inbound Parsing to POST to:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-900 font-mono text-[11px]">
+                  {`${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/brevo/inbound`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = `${window.location.origin}/api/webhooks/brevo/inbound`;
+                    navigator.clipboard?.writeText(url);
+                    setCopiedWebhook(true);
+                    setTimeout(() => setCopiedWebhook(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white font-bold"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>{copiedWebhook ? 'Copied' : 'Copy URL'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Message List */}
+            <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-800">
+                Received Emails &amp; Replies ({filteredInboxMessages.length})
+              </div>
+              <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+                {filteredInboxMessages.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    No inbound emails or replies received yet.
+                  </div>
+                ) : (
+                  filteredInboxMessages.map((m) => {
+                    const isSelected = selectedInbound?.id === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelectInbound(m)}
+                        className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors space-y-1 ${
+                          isSelected ? 'bg-indigo-50/70' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {!m.is_read && <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />}
+                            <span className="font-bold text-slate-900 text-xs truncate">
+                              {m.sender_name || m.sender_email}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                              m.sender_role === 'student'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : m.sender_role === 'trainer'
+                                  ? 'bg-violet-50 text-violet-700'
+                                  : m.sender_role === 'lead'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {m.sender_role || 'contact'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-700 truncate">{m.subject}</div>
+                        <div className="text-[11px] text-slate-500 truncate">{m.body_text || '(HTML email)'}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {m.received_at ? new Date(m.received_at).toLocaleString() : ''}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Reader & Reply Pane */}
+            <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 shadow-xs p-5 flex flex-col justify-between min-h-[420px]">
+              {!selectedInbound ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-slate-400 text-xs">
+                  <Inbox className="w-8 h-8 mb-2 opacity-40" />
+                  <p>Select an email from the left to read and reply.</p>
+                </div>
+              ) : (
+                <div className="space-y-4 text-xs">
+                  <div className="pb-3 border-b border-slate-100 flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">{selectedInbound.subject}</h3>
+                      <p className="text-slate-600 mt-0.5">
+                        From: <strong>{selectedInbound.sender_name}</strong> &lt;{selectedInbound.sender_email}&gt;
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Received: {selectedInbound.received_at ? new Date(selectedInbound.received_at).toLocaleString() : ''}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold uppercase text-[10px]">
+                      {selectedInbound.sender_role}
+                    </span>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                    {selectedInbound.body_text || 'No plain text body provided.'}
+                  </div>
+
+                  <form onSubmit={handleSendInboxReply} className="space-y-2.5 pt-2 border-t border-slate-100">
+                    <label className="block font-bold text-slate-700">
+                      Reply to {selectedInbound.sender_name || selectedInbound.sender_email}
+                    </label>
+                    <textarea
+                      rows={3}
+                      required
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder="Write your reply here (sent via Brevo)..."
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    {replyFeedback && (
+                      <div className="text-[11px] font-semibold text-indigo-700">{replyFeedback}</div>
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={replying}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold disabled:opacity-60"
+                      >
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>{replying ? 'Sending...' : 'Send Reply'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
             </div>
           </div>
         </div>
