@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import StudentProfileModule from './StudentProfileModule';
 import StudentCoursesModule from './StudentCoursesModule';
+import StudentFeesModule from './StudentFeesModule';
 import {
   LayoutDashboard,
   User,
@@ -155,6 +156,10 @@ export default function StudentPortalModule({
 
   if (activeTab === 'student-courses') {
     return <StudentCoursesModule onRequestChange={handleRequestChange} />;
+  }
+
+  if (activeTab === 'student-fees') {
+    return <StudentFeesModule />;
   }
 
   if (activeTab !== 'dashboard') {

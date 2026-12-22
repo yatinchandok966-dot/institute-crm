@@ -5,6 +5,7 @@ import { requireRole } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { getStudentActivityTimeline } from '../services/enrollmentService.js';
 import { ensureStudentAuthTables } from '../utils/studentAuthTables.js';
+import { computeNextInstallmentDueInfo, addMonthsToYMD, toISTDateStr, getTodayISTDateStr } from '../notificationHelper.js';
 
 const router = express.Router();
 
@@ -416,6 +417,199 @@ router.get('/courses', async (req, res) => {
   } catch (err) {
     console.error('Get student courses error:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to load enrolled courses and batches' });
+  }
+});
+
+router.get('/fees', async (req, res) => {
+  try {
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Linked student record not found' });
+    }
+
+    const payload = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const stuRes = await client.query(
+        `SELECT s.id, s.student_id_code AS "studentId",
+                CONCAT_WS(' ', s.first_name, s.last_name) AS name,
+                s.email, s.phone, s.admission_no AS "admissionNo", s.course, s.batch
+         FROM students s
+         WHERE s.id = $1
+         LIMIT 1`,
+        [studentDbId]
+      );
+      const student = stuRes.rows[0];
+      if (!student) return null;
+
+      const enrRes = await client.query(
+        `SELECT
+           e.id AS enrollment_id,
+           e.total_fee,
+           e.discount,
+           e.paid_fee,
+           e.due_fee,
+           TO_CHAR(e.enrollment_date, 'YYYY-MM-DD') AS enrollment_date,
+           COALESCE(e.lifecycle_status, e.status, 'Active') AS lifecycle_status,
+           c.name AS course_name,
+           c.code AS course_code,
+           b.batch_name,
+           a.payment_plan,
+           a.discount_reason,
+           TO_CHAR(a.admission_date, 'YYYY-MM-DD') AS admission_date,
+           a.admission_fee_paid
+         FROM enrollments e
+         LEFT JOIN courses c ON e.course_id = c.id
+         LEFT JOIN batches b ON e.batch_id = b.id
+         LEFT JOIN admissions a ON (a.id = e.admission_id OR (a.admission_no IS NOT NULL AND a.admission_no = $2))
+         WHERE e.student_id = $1 AND e.deleted_at IS NULL
+         ORDER BY e.enrollment_date DESC NULLS LAST, e.id DESC`,
+        [studentDbId, student.admissionNo || null]
+      );
+
+      const enrollments = enrRes.rows || [];
+      const enrollmentIds = enrollments.map((e) => e.enrollment_id).filter(Boolean);
+
+      let payments = [];
+      if (enrollmentIds.length > 0 || student.studentId) {
+        const payRes = await client.query(
+          `SELECT
+             f.id,
+             f.enrollment_id,
+             f.receipt_no,
+             f.fees_paid,
+             f.total_fees,
+             f.remaining_fees,
+             f.payment_mode,
+             f.payment_date,
+             f.received_by,
+             f.notes,
+             COALESCE(c.name, f.course_snapshot) AS course_name
+           FROM fee_payments f
+           LEFT JOIN enrollments e ON f.enrollment_id = e.id
+           LEFT JOIN courses c ON e.course_id = c.id
+           WHERE (CARDINALITY($1::int[]) > 0 AND f.enrollment_id = ANY($1::int[]))
+              OR ($2::text <> '' AND f.student_id_code_snapshot = $2)
+           ORDER BY f.payment_date DESC NULLS LAST, f.id DESC`,
+          [enrollmentIds, student.studentId || '']
+        );
+        payments = payRes.rows || [];
+      }
+
+      const todayYmd = getTodayISTDateStr();
+      let totalFees = 0;
+      let totalDiscount = 0;
+      let totalPaid = 0;
+      let pendingBalance = 0;
+      const discounts = [];
+      const installments = [];
+
+      for (const enr of enrollments) {
+        const isDropped = String(enr.lifecycle_status || '').toLowerCase() === 'dropped';
+        const tf = Number(enr.total_fee || 0);
+        const disc = Number(enr.discount || 0);
+        const pf = Number(enr.paid_fee || 0);
+        const df = isDropped ? 0 : Math.max(0, Number(enr.due_fee ?? tf - disc - pf));
+
+        totalFees += tf;
+        totalDiscount += disc;
+        totalPaid += pf;
+        pendingBalance += df;
+
+        if (disc > 0 || enr.discount_reason) {
+          discounts.push({
+            id: `disc-${enr.enrollment_id}`,
+            course: enr.course_name || student.course || 'Course',
+            amount: disc,
+            reason: enr.discount_reason || 'Institute Scholarship / Fee Waiver',
+            netFee: Math.max(0, tf - disc),
+          });
+        }
+
+        if (!isDropped && df > 0) {
+          const nextDue = computeNextInstallmentDueInfo({
+            enrollmentDate: enr.enrollment_date,
+            admissionDate: enr.admission_date,
+            totalFee: tf,
+            discount: disc,
+            initialPaidFee: enr.admission_fee_paid,
+            currentPaidFee: pf,
+            dueFee: df,
+            paymentPlan: enr.payment_plan,
+          });
+          if (nextDue) {
+            const status =
+              nextDue.dueDateYmd < todayYmd
+                ? 'Overdue'
+                : nextDue.dueDateYmd === todayYmd
+                  ? 'Due Today'
+                  : 'Upcoming';
+            installments.push({
+              id: `inst-${enr.enrollment_id}`,
+              course: enr.course_name || student.course || 'Course',
+              installmentNumber: nextDue.installmentNumber,
+              dueDate: nextDue.dueDateYmd,
+              amount: Number(nextDue.installmentAmount || df),
+              remainingDue: df,
+              paymentPlan: nextDue.paymentPlan,
+              status,
+            });
+          }
+        }
+      }
+
+      const netFees = Math.max(0, totalFees - totalDiscount);
+      const feeStatus =
+        enrollments.length > 0 && enrollments.every((e) => String(e.lifecycle_status).toLowerCase() === 'dropped')
+          ? 'Dropped'
+          : totalFees === 0
+            ? 'Not Enrolled'
+            : pendingBalance === 0
+              ? 'Paid'
+              : totalPaid > 0
+                ? 'Partial'
+                : 'Overdue';
+
+      const transactions = payments.map((p) => {
+        const isReversal = String(p.notes || '').toUpperCase().includes('REVERSAL') || Number(p.fees_paid) < 0;
+        return {
+          id: p.id,
+          transactionId: p.receipt_no,
+          receiptNo: p.receipt_no,
+          course: p.course_name || student.course || 'Tuition Fee',
+          amount: Number(p.fees_paid || 0),
+          totalFees: p.total_fees != null ? Number(p.total_fees) : netFees,
+          remainingFees: p.remaining_fees != null ? Number(p.remaining_fees) : null,
+          paymentMethod: p.payment_mode || 'UPI / Bank',
+          paymentDate: p.payment_date,
+          receivedBy: p.received_by || 'Finance Desk',
+          verificationStatus: isReversal ? 'Reversed' : 'Verified',
+          notes: p.notes || '',
+        };
+      });
+
+      return {
+        student,
+        summary: {
+          totalFees,
+          totalDiscount,
+          netFees,
+          totalPaid,
+          pendingBalance,
+          feeStatus,
+        },
+        installments,
+        discounts,
+        transactions,
+      };
+    });
+
+    if (!payload) {
+      return res.status(404).json({ success: false, error: 'Student record not found' });
+    }
+
+    return res.json({ success: true, data: payload });
+  } catch (err) {
+    console.error('Get student fees error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load student fees and payments' });
   }
 });
 
