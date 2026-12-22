@@ -256,4 +256,167 @@ router.put('/profile', validateBody(updateStudentProfileSchema), async (req, res
   }
 });
 
+function computeCompletionPercentage({ lifecycleStatus, batchStatus, startDate, endDate }) {
+  const lc = String(lifecycleStatus || '').trim().toLowerCase();
+  const bs = String(batchStatus || '').trim().toLowerCase();
+  if (lc === 'completed' || bs === 'completed') return 100;
+  if (lc === 'dropped') return 0;
+
+  if (startDate && endDate) {
+    const startMs = new Date(startDate).getTime();
+    const endMs = new Date(endDate).getTime();
+    const nowMs = Date.now();
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs) {
+      if (nowMs <= startMs) return 0;
+      if (nowMs >= endMs) return 100;
+      return Math.round(((nowMs - startMs) / (endMs - startMs)) * 100);
+    }
+  }
+  if (bs === 'ongoing') return 35;
+  return 0;
+}
+
+router.get('/courses', async (req, res) => {
+  try {
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Linked student record not found' });
+    }
+
+    const data = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const enrRes = await client.query(
+        `SELECT
+           e.id AS enrollment_id,
+           TO_CHAR(e.enrollment_date, 'YYYY-MM-DD') AS enrollment_date,
+           COALESCE(e.lifecycle_status, e.status, 'Active') AS lifecycle_status,
+           c.id AS course_id,
+           c.name AS course_name,
+           c.code AS course_code,
+           c.category AS course_category,
+           c.duration_weeks,
+           c.description AS course_description,
+           ct.name AS course_trainer_name,
+           b.id AS batch_id,
+           b.batch_code,
+           b.batch_name,
+           TO_CHAR(b.start_date, 'YYYY-MM-DD') AS start_date,
+           TO_CHAR(b.end_date, 'YYYY-MM-DD') AS end_date,
+           b.schedule_time,
+           b.working_days,
+           b.mode AS batch_mode,
+           b.room AS batch_room,
+           b.status AS batch_status,
+           b.instructor_name AS batch_instructor_name,
+           bt.name AS batch_trainer_name
+         FROM enrollments e
+         LEFT JOIN courses c ON e.course_id = c.id
+         LEFT JOIN trainers ct ON c.trainer_id = ct.id
+         LEFT JOIN batches b ON e.batch_id = b.id
+         LEFT JOIN trainers bt ON b.trainer_id = bt.id
+         WHERE e.student_id = $1
+           AND e.deleted_at IS NULL
+         ORDER BY e.enrollment_date DESC NULLS LAST, e.id DESC`,
+        [studentDbId]
+      );
+
+      let rows = enrRes.rows || [];
+
+      if (rows.length === 0) {
+        const fallbackRes = await client.query(
+          `SELECT
+             NULL::int AS enrollment_id,
+             TO_CHAR(COALESCE(s.date, s.created_at::date), 'YYYY-MM-DD') AS enrollment_date,
+             COALESCE(s.enrollment_status, 'Active') AS lifecycle_status,
+             c.id AS course_id,
+             COALESCE(c.name, s.course) AS course_name,
+             c.code AS course_code,
+             c.category AS course_category,
+             c.duration_weeks,
+             c.description AS course_description,
+             ct.name AS course_trainer_name,
+             b.id AS batch_id,
+             b.batch_code,
+             COALESCE(b.batch_name, s.batch) AS batch_name,
+             TO_CHAR(b.start_date, 'YYYY-MM-DD') AS start_date,
+             TO_CHAR(b.end_date, 'YYYY-MM-DD') AS end_date,
+             b.schedule_time,
+             b.working_days,
+             b.mode AS batch_mode,
+             b.room AS batch_room,
+             b.status AS batch_status,
+             b.instructor_name AS batch_instructor_name,
+             bt.name AS batch_trainer_name
+           FROM students s
+           LEFT JOIN courses c ON LOWER(TRIM(c.name)) = LOWER(TRIM(s.course))
+           LEFT JOIN trainers ct ON c.trainer_id = ct.id
+           LEFT JOIN batches b ON LOWER(TRIM(b.batch_name)) = LOWER(TRIM(s.batch)) AND b.deleted_at IS NULL
+           LEFT JOIN trainers bt ON b.trainer_id = bt.id
+           WHERE s.id = $1 AND (s.course IS NOT NULL OR s.batch IS NOT NULL)
+           LIMIT 1`,
+          [studentDbId]
+        );
+        rows = fallbackRes.rows || [];
+      }
+
+      return rows.map((r, idx) => {
+        const courseTrainer = r.course_trainer_name || r.batch_trainer_name || r.batch_instructor_name || 'Unassigned';
+        const batchTrainer = r.batch_trainer_name || r.batch_instructor_name || r.course_trainer_name || 'Unassigned';
+        const completionPercentage = computeCompletionPercentage({
+          lifecycleStatus: r.lifecycle_status,
+          batchStatus: r.batch_status,
+          startDate: r.start_date,
+          endDate: r.end_date,
+        });
+
+        const syllabusItems = r.course_description
+          ? String(r.course_description)
+              .split(/\r?\n|•|;/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : [];
+
+        return {
+          id: r.enrollment_id || `fallback-${idx}`,
+          enrollmentId: r.enrollment_id || null,
+          enrollmentDate: r.enrollment_date || null,
+          status: r.lifecycle_status || 'Active',
+          completionPercentage,
+          course: {
+            id: r.course_id || null,
+            code: r.course_code || (r.course_id ? `CRS-${r.course_id}` : 'N/A'),
+            name: r.course_name || 'Course Not Assigned',
+            category: r.course_category || 'Academic Program',
+            durationWeeks: r.duration_weeks != null ? Number(r.duration_weeks) : null,
+            description: r.course_description || '',
+            trainerName: courseTrainer,
+            syllabus: syllabusItems,
+            coveredTopics: [],
+            learningMaterials: [],
+          },
+          batch: r.batch_id || r.batch_name
+            ? {
+                id: r.batch_id || null,
+                batchCode: r.batch_code || (r.batch_id ? `BATCH-${String(r.batch_id).padStart(3, '0')}` : 'N/A'),
+                name: r.batch_name || 'Batch Not Assigned',
+                startDate: r.start_date || null,
+                endDate: r.end_date || null,
+                timing: r.schedule_time || 'TBD',
+                workingDays: r.working_days || 'Mon-Fri',
+                mode: r.batch_mode || 'Classroom',
+                room: r.batch_room || '',
+                trainerName: batchTrainer,
+                status: r.batch_status || 'Ongoing',
+              }
+            : null,
+        };
+      });
+    });
+
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error('Get student courses error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load enrolled courses and batches' });
+  }
+});
+
 export default router;

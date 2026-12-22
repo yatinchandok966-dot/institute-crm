@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import StudentProfileModule from './StudentProfileModule';
+import StudentCoursesModule from './StudentCoursesModule';
 import {
   LayoutDashboard,
   User,
@@ -137,8 +138,23 @@ export default function StudentPortalModule({
   onNavigate,
   onLogout,
 }) {
+  const [pendingRequestDraft, setPendingRequestDraft] = useState(null);
+
+  const handleRequestChange = (requestType, courseItem) => {
+    setPendingRequestDraft({
+      requestType,
+      courseName: courseItem?.course?.name || '',
+      batchName: courseItem?.batch?.name || '',
+    });
+    if (onNavigate) onNavigate('student-requests');
+  };
+
   if (activeTab === 'profile') {
     return <StudentProfileModule currentUser={currentUser} onLogout={onLogout} />;
+  }
+
+  if (activeTab === 'student-courses') {
+    return <StudentCoursesModule onRequestChange={handleRequestChange} />;
   }
 
   if (activeTab !== 'dashboard') {
