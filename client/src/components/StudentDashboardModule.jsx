@@ -20,6 +20,32 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
+const Sparkline = ({ color = '#4f46e5', uid = 'wave' }) => {
+  const gradId = `stu-grad-${uid}-${color.replace('#', '')}`;
+  return (
+    <svg viewBox="0 0 100 25" className="w-full h-10 mt-auto" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M0,21 L18,17 L36,19 L54,11 L74,15 L100,8 L100,25 L0,25 Z"
+        fill={`url(#${gradId})`}
+      />
+      <path
+        d="M0,21 L18,17 L36,19 L54,11 L74,15 L100,8"
+        fill="none"
+        stroke={color}
+        strokeWidth="2.2"
+        strokeLinecap="square"
+        strokeLinejoin="miter"
+      />
+    </svg>
+  );
+};
+
 function formatCurrency(amount) {
   return `₹${Number(amount || 0).toLocaleString('en-IN')}`;
 }
@@ -138,75 +164,98 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
 
   const summaryCards = [
     {
+      uid: 'batch',
       label: 'Current Batch',
       value: primaryCourse?.batch?.name || profile?.batch || 'Not Assigned',
       badge: primaryCourse?.batch?.batchCode || 'Cohort',
-      badgeClass: 'bg-indigo-50 text-indigo-700',
+      badgeClass: 'text-blue-700 bg-blue-100/80 border border-blue-200/70',
       meta:
         assignedBatches.length > 1
           ? `+${assignedBatches.length - 1} more active batch${assignedBatches.length - 1 > 1 ? 'es' : ''}`
           : primaryCourse?.batch?.workingDays || 'Assigned cohort schedule',
       icon: Layers,
-      iconBg: 'bg-[#4F46E5] text-white',
-      waveColor: '#4F46E5',
+      cardClass:
+        'bg-gradient-to-br from-white via-white to-blue-50/50 shadow-[0_8px_24px_-6px_rgba(37,99,235,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(37,99,235,0.22)]',
+      iconBg: 'bg-gradient-to-tr from-blue-600 to-indigo-500 text-white',
+      waveColor: '#2563eb',
       tab: 'student-courses',
     },
     {
+      uid: 'course',
       label: 'Course',
       value: primaryCourse?.course?.name || profile?.course || 'Not Enrolled',
       badge: activeCourses.length > 1 ? `${activeCourses.length} Enrolled` : primaryCourse?.status || 'Active',
-      badgeClass: 'bg-purple-50 text-purple-700',
+      badgeClass: 'text-purple-700 bg-purple-100/80 border border-purple-200/70',
       meta: 'Enrolled academic program',
       icon: BookOpen,
-      iconBg: 'bg-purple-600 text-white',
-      waveColor: '#9333EA',
+      cardClass:
+        'bg-gradient-to-br from-white via-white to-purple-50/50 shadow-[0_8px_24px_-6px_rgba(147,51,234,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(147,51,234,0.22)]',
+      iconBg: 'bg-gradient-to-tr from-purple-600 to-fuchsia-500 text-white',
+      waveColor: '#9333ea',
       tab: 'student-courses',
     },
     {
+      uid: 'cert',
       label: 'Certification Status',
       value: certStatusLabel,
       badge: `${issuedCerts.length} Issued`,
-      badgeClass: 'bg-fuchsia-50 text-fuchsia-700',
+      badgeClass: 'text-fuchsia-700 bg-fuchsia-100/80 border border-fuchsia-200/70',
       meta: `${certRequests.length} request${certRequests.length === 1 ? '' : 's'} submitted`,
       icon: Award,
-      iconBg: 'bg-fuchsia-600 text-white',
-      waveColor: '#C026D3',
+      cardClass:
+        'bg-gradient-to-br from-white via-white to-fuchsia-50/50 shadow-[0_8px_24px_-6px_rgba(192,38,211,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(192,38,211,0.22)]',
+      iconBg: 'bg-gradient-to-tr from-fuchsia-600 to-pink-500 text-white',
+      waveColor: '#c026d3',
       tab: 'student-certifications',
     },
     {
+      uid: 'total-fees',
       label: 'Total Fees',
       value: formatCurrency(feeSummary.totalFees),
       badge: Number(feeSummary.totalDiscount || 0) > 0 ? 'Discounted' : 'Tuition',
-      badgeClass: 'bg-violet-50 text-violet-700',
+      badgeClass: 'text-indigo-700 bg-indigo-100/80 border border-indigo-200/70',
       meta:
         Number(feeSummary.totalDiscount || 0) > 0
           ? `Scholarship / waiver: ${formatCurrency(feeSummary.totalDiscount)}`
           : 'Total course tuition fee',
       icon: Wallet,
-      iconBg: 'bg-violet-600 text-white',
-      waveColor: '#7C3AED',
+      cardClass:
+        'bg-gradient-to-br from-white via-white to-indigo-50/50 shadow-[0_8px_24px_-6px_rgba(79,70,229,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(79,70,229,0.22)]',
+      iconBg: 'bg-gradient-to-tr from-indigo-600 to-violet-500 text-white',
+      waveColor: '#4f46e5',
       tab: 'student-fees',
     },
     {
+      uid: 'paid-fees',
       label: 'Paid Fees',
       value: formatCurrency(feeSummary.totalPaid),
       badge: `${feePaidPct}% Paid`,
-      badgeClass: 'bg-emerald-50 text-emerald-700',
+      badgeClass: 'text-emerald-700 bg-emerald-100/80 border border-emerald-200/70',
       meta: `${recentTransactions.length} verified payment${recentTransactions.length === 1 ? '' : 's'}`,
       icon: CheckCircle2,
-      iconBg: 'bg-emerald-600 text-white',
+      cardClass:
+        'bg-gradient-to-br from-white via-white to-emerald-50/50 shadow-[0_8px_24px_-6px_rgba(5,150,105,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(5,150,105,0.22)]',
+      iconBg: 'bg-gradient-to-tr from-emerald-600 to-teal-500 text-white',
       waveColor: '#059669',
       tab: 'student-fees',
     },
     {
+      uid: 'pending-fees',
       label: 'Pending Balance',
       value: formatCurrency(feeSummary.pendingBalance),
       badge: hasDue ? 'Due' : 'Cleared',
-      badgeClass: hasDue ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700',
+      badgeClass: hasDue
+        ? 'text-amber-700 bg-amber-100/80 border border-amber-200/70'
+        : 'text-emerald-700 bg-emerald-100/80 border border-emerald-200/70',
       meta: hasDue ? 'Click to view installment details' : 'All tuition dues cleared',
       icon: CreditCard,
-      iconBg: hasDue ? 'bg-amber-500 text-white' : 'bg-teal-600 text-white',
-      waveColor: hasDue ? '#F59E0B' : '#0D9488',
+      cardClass: hasDue
+        ? 'bg-gradient-to-br from-white via-white to-amber-50/50 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(245,158,11,0.22)]'
+        : 'bg-gradient-to-br from-white via-white to-teal-50/50 shadow-[0_8px_24px_-6px_rgba(13,148,136,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(13,148,136,0.22)]',
+      iconBg: hasDue
+        ? 'bg-gradient-to-tr from-amber-500 to-orange-500 text-white'
+        : 'bg-gradient-to-tr from-teal-600 to-emerald-500 text-white',
+      waveColor: hasDue ? '#f59e0b' : '#0d9488',
       tab: 'student-fees',
     },
   ];
@@ -250,64 +299,54 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
         </div>
       )}
 
-      {/* Summary KPI Cards (Trainer Dashboard Style with bottom accent wave) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* Summary KPI Cards (matching Trainer Dashboard KPI Cards) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {summaryCards.map((card) => {
           const Icon = card.icon;
           return (
-            <button
+            <div
               key={card.label}
-              type="button"
+              role="button"
+              tabIndex={0}
               onClick={() => onNavigate && onNavigate(card.tab)}
-              className="relative overflow-hidden text-left bg-white rounded-2xl border border-slate-200/90 p-5 pb-7 shadow-2xs hover:shadow-md hover:border-indigo-200 transition-all duration-200 flex flex-col justify-between gap-3 group"
+              onKeyDown={(e) => {
+                if ((e.key === 'Enter' || e.key === ' ') && onNavigate) {
+                  e.preventDefault();
+                  onNavigate(card.tab);
+                }
+              }}
+              className={`${card.cardClass} p-5 rounded-2xl border border-slate-200/80 hover:-translate-y-0.5 transition-all duration-200 flex flex-col min-h-[168px] relative overflow-hidden cursor-pointer`}
             >
-              <div className="flex items-start justify-between w-full gap-3">
-                <div className="min-w-0 space-y-2">
-                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    {card.label}
-                  </span>
-                  {loading ? (
-                    <div className="h-6 w-28 bg-slate-100 animate-pulse rounded" />
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-lg font-semibold text-slate-900 tracking-tight truncate max-w-[200px]">
-                        {card.value}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${card.badgeClass}`}>
-                        {card.badge}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs transition-transform duration-200 group-hover:scale-105 ${card.iconBg}`}>
+              <div className="flex justify-between items-center mb-2.5 z-10 gap-2">
+                <h3 className="text-xs font-extrabold text-slate-700 uppercase tracking-wider truncate">
+                  {card.label}
+                </h3>
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-sm shrink-0 ${card.iconBg}`}>
                   <Icon className="w-4 h-4" />
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500 truncate">{card.meta}</p>
+              {loading ? (
+                <div className="h-7 w-28 bg-slate-100 animate-pulse rounded z-10" />
+              ) : (
+                <div className="flex items-baseline gap-2.5 z-10 flex-wrap">
+                  <span className="text-2xl font-black text-slate-900 tracking-tight truncate max-w-[210px]">
+                    {card.value}
+                  </span>
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full shrink-0 ${card.badgeClass}`}>
+                    {card.badge}
+                  </span>
+                </div>
+              )}
 
-              {/* Subtle bottom sparkline wave matching Trainer Dashboard */}
-              <svg
-                viewBox="0 0 240 24"
-                preserveAspectRatio="none"
-                className="absolute bottom-0 left-0 right-0 w-full h-5 pointer-events-none opacity-85"
-              >
-                <path
-                  d="M0,20 L55,14 L110,18 L165,10 L210,15 L240,7 L240,24 L0,24 Z"
-                  fill={card.waveColor}
-                  fillOpacity="0.10"
-                />
-                <path
-                  d="M0,20 L55,14 L110,18 L165,10 L210,15 L240,7"
-                  fill="none"
-                  stroke={card.waveColor}
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
+              <div className="mt-2 pt-2 border-t border-slate-100/90 z-10">
+                <p className="text-[11px] text-slate-500 font-semibold truncate">{card.meta}</p>
+              </div>
+
+              <div className="absolute bottom-0 left-0 right-0 opacity-95 pointer-events-none">
+                <Sparkline color={card.waveColor} uid={card.uid} />
+              </div>
+            </div>
           );
         })}
       </div>
