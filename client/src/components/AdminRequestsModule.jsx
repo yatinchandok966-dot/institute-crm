@@ -13,12 +13,15 @@ import {
   RefreshCw,
   Search,
   Award,
+  MessageSquareText,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
 const STATUS_STYLES = {
   Pending: 'bg-amber-50 text-amber-700 border-amber-200',
+  'Under Review': 'bg-blue-50 text-blue-700 border-blue-200',
   Approved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  Resolved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Rejected: 'bg-rose-50 text-rose-700 border-rose-200',
   Cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
 };
@@ -32,17 +35,20 @@ function formatDate(d) {
 }
 
 export default function AdminRequestsModule({ currentUser, onRefresh }) {
-  const [activeTab, setActiveTab] = useState('leave'); // leave | transfer | profile | certificate
+  const [activeTab, setActiveTab] = useState('leave'); // leave | transfer | profile | certificate | student
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [leaveRequests, setLeaveRequests] = useState([]);
   const [transferRequests, setTransferRequests] = useState([]);
   const [profileRequests, setProfileRequests] = useState([]);
   const [certificateRequests, setCertificateRequests] = useState([]);
+  const [studentRequests, setStudentRequests] = useState([]);
   const [search, setSearch] = useState('');
   const [viewing, setViewing] = useState(null); // { type, data }
   const [processingId, setProcessingId] = useState(null);
   const [adminNote, setAdminNote] = useState('');
+  const [studentNextStatus, setStudentNextStatus] = useState('Under Review');
+  const [studentRemarks, setStudentRemarks] = useState('');
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = 'success') => {
@@ -54,9 +60,10 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
     setLoading(true);
     setError('');
     try {
-      const [res, certRes] = await Promise.all([
+      const [res, certRes, stuReqRes] = await Promise.all([
         apiFetch('/api/trainer/admin/requests'),
         apiFetch('/api/admin-certificates/requests').catch(() => null),
+        apiFetch('/api/admin-student-requests').catch(() => null),
       ]);
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
@@ -70,6 +77,12 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         const certJson = await certRes.json().catch(() => null);
         if (certJson?.success) {
           setCertificateRequests(certJson.data || []);
+        }
+      }
+      if (stuReqRes && stuReqRes.ok) {
+        const stuJson = await stuReqRes.json().catch(() => null);
+        if (stuJson?.success) {
+          setStudentRequests(stuJson.data || []);
         }
       }
     } catch (err) {
@@ -98,6 +111,10 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
   const pendingCertificateCount = useMemo(
     () => certificateRequests.filter((r) => r.status === 'Pending').length,
     [certificateRequests]
+  );
+  const pendingStudentReqCount = useMemo(
+    () => studentRequests.filter((r) => ['Pending', 'Under Review'].includes(r.status)).length,
+    [studentRequests]
   );
 
   const filterList = (list, keys) => {
@@ -171,6 +188,35 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
     }
   };
 
+  const handleStudentRequestStatusUpdate = async (id) => {
+    setProcessingId(`student-${id}`);
+    try {
+      const res = await apiFetch(`/api/admin-student-requests/${id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: studentNextStatus,
+          adminResponse: adminNote.trim(),
+          adminRemarks: studentRemarks.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        showToast(json?.error || 'Failed to update student request', 'error');
+        return;
+      }
+      showToast(`Student request updated to ${studentNextStatus}`, 'success');
+      setViewing(null);
+      setAdminNote('');
+      setStudentRemarks('');
+      await loadRequests();
+      if (typeof onRefresh === 'function') onRefresh();
+    } catch {
+      showToast('Network error while updating student request', 'error');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto relative">
       {toast && (
@@ -222,7 +268,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase text-slate-400">Pending Leave Requests</p>
@@ -251,6 +297,13 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
           </div>
           <Award className="w-6 h-6 text-emerald-500" />
         </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Open Student Requests</p>
+            <p className="text-2xl font-black text-blue-600 mt-1">{pendingStudentReqCount}</p>
+          </div>
+          <MessageSquareText className="w-6 h-6 text-blue-500" />
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
@@ -260,6 +313,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
             { id: 'transfer', label: `Batch Transfer (${transferRequests.length})` },
             { id: 'profile', label: `Profile Updates (${profileRequests.length})` },
             { id: 'certificate', label: `Certificates (${certificateRequests.length})` },
+            { id: 'student', label: `Student Requests (${studentRequests.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -421,6 +475,57 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
               </tbody>
             </table>
           </div>
+        ) : activeTab === 'student' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">Request ID</th>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Category</th>
+                  <th className="px-4 py-3">Subject</th>
+                  <th className="px-4 py-3">Submitted</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filterList(studentRequests, ['requestCode', 'studentName', 'studentCode', 'category', 'subject', 'status']).map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-mono text-[11px] font-bold text-[#4F46E5]">{r.requestCode}</td>
+                    <td className="px-4 py-3 font-bold text-slate-900">
+                      {r.studentName}
+                      {r.studentCode && <span className="text-slate-400 font-normal ml-1">({r.studentCode})</span>}
+                    </td>
+                    <td className="px-4 py-3">{r.category}</td>
+                    <td className="px-4 py-3 max-w-[220px] truncate">{r.subject}</td>
+                    <td className="px-4 py-3">{formatDate(r.createdAt)}</td>
+                    <td className="px-4 py-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_STYLES[r.status] || STATUS_STYLES.Pending}`}>
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        onClick={() => {
+                          setViewing({ type: 'student', data: r });
+                          setStudentNextStatus(r.status === 'Pending' ? 'Under Review' : r.status);
+                          setAdminNote(r.adminResponse || '');
+                          setStudentRemarks(r.adminRemarks || '');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Manage
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {studentRequests.length === 0 && (
+                  <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No student requests.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -561,8 +666,87 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
                   )}
                 </>
               )}
+              {viewing.type === 'student' && (
+                <>
+                  <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <p><b>Request ID:</b> <span className="font-mono text-[#4F46E5]">{viewing.data.requestCode}</span></p>
+                    <p><b>Category:</b> {viewing.data.category}</p>
+                    <p><b>Student:</b> {viewing.data.studentName} {viewing.data.studentCode ? `(${viewing.data.studentCode})` : ''}</p>
+                    <p><b>Submitted:</b> {formatDate(viewing.data.createdAt)}</p>
+                  </div>
+                  <p><b>Subject:</b> {viewing.data.subject}</p>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 whitespace-pre-wrap">
+                    {viewing.data.description}
+                  </div>
+                  {Array.isArray(viewing.data.attachments) && viewing.data.attachments.length > 0 && (
+                    <div>
+                      <p className="font-bold text-slate-700 mb-1">Attachments</p>
+                      <div className="flex flex-wrap gap-2">
+                        {viewing.data.attachments.map((att, idx) => (
+                          <a
+                            key={idx}
+                            href={att.dataUrl}
+                            download={att.name}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 text-[#4F46E5] border border-indigo-200 font-semibold hover:bg-indigo-100"
+                          >
+                            {att.name}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="pt-2 border-t border-slate-100 space-y-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Update Status</label>
+                      <select
+                        value={studentNextStatus}
+                        onChange={(e) => setStudentNextStatus(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {['Pending', 'Under Review', 'Approved', 'Rejected', 'Resolved'].map((st) => (
+                          <option key={st} value={st}>{st}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Admin Response (sent to student)</label>
+                      <textarea
+                        rows={2}
+                        value={adminNote}
+                        onChange={(e) => setAdminNote(e.target.value)}
+                        placeholder="Write your official response to the student..."
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Remarks (optional)</label>
+                      <input
+                        value={studentRemarks}
+                        onChange={(e) => setStudentRemarks(e.target.value)}
+                        placeholder="Additional remarks..."
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(processingId)}
+                        onClick={() => handleStudentRequestStatusUpdate(viewing.data.id)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white font-bold"
+                      >
+                        {processingId === `student-${viewing.data.id}` ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4" />
+                        )}
+                        Save Status & Notify Student
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
 
-              {(viewing.data.status === 'Pending' || viewing.data.approvalStatus === 'Pending') && (
+              {viewing.type !== 'student' && (viewing.data.status === 'Pending' || viewing.data.approvalStatus === 'Pending') && (
                 <>
                   <div className="pt-2">
                     <label className="block font-bold text-slate-700 mb-1">Admin Note (optional)</label>

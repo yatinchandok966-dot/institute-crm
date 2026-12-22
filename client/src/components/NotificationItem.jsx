@@ -122,6 +122,12 @@ const TYPE_CONFIG = {
     chip: 'bg-indigo-100 text-indigo-700',
     label: 'Request',
   },
+  student_request: {
+    icon: ClipboardCheck,
+    color: 'text-indigo-600 bg-indigo-50',
+    chip: 'bg-indigo-100 text-indigo-700',
+    label: 'Student Request',
+  },
   announcement: {
     icon: Megaphone,
     color: 'text-violet-600 bg-violet-50',

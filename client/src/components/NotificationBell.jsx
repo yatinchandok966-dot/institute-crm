@@ -22,6 +22,7 @@ const TOAST_ICON_CONFIG = {
   attendance_warning: { icon: AlertTriangle, color: 'text-amber-600 bg-amber-50' },
   fee_due: { icon: CreditCard, color: 'text-amber-600 bg-amber-50' },
   request_status: { icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50' },
+  student_request: { icon: ClipboardCheck, color: 'text-indigo-600 bg-indigo-50' },
   announcement: { icon: Megaphone, color: 'text-violet-600 bg-violet-50' },
 };
 

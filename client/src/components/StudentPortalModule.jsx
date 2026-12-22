@@ -4,6 +4,7 @@ import StudentCoursesModule from './StudentCoursesModule';
 import StudentFeesModule from './StudentFeesModule';
 import StudentTimetableModule from './StudentTimetableModule';
 import StudentCertificationsModule from './StudentCertificationsModule';
+import StudentRequestsModule from './StudentRequestsModule';
 import {
   LayoutDashboard,
   User,
@@ -170,6 +171,15 @@ export default function StudentPortalModule({
 
   if (activeTab === 'student-certifications') {
     return <StudentCertificationsModule />;
+  }
+
+  if (activeTab === 'student-requests') {
+    return (
+      <StudentRequestsModule
+        initialDraft={pendingRequestDraft}
+        onClearDraft={() => setPendingRequestDraft(null)}
+      />
+    );
   }
 
   if (activeTab !== 'dashboard') {

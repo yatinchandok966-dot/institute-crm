@@ -1887,6 +1887,11 @@ export default function App() {
       return;
     }
 
+    if (entityType === 'student_request' || nType === 'student_request') {
+      handleTabChange('requests');
+      return;
+    }
+
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
       handleTabChange(isTrainerUser ? 'batches' : 'courses');

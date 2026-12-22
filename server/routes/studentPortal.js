@@ -13,7 +13,14 @@ import {
   createNotification,
 } from '../notificationHelper.js';
 import { ensureCertificationTables } from '../utils/certificationTables.js';
-import { sendCertificateRequestAdminEmail } from '../services/emailService.js';
+import {
+  ensureStudentRequestTables,
+  STUDENT_REQUEST_CATEGORIES,
+} from '../utils/studentRequestTables.js';
+import {
+  sendCertificateRequestAdminEmail,
+  sendStudentRequestAdminEmail,
+} from '../services/emailService.js';
 import {
   formatDateOnly,
   addDaysToYMD,
@@ -1311,6 +1318,202 @@ router.post('/certifications/requests', validateBody(certificateRequestSchema), 
   } catch (err) {
     console.error('Create certificate request error:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to submit certificate request' });
+  }
+});
+
+const attachmentSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  type: z.string().trim().max(120).optional().default('application/octet-stream'),
+  size: z.coerce.number().int().nonnegative().max(2 * 1024 * 1024).optional().default(0),
+  dataUrl: z.string().max(3 * 1024 * 1024),
+});
+
+const createStudentRequestSchema = z.object({
+  category: z.enum(STUDENT_REQUEST_CATEGORIES),
+  subject: z.string().trim().min(3, 'Subject must be at least 3 characters').max(255),
+  description: z.string().trim().min(10, 'Description must be at least 10 characters').max(4000),
+  attachments: z.array(attachmentSchema).max(3, 'Maximum 3 attachments allowed').optional().default([]),
+  metadata: z.record(z.any()).optional().default({}),
+});
+
+function formatStudentRequestRow(r) {
+  return {
+    id: r.id,
+    requestCode: r.request_code,
+    studentId: r.student_id,
+    category: r.category,
+    subject: r.subject,
+    description: r.description,
+    attachments: Array.isArray(r.attachments) ? r.attachments : [],
+    status: r.status,
+    adminResponse: r.admin_response || '',
+    adminRemarks: r.admin_remarks || '',
+    reviewedByName: r.reviewed_by_name || null,
+    reviewedAt: r.reviewed_at || null,
+    resolvedAt: r.resolved_at || null,
+    statusHistory: Array.isArray(r.status_history) ? r.status_history : [],
+    metadata: r.metadata && typeof r.metadata === 'object' ? r.metadata : {},
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+// GET /api/student/requests
+router.get('/requests', async (req, res) => {
+  try {
+    await ensureStudentRequestTables();
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Student record not linked to this account' });
+    }
+
+    const requests = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const { rows } = await client.query(
+        `SELECT r.*, u.name AS reviewed_by_name
+         FROM student_requests r
+         LEFT JOIN crm_users u ON u.id = r.reviewed_by
+         WHERE r.student_id = $1
+         ORDER BY r.created_at DESC, r.id DESC`,
+        [studentDbId]
+      );
+      return rows.map(formatStudentRequestRow);
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        requests,
+        categories: STUDENT_REQUEST_CATEGORIES,
+      },
+    });
+  } catch (err) {
+    console.error('Get student requests error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to load student requests' });
+  }
+});
+
+// POST /api/student/requests
+router.post('/requests', validateBody(createStudentRequestSchema), async (req, res) => {
+  try {
+    await ensureStudentRequestTables();
+    const studentDbId = await resolveStudentDbId(req.user);
+    if (!studentDbId) {
+      return res.status(404).json({ success: false, error: 'Student record not found' });
+    }
+
+    const { category, subject, description, attachments, metadata } = req.validatedBody || req.body;
+
+    const result = await withDbContext({ id: 0, role: 'director', trainer_id: null }, async (client) => {
+      const stuRes = await client.query(
+        `SELECT id, student_id, name, email FROM students WHERE id = $1 LIMIT 1`,
+        [studentDbId]
+      );
+      if (!stuRes.rows.length) {
+        return { errorStatus: 404, error: 'Student record not found' };
+      }
+      const student = stuRes.rows[0];
+
+      const seqRes = await client.query(`SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM student_requests`);
+      const nextId = Number(seqRes.rows[0]?.next_id || 1);
+      const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+      const requestCode = `REQ-${new Date().getFullYear()}-${String(nextId).padStart(4, '0')}-${rand}`;
+
+      const initialHistory = [
+        {
+          status: 'Pending',
+          note: 'Request submitted by student.',
+          actorName: student.name || 'Student',
+          actorRole: 'student',
+          timestamp: new Date().toISOString(),
+        },
+      ];
+
+      const insertRes = await client.query(
+        `INSERT INTO student_requests
+           (request_code, student_id, category, subject, description, attachments, status, status_history, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'Pending', $7::jsonb, $8::jsonb)
+         RETURNING *`,
+        [
+          requestCode,
+          studentDbId,
+          category,
+          subject,
+          description,
+          JSON.stringify(attachments || []),
+          JSON.stringify(initialHistory),
+          JSON.stringify(metadata || {}),
+        ]
+      );
+
+      const directorsRes = await client.query(
+        `SELECT email, name FROM crm_users WHERE role = 'director' AND is_active = true`
+      );
+
+      return {
+        student,
+        created: insertRes.rows[0],
+        directors: directorsRes.rows,
+      };
+    });
+
+    if (result.error) {
+      return res.status(result.errorStatus || 400).json({ success: false, error: result.error });
+    }
+
+    const { student, created, directors } = result;
+
+    await createNotification({
+      type: 'student_request',
+      title: `New ${created.category} Request: ${student.name}`,
+      description: `${created.request_code} • ${created.subject}`,
+      category: 'Requests',
+      related_id: created.id,
+      entity_type: 'student_request',
+      event_key: `stu_req_new:${created.id}`,
+      metadata: {
+        targetRole: 'admin',
+        requestId: created.id,
+        requestCode: created.request_code,
+        studentId: studentDbId,
+        category: created.category,
+      },
+    }).catch((err) => console.warn('Student request admin notification warning:', err.message));
+
+    const recipientMap = new Map();
+    for (const d of directors) {
+      const em = String(d.email || '').trim().toLowerCase();
+      if (em) recipientMap.set(em, d.name || 'Director');
+    }
+    if (process.env.ADMIN_EMAIL) {
+      const adminEm = String(process.env.ADMIN_EMAIL).trim().toLowerCase();
+      if (adminEm && !recipientMap.has(adminEm)) recipientMap.set(adminEm, 'Administrator');
+    }
+
+    if (recipientMap.size > 0) {
+      Promise.allSettled(
+        Array.from(recipientMap.entries()).map(([toEmail, toName]) =>
+          sendStudentRequestAdminEmail({
+            toEmail,
+            toName,
+            studentName: student.name,
+            studentCode: student.student_id,
+            studentEmail: student.email,
+            requestCode: created.request_code,
+            category: created.category,
+            subject: created.subject,
+            description: created.description,
+          })
+        )
+      ).catch((err) => console.warn('Student request admin email warning:', err.message));
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: formatStudentRequestRow(created),
+    });
+  } catch (err) {
+    console.error('Create student request error:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to submit request' });
   }
 });
 

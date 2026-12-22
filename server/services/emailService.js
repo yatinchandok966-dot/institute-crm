@@ -1619,3 +1619,145 @@ export async function sendCertificateStatusStudentEmail({
     relatedEntityId: requestId || certificateCode || toEmail,
   });
 }
+
+/**
+ * Notify Admin/Director via Brevo when a student submits a support/academic request.
+ */
+export async function sendStudentRequestAdminEmail({
+  toEmail,
+  toName = 'Administrator',
+  studentName,
+  studentCode,
+  studentEmail,
+  requestCode,
+  category,
+  subject: reqSubject,
+  description,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { ok: false, skipped: true, reason: 'Invalid admin email' };
+  }
+
+  const safeStudent = String(studentName || 'Student').trim();
+  const safeCategory = String(category || 'General Query').trim();
+  const safeSubject = String(reqSubject || 'Student Request').trim();
+  const subject = `New Student Request [${requestCode}]: ${safeCategory} — ${safeStudent}`;
+
+  const textLines = [
+    `Hello ${toName},`,
+    '',
+    `${safeStudent}${studentCode ? ` (${studentCode})` : ''} has submitted a new request.`,
+    `Request ID: ${requestCode}`,
+    `Category: ${safeCategory}`,
+    `Subject: ${safeSubject}`,
+    studentEmail ? `Student Email: ${studentEmail}` : null,
+    `Description: ${description}`,
+    '',
+    'Open Requests & Approvals -> Student Requests in EduPulse CRM to review and respond.',
+  ].filter(Boolean);
+
+  const details = [
+    { label: 'Request ID', value: requestCode },
+    { label: 'Student', value: `${safeStudent}${studentCode ? ` (${studentCode})` : ''}` },
+    studentEmail ? { label: 'Email', value: studentEmail } : null,
+    { label: 'Category', value: safeCategory },
+    { label: 'Subject', value: safeSubject },
+  ].filter(Boolean);
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(toName)}</strong>,</p>
+    <p>A student has submitted a new request requiring attention:</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+    <p style="background:#f8fafc;border-left:3px solid #4f46e5;padding:10px 14px;border-radius:4px;font-size:13px;color:#334155;">${escapeHtml(description)}</p>
+    <p style="font-size:13px;color:#475569;">Review and update this request in <strong>Requests &amp; Approvals → Student Requests</strong>.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName,
+    subject,
+    textContent: textLines.join('\n'),
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: 'New Student Request Submitted',
+      bodyHtml,
+    }),
+    emailType: 'student_request_admin',
+    relatedEntityType: 'student_request',
+    relatedEntityId: requestCode || safeStudent,
+  });
+}
+
+/**
+ * Notify Student via Brevo when their request status is updated by Admin.
+ */
+export async function sendStudentRequestStatusEmail({
+  toEmail,
+  studentName,
+  requestCode,
+  category,
+  subject: reqSubject,
+  status,
+  adminResponse,
+  adminRemarks,
+  resolutionDate,
+}) {
+  if (!isDeliverableEmail(toEmail)) {
+    return { ok: false, skipped: true, reason: 'Invalid student email' };
+  }
+
+  const safeStudent = String(studentName || 'Student').trim();
+  const safeCategory = String(category || 'Request').trim();
+  const subject = `Request ${status} [${requestCode}]: ${reqSubject || safeCategory}`;
+
+  const textLines = [
+    `Hello ${safeStudent},`,
+    '',
+    `Your request ${requestCode} (${safeCategory} — ${reqSubject}) has been updated to: ${status}.`,
+    adminResponse ? `Admin Response: ${adminResponse}` : null,
+    adminRemarks ? `Remarks: ${adminRemarks}` : null,
+    resolutionDate ? `Resolution Date: ${resolutionDate}` : null,
+    '',
+    'Log in to EduPulse Student Portal -> Requests & Responses to view full details.',
+  ].filter(Boolean);
+
+  const details = [
+    { label: 'Request ID', value: requestCode },
+    { label: 'Category', value: safeCategory },
+    { label: 'Subject', value: reqSubject || safeCategory },
+    { label: 'Status', value: status },
+    adminResponse ? { label: 'Admin Response', value: adminResponse } : null,
+    adminRemarks ? { label: 'Remarks', value: adminRemarks } : null,
+    resolutionDate ? { label: 'Resolution Date', value: resolutionDate } : null,
+  ].filter(Boolean);
+
+  const detailsHtml = details
+    .map((d) => `<li><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</li>`)
+    .join('');
+
+  const bodyHtml = `
+    <p>Hello <strong>${escapeHtml(safeStudent)}</strong>,</p>
+    <p>There is an update on your submitted request <strong>${escapeHtml(requestCode)}</strong>:</p>
+    <ul style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:14px 20px;margin:16px 0;list-style:none;">${detailsHtml}</ul>
+    <p style="font-size:13px;color:#475569;">Open <strong>EduPulse Student Portal → Requests &amp; Responses</strong> to view the full status timeline.</p>
+  `;
+
+  return sendBrevoEmail({
+    toEmail,
+    toName: safeStudent,
+    subject,
+    textContent: textLines.join('\n'),
+    htmlContent: wrapBrandedEmailHtml({
+      subject,
+      heading: `Request Status: ${status}`,
+      bodyHtml,
+    }),
+    emailType: 'student_request_status',
+    relatedEntityType: 'student_request',
+    relatedEntityId: requestCode || toEmail,
+  });
+}

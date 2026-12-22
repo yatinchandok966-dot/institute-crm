@@ -17,6 +17,7 @@ import demoClassesRouter from './routes/demoClasses.js';
 import trainerScheduleRouter from './routes/trainerSchedule.js';
 import studentPortalRouter from './routes/studentPortal.js';
 import adminCertificatesRouter from './routes/adminCertificates.js';
+import adminStudentRequestsRouter from './routes/adminStudentRequests.js';
 import { socialAdminRouter, socialWebhookRouter } from './routes/social.js';
 import { collegesRouter } from './routes/colleges.js';
 import { recordAudit } from './utils/audit.js';
@@ -203,7 +204,7 @@ app.use('/api', (req, res, next) => {
         if (reqPath.startsWith('/notifications')) {
           return requireRole('director', 'counselor', 'trainer', 'student')(req, res, next);
         }
-        if (reqPath.startsWith('/admin-certificates')) {
+        if (reqPath.startsWith('/admin-certificates') || reqPath.startsWith('/admin-student-requests')) {
           return requireRole('director', 'counselor')(req, res, next);
         }
         if (reqPath.startsWith('/demo-classes')) {
@@ -253,6 +254,7 @@ app.use('/api/demo-classes', demoClassesRouter);
 app.use('/api/trainer', trainerScheduleRouter);
 app.use('/api/student', studentPortalRouter);
 app.use('/api/admin-certificates', adminCertificatesRouter);
+app.use('/api/admin-student-requests', adminStudentRequestsRouter);
 
 // Lazy-load Baileys WhatsApp gateway only on persistent Node.js servers (never in Vercel serverless)
 let whatsappModuleCache = null;
