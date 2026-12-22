@@ -38,6 +38,7 @@ import ShareQRModal from "./components/ShareQRModal";
 import PublicInquiryForm from "./components/PublicInquiryForm";
 import LoginPage from "./components/LoginPage";
 import ActivateAccountPage from "./components/ActivateAccountPage";
+import StudentPortalModule from "./components/StudentPortalModule";
 import UsersAdminModal from "./components/UsersAdminModal";
 import { DashboardSkeleton, ModuleTableSkeleton, ModuleGridSkeleton } from "./components/SkeletonLoader";
 import { apiFetch, setCsrfToken, clearCsrfToken, setOnUnauthorized } from "./utils/api";
@@ -73,8 +74,30 @@ const saveCachedSessionUser = (user) => {
     // ignore storage errors
   }
 };
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const PATH_TABS = new Set(['courses', 'colleges']);
+const STUDENT_ALLOWED_TABS = ['dashboard', 'profile', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
+const STUDENT_TAB_PATHS = {
+  dashboard: '/student/dashboard',
+  profile: '/student/profile',
+  'student-courses': '/student/courses',
+  'student-fees': '/student/fees',
+  'student-requests': '/student/requests',
+  'student-timetable': '/student/timetable',
+  'student-certifications': '/student/certifications',
+  'student-notifications': '/student/notifications',
+};
+const STUDENT_PATH_TO_TAB = {
+  '/student': 'dashboard',
+  '/student/dashboard': 'dashboard',
+  '/student/profile': 'profile',
+  '/student/courses': 'student-courses',
+  '/student/fees': 'student-fees',
+  '/student/requests': 'student-requests',
+  '/student/timetable': 'student-timetable',
+  '/student/certifications': 'student-certifications',
+  '/student/notifications': 'student-notifications',
+};
 const TRAINER_ALLOWED_TABS = ['dashboard', 'batches', 'students', 'schedule', 'demo-classes', 'leave-management', 'profile', 'account-settings'];
 const TRAINER_TAB_PATHS = {
   dashboard: '/trainer/dashboard',
@@ -107,6 +130,9 @@ const getInitialTab = () => {
     }
     if (TRAINER_PATH_TO_TAB[normalizedPath]) {
       return TRAINER_PATH_TO_TAB[normalizedPath];
+    }
+    if (STUDENT_PATH_TO_TAB[normalizedPath]) {
+      return STUDENT_PATH_TO_TAB[normalizedPath];
     }
     const params = new URLSearchParams(window.location.search);
     const paramTab = params.get('tab');
@@ -273,6 +299,14 @@ export default function App() {
         return;
       }
 
+      if (
+        authState.user.role === 'student' &&
+        !STUDENT_ALLOWED_TABS.includes(activeTab)
+      ) {
+        setActiveTab('dashboard');
+        return;
+      }
+
       if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');
@@ -280,7 +314,14 @@ export default function App() {
           return;
         }
         const url = new URL(window.location.href);
-        if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
+        if (authState.user.role === 'student' && STUDENT_TAB_PATHS[activeTab]) {
+          const expectedPath = STUDENT_TAB_PATHS[activeTab];
+          if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
+            url.pathname = expectedPath;
+            url.searchParams.delete('tab');
+            window.history.replaceState({}, '', url);
+          }
+        } else if (authState.user.role === 'trainer' && TRAINER_TAB_PATHS[activeTab]) {
           const expectedPath = TRAINER_TAB_PATHS[activeTab];
           if (url.pathname !== expectedPath || url.searchParams.has('tab')) {
             url.pathname = expectedPath;
@@ -448,6 +489,11 @@ export default function App() {
 
   // Fetch initial dashboard stats & DB status from Express backend
   const fetchDashboardData = async () => {
+    if (authState.user?.role === 'student') {
+      setIsRefreshing(false);
+      setHasLoadedOnce(true);
+      return true;
+    }
     setIsRefreshing(true);
     try {
       const ts = Date.now();
@@ -1953,6 +1999,17 @@ export default function App() {
 
   // Render Module Content
   const renderContent = () => {
+    if (authState.user?.role === 'student') {
+      return (
+        <StudentPortalModule
+          activeTab={activeTab}
+          currentUser={authState.user}
+          onNavigate={handleTabChange}
+          onLogout={handleLogout}
+        />
+      );
+    }
+
     if (!hasLoadedOnce && isRefreshing) {
       if (activeTab === 'dashboard') return <DashboardSkeleton />;
       if (['courses', 'batches', 'trainers'].includes(activeTab)) return <ModuleGridSkeleton />;
@@ -2340,43 +2397,6 @@ export default function App() {
     );
   }
 
-  if (authState.user?.role === 'student') {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-lg p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto font-bold text-lg">
-            {(authState.user.name || 'S').charAt(0).toUpperCase()}
-          </div>
-          <div>
-            <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-              Student Account Active
-            </span>
-            <h1 className="text-xl font-bold text-slate-900 mt-2">Welcome, {authState.user.name}</h1>
-            <p className="text-xs text-slate-500 mt-1">{authState.user.email}</p>
-          </div>
-          <p className="text-xs text-slate-600">
-            Your EduPulse Student Portal account is active and verified.
-          </p>
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await apiFetch('/api/auth/logout', { method: 'POST' });
-              } catch {}
-              clearCsrfToken();
-              saveCachedSessionUser(null);
-              setAuthState({ checked: true, user: null });
-              window.history.replaceState({}, '', '/login');
-            }}
-            className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition-colors"
-          >
-            Sign Out
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const handleLogout = async () => {
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
@@ -2397,7 +2417,10 @@ export default function App() {
     setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
-      if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
+      if (authState.user?.role === 'student' && STUDENT_TAB_PATHS[tab]) {
+        url.pathname = STUDENT_TAB_PATHS[tab];
+        url.searchParams.delete('tab');
+      } else if (authState.user?.role === 'trainer' && TRAINER_TAB_PATHS[tab]) {
         url.pathname = TRAINER_TAB_PATHS[tab];
         url.searchParams.delete('tab');
       } else if (PATH_TABS.has(tab)) {
