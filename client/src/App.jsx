@@ -633,7 +633,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(safeUpdatedLead)
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -733,7 +736,10 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -747,7 +753,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ counselor })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -773,7 +782,10 @@ export default function App() {
         ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
       }),
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -822,7 +834,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...call, nextFollowUpDate: nextFollowUp })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 
@@ -1049,7 +1064,10 @@ export default function App() {
         admissionFeePaid: safePaid
       })
     })
-      .then(() => triggerNotificationsRefresh())
+      .then(() => {
+        fetchDashboardData();
+        triggerNotificationsRefresh();
+      })
       .catch(() => null);
   };
 

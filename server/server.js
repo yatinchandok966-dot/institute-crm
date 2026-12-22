@@ -732,6 +732,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
             s.passing_year AS "passingYear",
             COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
             s.enrollment_status AS status,
+            s.activation_email_status AS "activationEmailStatus",
+            s.activation_email_sent_at AS "activationEmailSentAt",
+            s.activation_email_error AS "activationEmailError",
             COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
             COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
             COALESCE(
@@ -785,6 +788,9 @@ app.get('/api/dashboard/stats', async (req, res) => {
             s.passing_year AS "passingYear",
             COALESCE(s.admission_no, a.admission_no) AS "admissionNo",
             s.enrollment_status AS status,
+            s.activation_email_status AS "activationEmailStatus",
+            s.activation_email_sent_at AS "activationEmailSentAt",
+            s.activation_email_error AS "activationEmailError",
             COALESCE(NULLIF(e.total_fee, 0), NULLIF(c.fee_amount, 0), NULLIF(ac.fee_amount, 0), NULLIF(a.total_course_fee, 0), 0) AS "feeTotal",
             COALESCE(e.paid_fee, a.admission_fee_paid, 0) AS "feePaid",
             COALESCE(
@@ -867,9 +873,23 @@ app.get('/api/dashboard/stats', async (req, res) => {
       ]);
     };
 
-    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes, demosRes, meetingsRes] = req.user
-      ? await withDbContext(req.user, runDashboardQueries)
-      : await runDashboardQueries(pool);
+    const [coursesRes, batchesRes, leadsRes, admissionsRes, studentsRes, feesRes, trainersRes, leadNotesRes, leadCallsRes, timelineMsgsRes, timelineProfilesRes, adjustmentsRes, demosRes, meetingsRes, studentAccountsRes] = await Promise.all([
+      req.user ? withDbContext(req.user, runDashboardQueries) : runDashboardQueries(pool),
+      withDbContext({ id: 0, role: 'director', trainer_id: null }, (client) =>
+        client.query(
+          `SELECT id, student_id, email, is_active, activated_at
+           FROM crm_users
+           WHERE role = 'student' AND student_id IS NOT NULL`
+        )
+      ).catch(() => ({ rows: [] })),
+    ]).then(([dashTuple, accRes]) => [...dashTuple, accRes]);
+
+    const dashboardAccountByStudentId = new Map();
+    for (const acc of studentAccountsRes?.rows || []) {
+      if (acc.student_id != null) {
+        dashboardAccountByStudentId.set(Number(acc.student_id), acc);
+      }
+    }
 
     const courses = coursesRes.rows.map(r => {
       const matchStu = studentsRes.rows.filter(s => isMatchCourse(s.course, r));
@@ -985,8 +1005,27 @@ app.get('/api/dashboard/stats', async (req, res) => {
     const students = studentsRes.rows.map(s => {
       const isDropped = (s.lifecycleStatus || 'Active') === 'Dropped';
       const effectiveDue = isDropped ? 0 : Number(s.feeDue || 0);
+      const acc = dashboardAccountByStudentId.get(Number(s.id)) || null;
+      const accountStatus = acc
+        ? (acc.is_active ? 'Active' : 'Pending Activation')
+        : 'Not Created';
+      const rawEmailStatus = String(s.activationEmailStatus || '').trim().toLowerCase();
+      const emailStatus =
+        rawEmailStatus === 'sent'
+          ? 'Sent'
+          : rawEmailStatus === 'failed'
+            ? 'Failed'
+            : rawEmailStatus === 'skipped'
+              ? 'Skipped'
+              : acc
+                ? 'Pending'
+                : 'Not Sent';
+
       return {
         ...s,
+        accountStatus,
+        emailStatus,
+        activationDate: acc?.activated_at || null,
         feeDue: effectiveDue,
         feeStatus:
           isDropped
@@ -3748,19 +3787,27 @@ app.post('/api/students/:id/resend-activation', requireRole('director', 'counsel
     const rawId = String(req.params.id || '').trim();
     const numId = Number(rawId);
     const isValidInt = Number.isInteger(numId) && numId > 0 && numId <= 2147483647;
+    const bodyCode = String(req.body?.studentIdCode || '').trim();
+    const bodyAdmNo = String(req.body?.admissionNo || '').trim();
+    const bodyEmail = String(req.body?.email || '').trim().toLowerCase();
 
     const stuRes = await dbQuery(
       req,
-      isValidInt
-        ? `SELECT id, student_id_code, first_name, last_name, email, admission_no, course
-           FROM students
-           WHERE id = $1 OR student_id_code = $2
-           LIMIT 1`
-        : `SELECT id, student_id_code, first_name, last_name, email, admission_no, course
-           FROM students
-           WHERE student_id_code = $1 OR admission_no = $1
-           LIMIT 1`,
-      isValidInt ? [numId, rawId] : [rawId]
+      `SELECT id, student_id_code, first_name, last_name, email, admission_no, course
+       FROM students
+       WHERE ($1::int IS NOT NULL AND id = $1)
+          OR ($2::text <> '' AND (student_id_code = $2 OR admission_no = $2))
+          OR ($3::text <> '' AND student_id_code = $3)
+          OR ($4::text <> '' AND admission_no = $4)
+          OR ($5::text <> '' AND LOWER(TRIM(email)) = $5)
+       ORDER BY
+         CASE WHEN $1::int IS NOT NULL AND id = $1 THEN 0
+              WHEN $3::text <> '' AND student_id_code = $3 THEN 1
+              WHEN $4::text <> '' AND admission_no = $4 THEN 2
+              ELSE 3 END,
+         id DESC
+       LIMIT 1`,
+      [isValidInt ? numId : null, rawId, bodyCode, bodyAdmNo, bodyEmail]
     );
 
     const stu = stuRes.rows[0];

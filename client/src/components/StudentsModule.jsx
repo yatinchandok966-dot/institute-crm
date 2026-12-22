@@ -30,12 +30,19 @@ export default function StudentsModule({
   const feePopoverRef = useRef(null);
 
   const handleResendActivation = async (student) => {
-    if (!student?.id || resendingId) return;
-    setResendingId(student.id);
+    const targetId = student?.id || student?.studentId;
+    if (!targetId || resendingId) return;
+    setResendingId(student.id || student.studentId);
     setActivationNotice(null);
     try {
-      const res = await apiFetch(`/api/students/${student.id}/resend-activation`, {
+      const res = await apiFetch(`/api/students/${encodeURIComponent(targetId)}/resend-activation`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentIdCode: student.studentId || '',
+          admissionNo: student.admissionNo || '',
+          email: student.email || '',
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
