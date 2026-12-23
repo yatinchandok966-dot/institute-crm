@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   MessageSquareText,
   Send,
-  RefreshCw,
   AlertCircle,
   CheckCircle2,
   Clock,
@@ -207,15 +206,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
             Submit academic, timetable, fee, or profile requests and track administration responses in real time.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadRequests}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 text-[#4F46E5] ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
       </div>
 
       {error && (

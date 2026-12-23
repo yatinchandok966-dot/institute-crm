@@ -7,7 +7,6 @@ import {
   User,
   Bell,
   AlertTriangle,
-  RefreshCw,
   ChevronLeft,
   ChevronRight,
   History,
@@ -234,16 +233,6 @@ export default function StudentTimetableModule() {
               <span>Tabular View</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => loadTimetable(anchorDate.slice(0, 7))}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 rounded-xl border border-slate-200 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-indigo-600' : ''}`} />
-            <span>Sync</span>
-          </button>
         </div>
       </div>
 

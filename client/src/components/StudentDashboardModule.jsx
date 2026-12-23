@@ -11,7 +11,6 @@ import {
   AlertCircle,
   ArrowRight,
   CalendarDays,
-  RefreshCw,
   UserCheck,
   MapPin,
   MessageSquareText,
@@ -241,15 +240,6 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={loadDashboard}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 text-xs font-medium rounded-xl shadow-2xs transition-colors disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#4F46E5] ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
           <button
             type="button"
             onClick={() => onNavigate && onNavigate('student-timetable')}

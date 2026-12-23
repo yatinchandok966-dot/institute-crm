@@ -3,7 +3,6 @@ import {
   Award,
   Download,
   Send,
-  RefreshCw,
   AlertCircle,
   CheckCircle2,
   Clock,
@@ -403,15 +402,6 @@ const selectedPendingRequest = data.requests.find(
             View issued course certificates, download PDFs, and submit certificate requests to administration.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadCertifications}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 text-[#4F46E5] ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
       </div>
 
       {error && (
