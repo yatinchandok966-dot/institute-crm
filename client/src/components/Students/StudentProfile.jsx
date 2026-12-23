@@ -20,10 +20,15 @@ import {
   UserMinus,
   History,
   PlusCircle,
+  Award,
+  Download,
+  Share2,
+  Loader2,
 } from "lucide-react";
 import EditStudentModal from "./EditStudentModal";
 import DropCourseModal from "../DropCourseModal";
 import { apiFetch } from "../../utils/api";
+import { downloadCertificatePdf } from "../StudentCertificationsModule";
 
 export default function StudentProfile({
   student: initialStudent,
@@ -49,6 +54,17 @@ export default function StudentProfile({
   const [timelineError, setTimelineError] = useState(null);
   const [dropModal, setDropModal] = useState({ open: false, record: null, mode: "drop" });
   const [statusUpdatingId, setStatusUpdatingId] = useState(null);
+
+    const [certData, setCertData] = useState({
+    student: null,
+    certificates: [],
+    requests: [],
+    enrolledCourses: [],
+  });
+  const [certLoading, setCertLoading] = useState(false);
+  const [certError, setCertError] = useState("");
+  const [certFeedback, setCertFeedback] = useState(null);
+  const [generatingCertFor, setGeneratingCertFor] = useState(null);
 
   useEffect(() => {
     setStudent(initialStudent);
@@ -80,6 +96,36 @@ export default function StudentProfile({
     }
   }, [student?.id, isDirector]);
 
+    const loadCertData = async (sid) => {
+    if (!sid) return;
+    setCertLoading(true);
+    setCertError("");
+    try {
+      const res = await apiFetch(`/api/admin-certificates/students/${sid}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Failed to load certificates (HTTP ${res.status})`);
+      }
+      const d = json.data || {};
+      setCertData({
+        student: d.student || null,
+        certificates: d.certificates || [],
+        requests: d.requests || [],
+        enrolledCourses: d.enrolledCourses || [],
+      });
+    } catch (err) {
+      setCertError(err.message || "Unable to load certificates");
+    } finally {
+      setCertLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === "Certificates" && student?.id) {
+      loadCertData(student.id);
+    }
+  }, [activeSection, student?.id]);
+
   if (!student) return null;
 
   const handleStudentSaved = async (updatedData) => {
@@ -109,6 +155,85 @@ export default function StudentProfile({
       }
     } catch {}
     return String(val).split("T")[0] || val;
+  };
+
+    const escapeHtml = (val) =>
+    String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const openOngoingLetter = (course, stu) => {
+    const win = window.open("", "_blank", "width=900,height=700");
+    if (!win) {
+      alert("Please allow pop-ups to open the ongoing letter.");
+      return;
+    }
+    const name = escapeHtml(stu?.name || "Student");
+    const code = escapeHtml(stu?.studentCode || "");
+    const courseName = escapeHtml(course?.courseName || "Course");
+    const batchName = escapeHtml(course?.batchName || "—");
+    const today = escapeHtml(
+      new Date().toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      })
+    );
+    win.document.write(`
+      <!doctype html><html><head><meta charset="utf-8" />
+      <title>Ongoing Course Letter</title>
+      <style>
+        @page { size: A4; margin: 18mm; }
+        body { font-family: 'Segoe UI', Roboto, Arial, sans-serif; color: #0f172a; padding: 24px; }
+        .head { text-align: center; border-bottom: 2px solid #4f46e5; padding-bottom: 12px; margin-bottom: 24px; }
+        .brand { font-size: 12px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; color: #4f46e5; }
+        .title { font-size: 22px; font-weight: 800; margin-top: 6px; }
+        .meta { font-size: 12px; color: #64748b; margin-top: 4px; }
+        .body { font-size: 14px; line-height: 1.8; }
+        .sig { margin-top: 60px; text-align: right; }
+        .sig-line { width: 200px; border-top: 1.5px solid #334155; margin-left: auto; margin-bottom: 6px; }
+        @media print { body { padding: 0; } }
+      </style></head><body>
+        <div class="head">
+          <div class="brand">EduPulse Academy</div>
+          <div class="title">Course Ongoing / Bonafide Certificate</div>
+          <div class="meta">Date: ${today}</div>
+        </div>
+        <div class="body">
+          <p>This is to certify that <strong>${name}</strong>${code ? ` (Student ID: ${code})` : ""} is currently enrolled and actively pursuing the course <strong>${courseName}</strong>${batchName !== "—" ? ` in batch <strong>${batchName}</strong>` : ""} at EduPulse Academy.</p>
+          <p>The course is currently ongoing as on ${today}. This letter is issued upon request for bonafide / ongoing-course purposes.</p>
+        </div>
+        <div class="sig">
+          <div class="sig-line"></div>
+          <div style="font-weight:700;font-size:13px;">Authorized Signatory</div>
+          <div style="font-size:11px;color:#64748b;">EduPulse Administration</div>
+        </div>
+        <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
+      </body></html>
+    `);
+    win.document.close();
+  };
+
+  const shareCertificateDetails = (cert, stu) => {
+    const text =
+      `Certificate: ${cert.certificateType || "Course Completion"}\n` +
+      `Course: ${cert.courseName || ""}\n` +
+      `Student: ${stu?.name || ""}\n` +
+      `Certificate ID: ${cert.certificateCode || ""}\n` +
+      `Issued: ${cert.issueDate || ""}`;
+    if (typeof navigator !== "undefined" && navigator.share) {
+      navigator.share({ title: "EduPulse Certificate", text }).catch(() => {});
+    } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(
+        () => alert("Certificate details copied to clipboard."),
+        () => alert(text)
+      );
+    } else {
+      alert(text);
+    }
   };
 
   // Student financial information
@@ -168,6 +293,32 @@ export default function StudentProfile({
     }
   };
 
+    const handleGenerateCertificate = async (course) => {
+    setCertFeedback(null);
+    if (!course?.enrollmentId) {
+      setCertFeedback({ type: "error", message: "Enrollment record not found for this course." });
+      return;
+    }
+    try {
+      setGeneratingCertFor(course.enrollmentId);
+      const res = await apiFetch(`/api/admin-certificates/students/${student.id}/generate`, {
+        method: "POST",
+        body: JSON.stringify({ enrollmentId: course.enrollmentId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed to generate certificate");
+      }
+      setCertFeedback({ type: "success", message: "Certificate issued successfully." });
+      await loadCertData(student.id);
+      if (onWithdrawalSuccess) await onWithdrawalSuccess();
+    } catch (err) {
+      setCertFeedback({ type: "error", message: err.message || "Generation failed" });
+    } finally {
+      setGeneratingCertFor(null);
+    }
+  };
+
   const sections = [
     { name: "Overview", icon: UserRound },
     { name: "Personal", icon: User },
@@ -175,6 +326,7 @@ export default function StudentProfile({
     { name: "Enrolments", icon: BookOpen },
     ...(!isTrainer ? [{ name: "Financial", icon: Wallet }] : []),
     ...(isDirector ? [{ name: "Activity", icon: MessageSquare }] : []),
+    ...(!isTrainer ? [{ name: "Certificates", icon: Award }] : []),
   ];
 
   const DetailItem = ({ label, value, icon: Icon }) => (
@@ -673,6 +825,147 @@ export default function StudentProfile({
     </SectionCard>
   );
 
+    const renderCertificates = () => {
+    const stu = certData.student || {
+      name: student.name,
+      studentCode: student.studentId,
+    };
+
+    return (
+      <SectionCard title="Course Certificates">
+        {certFeedback && (
+          <div
+            className={`mb-3 p-3 rounded-xl border text-xs ${
+              certFeedback.type === "error"
+                ? "bg-rose-50 border-rose-200 text-rose-700"
+                : "bg-emerald-50 border-emerald-200 text-emerald-700"
+            }`}
+          >
+            {certFeedback.message}
+          </div>
+        )}
+        {certError && (
+          <div className="mb-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+            {certError}
+          </div>
+        )}
+
+        {certLoading ? (
+          <p className="text-xs text-slate-400 py-6 text-center">Loading certificates...</p>
+        ) : certData.enrolledCourses.length === 0 ? (
+          <p className="text-sm text-slate-400 py-4">No course enrolments available.</p>
+        ) : (
+          <div className="space-y-3">
+            {certData.enrolledCourses.map((course) => {
+              const cert =
+                course.issuedCertificate ||
+                certData.certificates.find(
+                  (c) =>
+                    String(c.enrollmentId) === String(course.enrollmentId) &&
+                    c.status === "Issued"
+                );
+
+              const pending =
+                course.hasPendingRequest ||
+                certData.requests.some(
+                  (r) =>
+                    String(r.enrollmentId) === String(course.enrollmentId) &&
+                    r.status === "Pending"
+                );
+
+              const canGenerate = !cert;
+              const isCompleted = course.isCompleted;
+
+              return (
+                <div
+                  key={course.enrollmentId || course.courseId}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {course.courseName}
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                      Batch: {course.batchName || "Not assigned"} • Status:{" "}
+                      {course.enrollmentStatus}
+                    </p>
+                    {cert && (
+                      <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                        Certificate: {cert.certificateCode} • Issued{" "}
+                        {formatDob(cert.issueDate)}
+                      </p>
+                    )}
+                    {!cert && !pending && !isCompleted && course.requestOpensAt && (
+                      <p className="text-[11px] text-amber-700 mt-1">
+                        Completion certificate request opens on {course.requestOpensAt} (1 week before completion).
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {cert && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => downloadCertificatePdf(cert, stu)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => shareCertificateDetails(cert, stu)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          Share
+                        </button>
+                      </>
+                    )}
+
+                    {!cert && pending && (
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                        Pending Approval
+                      </span>
+                    )}
+
+                    {canGenerate && (
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateCertificate(course)}
+                        disabled={generatingCertFor === course.enrollmentId}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-60"
+                      >
+                        {generatingCertFor === course.enrollmentId ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Award className="w-3.5 h-3.5" />
+                        )}
+                        {pending ? "Approve & Issue" : "Generate Certificate"}
+                      </button>
+                    )}
+
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        onClick={() => openOngoingLetter(course, stu)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Ongoing Letter
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SectionCard>
+    );
+  };
+
   const renderSection = () => {
     switch (activeSection) {
       case "Personal":
@@ -685,6 +978,8 @@ export default function StudentProfile({
         return isTrainer ? renderOverview() : renderFinancial();
       case "Activity":
         return renderActivity();
+      case "Certificates":
+        return renderCertificates();
       default:
         return renderOverview();
     }
