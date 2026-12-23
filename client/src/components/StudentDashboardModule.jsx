@@ -196,7 +196,7 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
     },
     {
       uid: 'cert',
-      label: 'Certification Status',
+      label: 'Certification',
       value: certStatusLabel,
       badge: `${issuedCerts.length} Issued`,
       badgeClass: 'text-fuchsia-700 bg-fuchsia-100/80 border border-fuchsia-200/70',
@@ -209,39 +209,8 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
       tab: 'student-certifications',
     },
     {
-      uid: 'total-fees',
-      label: 'Total Fees',
-      value: formatCurrency(feeSummary.totalFees),
-      badge: Number(feeSummary.totalDiscount || 0) > 0 ? 'Discounted' : 'Tuition',
-      badgeClass: 'text-indigo-700 bg-indigo-100/80 border border-indigo-200/70',
-      meta:
-        Number(feeSummary.totalDiscount || 0) > 0
-          ? `Scholarship / waiver: ${formatCurrency(feeSummary.totalDiscount)}`
-          : 'Total course tuition fee',
-      icon: Wallet,
-      cardClass:
-        'bg-gradient-to-br from-white via-white to-indigo-50/50 shadow-[0_8px_24px_-6px_rgba(79,70,229,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(79,70,229,0.22)]',
-      iconBg: 'bg-gradient-to-tr from-indigo-600 to-violet-500 text-white',
-      waveColor: '#4f46e5',
-      tab: 'student-fees',
-    },
-    {
-      uid: 'paid-fees',
-      label: 'Paid Fees',
-      value: formatCurrency(feeSummary.totalPaid),
-      badge: `${feePaidPct}% Paid`,
-      badgeClass: 'text-emerald-700 bg-emerald-100/80 border border-emerald-200/70',
-      meta: `${recentTransactions.length} verified payment${recentTransactions.length === 1 ? '' : 's'}`,
-      icon: CheckCircle2,
-      cardClass:
-        'bg-gradient-to-br from-white via-white to-emerald-50/50 shadow-[0_8px_24px_-6px_rgba(5,150,105,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(5,150,105,0.22)]',
-      iconBg: 'bg-gradient-to-tr from-emerald-600 to-teal-500 text-white',
-      waveColor: '#059669',
-      tab: 'student-fees',
-    },
-    {
       uid: 'pending-fees',
-      label: 'Pending Balance',
+      label: 'Pending Fees',
       value: formatCurrency(feeSummary.pendingBalance),
       badge: hasDue ? 'Due' : 'Cleared',
       badgeClass: hasDue
@@ -299,8 +268,8 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
         </div>
       )}
 
-      {/* Summary KPI Cards (matching Trainer Dashboard KPI Cards) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      {/* Summary KPI Cards (4 Cards in One Row matching Trainer Dashboard) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {summaryCards.map((card) => {
           const Icon = card.icon;
           return (
