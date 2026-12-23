@@ -57,7 +57,10 @@ export default function TrainersModule({
   // Stats calculation
   const stats = useMemo(() => {
     const total = trainers.length;
-    const active = trainers.filter(t => t.status === 'Active').length;
+    const active = trainers.filter((t) => {
+      const s = String(t.status || 'Full Time').trim().toLowerCase();
+      return s === 'active' || s === 'full time' || s === 'part time';
+    }).length;
     const onLeave = trainers.filter(t => t.status === 'On Leave').length;
     const counselors = trainers.filter(t =>
       (t.role || '').toLowerCase().includes('counsel') ||
