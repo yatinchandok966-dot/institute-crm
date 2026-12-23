@@ -309,7 +309,13 @@ export default function App() {
       if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');
-        if (normalizedPath === '/leads/recycle-bin') {
+        const currentParams = new URLSearchParams(window.location.search);
+        if (
+          normalizedPath === '/leads/recycle-bin' ||
+          normalizedPath === '/reset-password' ||
+          currentParams.has('token') ||
+          currentParams.has('resetToken')
+        ) {
           return;
         }
         const url = new URL(window.location.href);
@@ -1290,9 +1296,11 @@ export default function App() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         console.warn("Failed to delete student from server:", errData.error || res.status);
+        fetchDashboardData();
       }
     } catch (err) {
       console.warn("Failed to delete student from server:", err);
+      fetchDashboardData();
     }
   };
 
@@ -2413,8 +2421,14 @@ export default function App() {
     return null;
   }
 
-  if (!authState.user) {
-    if (typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
+  const isPasswordResetRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.replace(/\/+$/, '') === '/reset-password' ||
+      new URLSearchParams(window.location.search).has('token') ||
+      new URLSearchParams(window.location.search).has('resetToken'));
+
+  if (!authState.user || isPasswordResetRoute) {
+    if (!authState.user && typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
       return (
         <ActivateAccountPage
           onBackToLogin={(activated) => {
