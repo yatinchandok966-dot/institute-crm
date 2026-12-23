@@ -733,8 +733,6 @@ export default function EmailCampaignsModule({
             badge: inboxUnreadCount > 0 ? inboxUnreadCount : null,
             icon: Inbox,
           },
-          { id: 'templates', label: `Templates (${templates.length})`, icon: FileText },
-          { id: 'history', label: `Campaign & Delivery Logs (${history.length})`, icon: Clock },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.id;
