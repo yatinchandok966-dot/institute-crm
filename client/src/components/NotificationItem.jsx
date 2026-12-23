@@ -1,78 +1,226 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight } from 'lucide-react';
+import { Check, Trash2, UserPlus, GraduationCap, CreditCard, AlertTriangle, CalendarDays, Presentation, Layers, Users, BookOpen, ArrowRight, Award, Megaphone, ClipboardCheck, UserCheck } from 'lucide-react';
 
 const TYPE_CONFIG = {
   lead: {
     icon: UserPlus,
     color: 'text-blue-600 bg-blue-50',
     chip: 'bg-blue-100 text-blue-700',
+    cardBorder: 'border-l-[3px] border-l-blue-500',
+    cardUnreadBg: 'bg-blue-50/45 hover:bg-blue-50/75',
+    highlightRing: 'ring-2 ring-inset ring-blue-500 bg-blue-50/90',
+    dot: 'bg-blue-600',
     label: 'Lead',
   },
   admission: {
     icon: GraduationCap,
     color: 'text-emerald-600 bg-emerald-50',
     chip: 'bg-emerald-100 text-emerald-700',
+    cardBorder: 'border-l-[3px] border-l-emerald-500',
+    cardUnreadBg: 'bg-emerald-50/45 hover:bg-emerald-50/75',
+    highlightRing: 'ring-2 ring-inset ring-emerald-500 bg-emerald-50/90',
+    dot: 'bg-emerald-600',
     label: 'Admission',
   },
   payment: {
     icon: CreditCard,
-    color: 'text-indigo-600 bg-indigo-50',
-    chip: 'bg-indigo-100 text-indigo-700',
+    color: 'text-teal-600 bg-teal-50',
+    chip: 'bg-teal-100 text-teal-700',
+    cardBorder: 'border-l-[3px] border-l-teal-500',
+    cardUnreadBg: 'bg-teal-50/45 hover:bg-teal-50/75',
+    highlightRing: 'ring-2 ring-inset ring-teal-500 bg-teal-50/90',
+    dot: 'bg-teal-600',
     label: 'Payment',
   },
   overdue: {
     icon: AlertTriangle,
     color: 'text-red-600 bg-red-50',
     chip: 'bg-red-100 text-red-700',
+    cardBorder: 'border-l-[3px] border-l-red-500',
+    cardUnreadBg: 'bg-red-50/50 hover:bg-red-50/80',
+    highlightRing: 'ring-2 ring-inset ring-red-500 bg-red-50/90',
+    dot: 'bg-red-600',
     label: 'Overdue',
   },
   demo: {
     icon: Presentation,
     color: 'text-purple-600 bg-purple-50',
     chip: 'bg-purple-100 text-purple-700',
+    cardBorder: 'border-l-[3px] border-l-purple-500',
+    cardUnreadBg: 'bg-purple-50/45 hover:bg-purple-50/75',
+    highlightRing: 'ring-2 ring-inset ring-purple-500 bg-purple-50/90',
+    dot: 'bg-purple-600',
     label: 'Demo Class',
   },
   batch: {
     icon: Layers,
-    color: 'text-indigo-600 bg-indigo-50',
-    chip: 'bg-indigo-100 text-indigo-700',
+    color: 'text-violet-600 bg-violet-50',
+    chip: 'bg-violet-100 text-violet-700',
+    cardBorder: 'border-l-[3px] border-l-violet-500',
+    cardUnreadBg: 'bg-violet-50/45 hover:bg-violet-50/75',
+    highlightRing: 'ring-2 ring-inset ring-violet-500 bg-violet-50/90',
+    dot: 'bg-violet-600',
     label: 'Batch',
   },
   batch_full: {
     icon: AlertTriangle,
-    color: 'text-amber-600 bg-amber-50',
-    chip: 'bg-amber-100 text-amber-800',
+    color: 'text-orange-600 bg-orange-50',
+    chip: 'bg-orange-100 text-orange-800',
+    cardBorder: 'border-l-[3px] border-l-orange-500',
+    cardUnreadBg: 'bg-orange-50/50 hover:bg-orange-50/80',
+    highlightRing: 'ring-2 ring-inset ring-orange-500 bg-orange-50/90',
+    dot: 'bg-orange-600',
     label: 'Seats Full',
   },
   course_assigned: {
     icon: BookOpen,
     color: 'text-indigo-600 bg-indigo-50',
     chip: 'bg-indigo-100 text-indigo-700',
+    cardBorder: 'border-l-[3px] border-l-indigo-500',
+    cardUnreadBg: 'bg-indigo-50/45 hover:bg-indigo-50/75',
+    highlightRing: 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/90',
+    dot: 'bg-indigo-600',
     label: 'Course',
   },
   student_enrolled: {
     icon: UserPlus,
-    color: 'text-emerald-600 bg-emerald-50',
-    chip: 'bg-emerald-100 text-emerald-700',
+    color: 'text-green-600 bg-green-50',
+    chip: 'bg-green-100 text-green-700',
+    cardBorder: 'border-l-[3px] border-l-green-500',
+    cardUnreadBg: 'bg-green-50/45 hover:bg-green-50/75',
+    highlightRing: 'ring-2 ring-inset ring-green-500 bg-green-50/90',
+    dot: 'bg-green-600',
     label: 'Student',
   },
   student_dropped: {
     icon: AlertTriangle,
-    color: 'text-red-600 bg-red-50',
-    chip: 'bg-red-100 text-red-700',
+    color: 'text-rose-600 bg-rose-50',
+    chip: 'bg-rose-100 text-rose-700',
+    cardBorder: 'border-l-[3px] border-l-rose-500',
+    cardUnreadBg: 'bg-rose-50/50 hover:bg-rose-50/80',
+    highlightRing: 'ring-2 ring-inset ring-rose-500 bg-rose-50/90',
+    dot: 'bg-rose-600',
     label: 'Dropout',
   },
   schedule: {
     icon: CalendarDays,
     color: 'text-amber-600 bg-amber-50',
-    chip: 'bg-amber-100 text-amber-700',
+    chip: 'bg-amber-100 text-amber-800',
+    cardBorder: 'border-l-[3px] border-l-amber-500',
+    cardUnreadBg: 'bg-amber-50/45 hover:bg-amber-50/75',
+    highlightRing: 'ring-2 ring-inset ring-amber-500 bg-amber-50/90',
+    dot: 'bg-amber-600',
     label: 'Schedule',
   },
   meeting: {
     icon: Users,
-    color: 'text-teal-600 bg-teal-50',
-    chip: 'bg-teal-100 text-teal-700',
+    color: 'text-cyan-600 bg-cyan-50',
+    chip: 'bg-cyan-100 text-cyan-700',
+    cardBorder: 'border-l-[3px] border-l-cyan-500',
+    cardUnreadBg: 'bg-cyan-50/45 hover:bg-cyan-50/75',
+    highlightRing: 'ring-2 ring-inset ring-cyan-500 bg-cyan-50/90',
+    dot: 'bg-cyan-600',
     label: 'Meeting',
+  },
+  certificate_request: {
+    icon: Award,
+    color: 'text-fuchsia-600 bg-fuchsia-50',
+    chip: 'bg-fuchsia-100 text-fuchsia-700',
+    cardBorder: 'border-l-[3px] border-l-fuchsia-500',
+    cardUnreadBg: 'bg-fuchsia-50/45 hover:bg-fuchsia-50/75',
+    highlightRing: 'ring-2 ring-inset ring-fuchsia-500 bg-fuchsia-50/90',
+    dot: 'bg-fuchsia-600',
+    label: 'Certificate',
+  },
+  certificate_status: {
+    icon: Award,
+    color: 'text-fuchsia-600 bg-fuchsia-50',
+    chip: 'bg-fuchsia-100 text-fuchsia-700',
+    cardBorder: 'border-l-[3px] border-l-fuchsia-500',
+    cardUnreadBg: 'bg-fuchsia-50/45 hover:bg-fuchsia-50/75',
+    highlightRing: 'ring-2 ring-inset ring-fuchsia-500 bg-fuchsia-50/90',
+    dot: 'bg-fuchsia-600',
+    label: 'Certificate',
+  },
+  trainer_assigned: {
+    icon: UserCheck,
+    color: 'text-sky-600 bg-sky-50',
+    chip: 'bg-sky-100 text-sky-700',
+    cardBorder: 'border-l-[3px] border-l-sky-500',
+    cardUnreadBg: 'bg-sky-50/45 hover:bg-sky-50/75',
+    highlightRing: 'ring-2 ring-inset ring-sky-500 bg-sky-50/90',
+    dot: 'bg-sky-600',
+    label: 'Trainer',
+  },
+  batch_assigned: {
+    icon: Layers,
+    color: 'text-violet-600 bg-violet-50',
+    chip: 'bg-violet-100 text-violet-700',
+    cardBorder: 'border-l-[3px] border-l-violet-500',
+    cardUnreadBg: 'bg-violet-50/45 hover:bg-violet-50/75',
+    highlightRing: 'ring-2 ring-inset ring-violet-500 bg-violet-50/90',
+    dot: 'bg-violet-600',
+    label: 'Batch',
+  },
+  attendance: {
+    icon: ClipboardCheck,
+    color: 'text-lime-700 bg-lime-50',
+    chip: 'bg-lime-100 text-lime-800',
+    cardBorder: 'border-l-[3px] border-l-lime-500',
+    cardUnreadBg: 'bg-lime-50/45 hover:bg-lime-50/75',
+    highlightRing: 'ring-2 ring-inset ring-lime-500 bg-lime-50/90',
+    dot: 'bg-lime-600',
+    label: 'Attendance',
+  },
+  attendance_warning: {
+    icon: AlertTriangle,
+    color: 'text-orange-600 bg-orange-50',
+    chip: 'bg-orange-100 text-orange-800',
+    cardBorder: 'border-l-[3px] border-l-orange-500',
+    cardUnreadBg: 'bg-orange-50/50 hover:bg-orange-50/80',
+    highlightRing: 'ring-2 ring-inset ring-orange-500 bg-orange-50/90',
+    dot: 'bg-orange-600',
+    label: 'Attendance Alert',
+  },
+  fee_due: {
+    icon: CreditCard,
+    color: 'text-amber-600 bg-amber-50',
+    chip: 'bg-amber-100 text-amber-800',
+    cardBorder: 'border-l-[3px] border-l-amber-500',
+    cardUnreadBg: 'bg-amber-50/45 hover:bg-amber-50/75',
+    highlightRing: 'ring-2 ring-inset ring-amber-500 bg-amber-50/90',
+    dot: 'bg-amber-600',
+    label: 'Fee Due',
+  },
+  request_status: {
+    icon: ClipboardCheck,
+    color: 'text-blue-600 bg-blue-50',
+    chip: 'bg-blue-100 text-blue-700',
+    cardBorder: 'border-l-[3px] border-l-blue-500',
+    cardUnreadBg: 'bg-blue-50/45 hover:bg-blue-50/75',
+    highlightRing: 'ring-2 ring-inset ring-blue-500 bg-blue-50/90',
+    dot: 'bg-blue-600',
+    label: 'Request',
+  },
+  student_request: {
+    icon: ClipboardCheck,
+    color: 'text-blue-600 bg-blue-50',
+    chip: 'bg-blue-100 text-blue-700',
+    cardBorder: 'border-l-[3px] border-l-blue-500',
+    cardUnreadBg: 'bg-blue-50/45 hover:bg-blue-50/75',
+    highlightRing: 'ring-2 ring-inset ring-blue-500 bg-blue-50/90',
+    dot: 'bg-blue-600',
+    label: 'Student Request',
+  },
+  announcement: {
+    icon: Megaphone,
+    color: 'text-pink-600 bg-pink-50',
+    chip: 'bg-pink-100 text-pink-700',
+    cardBorder: 'border-l-[3px] border-l-pink-500',
+    cardUnreadBg: 'bg-pink-50/45 hover:bg-pink-50/75',
+    highlightRing: 'ring-2 ring-inset ring-pink-500 bg-pink-50/90',
+    dot: 'bg-pink-600',
+    label: 'Announcement',
   },
 };
 
@@ -121,10 +269,12 @@ export default function NotificationItem({
         }
       }}
       className={`flex items-start gap-3 px-5 py-3.5 transition-colors cursor-pointer ${
+        config.cardBorder || 'border-l-[3px] border-l-slate-300'
+      } ${
         isHighlighted
-          ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/90'
+          ? config.highlightRing || 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/90'
           : isUnread
-          ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+          ? config.cardUnreadBg || 'bg-indigo-50/40 hover:bg-indigo-50/70'
           : 'hover:bg-slate-50'
       }`}
     >
@@ -202,7 +352,7 @@ export default function NotificationItem({
       {/* Unread indicator dot */}
       {isUnread && (
         <div className="flex-shrink-0 mt-2">
-          <span className="block w-2 h-2 rounded-full bg-indigo-600" />
+          <span className={`block w-2 h-2 rounded-full ${config.dot || 'bg-indigo-600'}`} />
         </div>
       )}
     </div>

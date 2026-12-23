@@ -235,6 +235,20 @@ const poolConfig = useNeonWebSocket && WsImpl
 
 const pool = new Pool(poolConfig);
 
+// const poolConfig = {
+//   host: process.env.PGHOST || 'localhost',
+//   port: parseInt(process.env.PGPORT || '5432', 10),
+//   database: process.env.PGDATABASE || 'institute_crm',
+//   user: process.env.PGUSER || 'postgres',
+//   password: process.env.PGPASSWORD,
+//   ssl: false,
+//   connectionTimeoutMillis: 10000,
+//   idleTimeoutMillis: 20000,
+//   keepAlive: true,
+// };
+
+// const pool = new Pool(poolConfig);
+
 pool.on('error', (err) => {
   console.warn('⚠️ PostgreSQL idle pool client error (auto-recovered):', err.message);
 });

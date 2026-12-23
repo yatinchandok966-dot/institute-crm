@@ -1,20 +1,29 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar } from 'lucide-react';
+import { Bell, X, UserPlus, GraduationCap, CreditCard, AlertTriangle, Layers, BookOpen, Calendar, Award, Megaphone, ClipboardCheck, UserCheck } from 'lucide-react';
 import NotificationSidebar from './NotificationSidebar';
 import { apiFetch } from '../utils/api';
 
 const TOAST_ICON_CONFIG = {
-  lead: { icon: UserPlus, color: 'text-blue-600 bg-blue-50' },
-  admission: { icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50' },
-  payment: { icon: CreditCard, color: 'text-indigo-600 bg-indigo-50' },
-  overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
-  batch_assigned: { icon: Layers, color: 'text-violet-600 bg-violet-50' },
-  batch_full: { icon: AlertTriangle, color: 'text-amber-600 bg-amber-50' },
-  course_assigned: { icon: BookOpen, color: 'text-indigo-600 bg-indigo-50' },
-  student_enrolled: { icon: UserPlus, color: 'text-emerald-600 bg-emerald-50' },
-  student_dropped: { icon: AlertTriangle, color: 'text-red-600 bg-red-50' },
-  schedule: { icon: Calendar, color: 'text-indigo-600 bg-indigo-50' },
+  lead: { icon: UserPlus, color: 'text-blue-600 bg-blue-50', border: 'border-l-blue-500 ring-blue-500/20', dot: 'bg-blue-600' },
+  admission: { icon: GraduationCap, color: 'text-emerald-600 bg-emerald-50', border: 'border-l-emerald-500 ring-emerald-500/20', dot: 'bg-emerald-600' },
+  payment: { icon: CreditCard, color: 'text-teal-600 bg-teal-50', border: 'border-l-teal-500 ring-teal-500/20', dot: 'bg-teal-600' },
+  overdue: { icon: AlertTriangle, color: 'text-red-600 bg-red-50', border: 'border-l-red-500 ring-red-500/20', dot: 'bg-red-600' },
+  batch_assigned: { icon: Layers, color: 'text-violet-600 bg-violet-50', border: 'border-l-violet-500 ring-violet-500/20', dot: 'bg-violet-600' },
+  batch_full: { icon: AlertTriangle, color: 'text-orange-600 bg-orange-50', border: 'border-l-orange-500 ring-orange-500/20', dot: 'bg-orange-600' },
+  course_assigned: { icon: BookOpen, color: 'text-indigo-600 bg-indigo-50', border: 'border-l-indigo-500 ring-indigo-500/20', dot: 'bg-indigo-600' },
+  student_enrolled: { icon: UserPlus, color: 'text-green-600 bg-green-50', border: 'border-l-green-500 ring-green-500/20', dot: 'bg-green-600' },
+  student_dropped: { icon: AlertTriangle, color: 'text-rose-600 bg-rose-50', border: 'border-l-rose-500 ring-rose-500/20', dot: 'bg-rose-600' },
+  schedule: { icon: Calendar, color: 'text-amber-600 bg-amber-50', border: 'border-l-amber-500 ring-amber-500/20', dot: 'bg-amber-600' },
+  certificate_request: { icon: Award, color: 'text-fuchsia-600 bg-fuchsia-50', border: 'border-l-fuchsia-500 ring-fuchsia-500/20', dot: 'bg-fuchsia-600' },
+  certificate_status: { icon: Award, color: 'text-fuchsia-600 bg-fuchsia-50', border: 'border-l-fuchsia-500 ring-fuchsia-500/20', dot: 'bg-fuchsia-600' },
+  trainer_assigned: { icon: UserCheck, color: 'text-sky-600 bg-sky-50', border: 'border-l-sky-500 ring-sky-500/20', dot: 'bg-sky-600' },
+  attendance: { icon: ClipboardCheck, color: 'text-lime-700 bg-lime-50', border: 'border-l-lime-500 ring-lime-500/20', dot: 'bg-lime-600' },
+  attendance_warning: { icon: AlertTriangle, color: 'text-orange-600 bg-orange-50', border: 'border-l-orange-500 ring-orange-500/20', dot: 'bg-orange-600' },
+  fee_due: { icon: CreditCard, color: 'text-amber-600 bg-amber-50', border: 'border-l-amber-500 ring-amber-500/20', dot: 'bg-amber-600' },
+  request_status: { icon: ClipboardCheck, color: 'text-blue-600 bg-blue-50', border: 'border-l-blue-500 ring-blue-500/20', dot: 'bg-blue-600' },
+  student_request: { icon: ClipboardCheck, color: 'text-blue-600 bg-blue-50', border: 'border-l-blue-500 ring-blue-500/20', dot: 'bg-blue-600' },
+  announcement: { icon: Megaphone, color: 'text-pink-600 bg-pink-50', border: 'border-l-pink-500 ring-pink-500/20', dot: 'bg-pink-600' },
 };
 
 function playNotificationSound() {
@@ -85,10 +94,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     [dismissToast]
   );
 
-  const isStudent = String(currentUser?.role || '').toLowerCase() === 'student';
-
   const fetchUnread = useCallback(async () => {
-    if (isStudent) return;
     try {
       const res = await apiFetch('/api/notifications?unread=true');
       const data = await res.json();
@@ -117,10 +123,9 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
     } catch (e) {
       console.warn('Notifications fetch skipped', e);
     }
-  }, [enqueueToast, isStudent]);
+  }, [enqueueToast]);
 
   useEffect(() => {
-    if (isStudent) return;
     fetchUnread();
     const interval = setInterval(fetchUnread, 15000);
     const handleRefreshEvent = () => fetchUnread();
@@ -131,7 +136,7 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
       toastTimersRef.current.forEach((timer) => clearTimeout(timer));
       toastTimersRef.current.clear();
     };
-  }, [fetchUnread, isStudent]);
+  }, [fetchUnread]);
 
   const handleToastClick = (toast) => {
     dismissToast(toast.id);
@@ -158,14 +163,16 @@ export default function NotificationBell({ onOpenNotificationRecord, currentUser
                       handleToastClick(toast);
                     }
                   }}
-                  className="pointer-events-auto bg-white border border-slate-200 border-l-4 border-l-indigo-600 hover:border-indigo-400 shadow-2xl ring-1 ring-indigo-500/20 rounded-xl p-4 flex items-start gap-3.5 cursor-pointer transition-all"
+                  className={`pointer-events-auto bg-white border border-slate-200 border-l-4 ${
+                    cfg.border || 'border-l-indigo-600 ring-indigo-500/20'
+                  } shadow-2xl ring-1 rounded-xl p-4 flex items-start gap-3.5 cursor-pointer transition-all`}
                 >
                   <div className={`mt-0.5 flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center ${cfg.color}`}>
                     <Icon className="w-5 h-5" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-600 mb-0.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-pulse" />
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-0.5">
+                      <span className={`w-1.5 h-1.5 rounded-full ${cfg.dot || 'bg-indigo-600'} animate-pulse`} />
                       New Notification
                     </span>
                     <p className="text-sm font-bold text-slate-900 leading-snug line-clamp-1">{toast.title}</p>

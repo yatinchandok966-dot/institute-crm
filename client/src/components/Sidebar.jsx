@@ -12,7 +12,6 @@ import {
   Users,
   Building2,
   Mail,
-  MessageSquareText,
   CalendarDays,
   Presentation,
   CalendarClock,
@@ -36,7 +35,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             { id: 'student-requests', label: 'Requests & Responses', icon: ClipboardList },
             { id: 'student-timetable', label: 'My Timetable', icon: CalendarDays },
             { id: 'student-certifications', label: 'Certifications', icon: Award },
-            { id: 'student-notifications', label: 'Notifications', icon: Bell },
           ],
         },
       ]
@@ -85,12 +83,6 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
           title: 'FINANCE & BILLING',
           items: [
             { id: 'fees', label: 'Fees & Invoicing', icon: CreditCard, roles: ['director', 'superadmin', 'counselor'] }
-          ]
-        },
-        {
-          title: 'COMMUNICATION & WORKFLOWS',
-          items: [
-            { id: 'whatsapp', label: 'Automation', icon: MessageSquareText, roles: ['director', 'superadmin', 'counselor'] }
           ]
         }
       ];

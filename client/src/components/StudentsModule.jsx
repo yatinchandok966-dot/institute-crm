@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { GraduationCap, Search, Mail, CreditCard, Pencil, Trash2, AlertTriangle, X, Calendar, ChevronDown, Send, Loader2, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -235,24 +236,38 @@ export default function StudentsModule({
   });
 
   const getFeeBadge = (status, due = 0) => {
+    const dueNum = Number(due) || 0;
+    const baseClass = 'inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap';
     switch (status) {
       case "Paid":
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+          <span className={`${baseClass} bg-emerald-50 text-emerald-700 border-emerald-200`}>
             Paid in Full
           </span>
         );
       case "Partial":
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
-            Due: ₹{Number(due).toLocaleString('en-IN')}
+          <span className={`${baseClass} bg-amber-50 text-amber-800 border-amber-200`}>
+            Due: ₹{dueNum.toLocaleString('en-IN')}
+          </span>
+        );
+      case "Dropped":
+        return (
+          <span className={`${baseClass} bg-slate-100 text-slate-600 border-slate-200`}>
+            Dropped
+          </span>
+        );
+      case "Not Enrolled":
+        return (
+          <span className={`${baseClass} bg-slate-100 text-slate-600 border-slate-200`}>
+            Not Enrolled
           </span>
         );
       case "Overdue":
       default:
         return (
-          <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800">
-            Overdue: ₹{Number(due).toLocaleString('en-IN')}
+          <span className={`${baseClass} bg-rose-50 text-rose-700 border-rose-200`}>
+            {dueNum > 0 ? `Overdue: ₹${dueNum.toLocaleString('en-IN')}` : 'Overdue'}
           </span>
         );
     }
@@ -278,15 +293,6 @@ export default function StudentsModule({
           </p>
         </div>
 
-        {!isTrainer && (
-          <button
-            onClick={onOpenPayment}
-            className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all"
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>Record Fee Payment</span>
-          </button>
-        )}
       </div>
 
       {/* Toolbar */}
@@ -629,7 +635,7 @@ export default function StudentsModule({
                         ).toLocaleString('en-IN')}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap">
                       {getFeeBadge(student.feeStatus, student.feeDue)}
                     </td>
                     <td className="px-4 py-3 text-right">
@@ -683,7 +689,7 @@ export default function StudentsModule({
       </div>
 
       {/* Delete Student Confirmation Modal */}
-      {studentToDelete && (
+      {studentToDelete && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 bg-rose-50 border-b border-rose-100 flex items-center justify-between">
@@ -726,7 +732,8 @@ export default function StudentsModule({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

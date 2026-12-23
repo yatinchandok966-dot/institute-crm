@@ -459,24 +459,24 @@ export default function TrainersModule({
                 className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-md transition-all duration-200 overflow-hidden flex flex-col justify-between group"
               >
                 {/* Card Top: Avatar, Name, Employee ID, Status */}
-                <div className="p-5 space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3">
+                <div className="p-5 space-y-3.5 flex-1 flex flex-col">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div className={`w-12 h-12 rounded-2xl border text-base font-black flex items-center justify-center shrink-0 shadow-2xs ${isCounselor
                           ? 'bg-gradient-to-br from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-700'
                           : 'bg-gradient-to-br from-indigo-50 to-indigo-100 border border-indigo-200 text-indigo-700'
                         }`}>
                         {(trainer.name || 'T').charAt(0).toUpperCase()}
                       </div>
-                      <div>
-                        <h3 className="font-bold text-slate-900 text-sm leading-snug group-hover:text-indigo-600 transition-colors">
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-bold text-slate-900 text-sm leading-snug truncate group-hover:text-indigo-600 transition-colors" title={trainer.name}>
                           {trainer.name}
                         </h3>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="font-mono text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <span className="font-mono text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 whitespace-nowrap shrink-0">
                             {trainer.employeeId}
                           </span>
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${isCounselor
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border whitespace-nowrap shrink-0 ${isCounselor
                               ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                               : 'bg-slate-50 text-slate-600 border-slate-200'
                             }`}>
@@ -506,7 +506,7 @@ export default function TrainersModule({
                 </div>
 
                 {/* Qualification & Experience */}
-                <div className="flex items-center gap-3 text-[11px] text-slate-600 font-medium pt-1 border-t border-slate-100">
+                <div className="flex items-center gap-3 text-[11px] text-slate-600 font-medium pt-2 border-t border-slate-100 min-h-[26px]">
                   {trainer.qualification && (
                     <span className="inline-flex items-center gap-1 truncate">
                       <GraduationCap className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -519,16 +519,19 @@ export default function TrainersModule({
                       <span>{trainer.experience}</span>
                     </span>
                   )}
+                  {!trainer.qualification && !trainer.experience && (
+                    <span className="text-slate-400">Experience not specified</span>
+                  )}
                 </div>
 
                 {/* Contact Info with Quick Connect */}
                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-slate-800 font-mono font-semibold text-[11px]">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{formatPhoneNumber(trainer.phone)}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-slate-800 font-mono font-semibold text-[11px] min-w-0 truncate">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="truncate">{formatPhoneNumber(trainer.phone)}</span>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => openWhatsApp(trainer)}
@@ -547,18 +550,20 @@ export default function TrainersModule({
                     </div>
                   </div>
 
-                  {trainer.email && (
-                    <div className="flex items-center gap-1.5 text-slate-500 text-[11px] truncate">
-                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <a href={`mailto:${trainer.email}`} className="truncate hover:text-indigo-600">
+                  <div className="flex items-center gap-1.5 text-[11px] truncate">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    {trainer.email ? (
+                      <a href={`mailto:${trainer.email}`} className="truncate text-slate-500 hover:text-indigo-600">
                         {trainer.email}
                       </a>
-                    </div>
-                  )}
+                    ) : (
+                      <span className="text-slate-400 truncate">No email added</span>
+                    )}
+                  </div>
                 </div>
 
                     {/* Compact Role Overview Badge (Full skills, courses, & schedule details are shown on clicking the Eye button) */}
-                    <div className="pt-1">
+                    <div className="mt-auto pt-1">
                       {trainer.role === 'Admission Counsellor' ? (
                         <div className="p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between text-xs">
                           <div className="flex items-center gap-2">
@@ -1088,7 +1093,7 @@ export default function TrainersModule({
       )}
 
       {/* 8. Delete Confirmation Modal */}
-      {deleteConfirmationTrainer && (
+      {deleteConfirmationTrainer && createPortal(
         <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-100">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-sm w-full p-6 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto shadow-2xs">
@@ -1117,7 +1122,8 @@ export default function TrainersModule({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

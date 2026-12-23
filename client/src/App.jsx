@@ -6,7 +6,6 @@ import LeadsModule from './components/LeadsModule';
 import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
-import WhatsAppHubModule from './components/WhatsAppHubModule';
 import CoursesModule from './components/CoursesModule';
 import BatchesModule from './components/BatchesModule';
 import StudentsModule from './components/StudentsModule';
@@ -74,7 +73,7 @@ const saveCachedSessionUser = (user) => {
     // ignore storage errors
   }
 };
-const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'whatsapp', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
+const VALID_TABS = ['dashboard', 'leads', 'admissions', 'email-campaigns', 'courses', 'colleges', 'batches', 'trainers', 'students', 'fees', 'account-settings', 'schedule', 'demo-classes', 'leave-management', 'profile', 'requests', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const PATH_TABS = new Set(['courses', 'colleges']);
 const STUDENT_ALLOWED_TABS = ['dashboard', 'profile', 'student-courses', 'student-fees', 'student-requests', 'student-timetable', 'student-certifications', 'student-notifications'];
 const STUDENT_TAB_PATHS = {
@@ -310,7 +309,13 @@ export default function App() {
       if (VALID_TABS.includes(activeTab)) {
         localStorage.setItem(TAB_STORAGE_KEY, activeTab);
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');
-        if (normalizedPath === '/leads/recycle-bin') {
+        const currentParams = new URLSearchParams(window.location.search);
+        if (
+          normalizedPath === '/leads/recycle-bin' ||
+          normalizedPath === '/reset-password' ||
+          currentParams.has('token') ||
+          currentParams.has('resetToken')
+        ) {
           return;
         }
         const url = new URL(window.location.href);
@@ -1291,9 +1296,11 @@ export default function App() {
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         console.warn("Failed to delete student from server:", errData.error || res.status);
+        fetchDashboardData();
       }
     } catch (err) {
       console.warn("Failed to delete student from server:", err);
+      fetchDashboardData();
     }
   };
 
@@ -1831,6 +1838,41 @@ export default function App() {
     const titleStr = String(notification.title || '');
     const nType = String(notification.type || '').toLowerCase();
     const entityType = String(notification.entity_type || '').toLowerCase();
+    const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+
+    if (isStudentUser) {
+      if (entityType === 'certificate_request' || nType === 'certificate_status') {
+        handleTabChange('student-certifications');
+        return;
+      }
+      if (entityType === 'fee' || ['payment', 'overdue', 'fee_due'].includes(nType)) {
+        handleTabChange('student-fees');
+        return;
+      }
+      if (entityType === 'schedule' || nType === 'schedule') {
+        handleTabChange('student-timetable');
+        return;
+      }
+      if (entityType === 'student_request' || nType === 'request_status') {
+        handleTabChange('student-requests');
+        return;
+      }
+      if (
+        entityType === 'batch' ||
+        entityType === 'course' ||
+        entityType === 'admission' ||
+        ['admission', 'course_assigned', 'batch_assigned', 'trainer_assigned'].includes(nType)
+      ) {
+        handleTabChange('student-courses');
+        return;
+      }
+      if (['attendance', 'attendance_warning', 'announcement'].includes(nType) || entityType === 'attendance' || entityType === 'announcement') {
+        handleTabChange('dashboard');
+        return;
+      }
+      handleTabChange('dashboard');
+      return;
+    }
 
     const extractNameFromTitle = (t) => {
       if (!t) return '';
@@ -1845,6 +1887,17 @@ export default function App() {
 
     const inferredName = (meta.studentName || meta.leadName || extractNameFromTitle(titleStr) || '').trim();
     const cleanPhone = String(meta.phone || '').replace(/\D/g, '').slice(-10);
+
+    if (entityType === 'certificate_request' || nType === 'certificate_request' || nType === 'certificate_status') {
+      const isStudentUser = String(authState.user?.role || '').toLowerCase() === 'student';
+      handleTabChange(isStudentUser ? 'student-certifications' : 'requests');
+      return;
+    }
+
+    if (entityType === 'student_request' || nType === 'student_request') {
+      handleTabChange('requests');
+      return;
+    }
 
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
@@ -2102,14 +2155,6 @@ export default function App() {
             onWithdrawalSuccess={fetchDashboardData}
             currentUser={authState.user}
             focusedRecord={focusedAdmissionRecord}
-          />
-        );
-      case "whatsapp":
-        return (
-          <WhatsAppHubModule
-            data={instituteData}
-            leads={instituteData.recentLeads}
-            students={instituteData.students}
           />
         );
       case "courses":
@@ -2376,8 +2421,14 @@ export default function App() {
     return null;
   }
 
-  if (!authState.user) {
-    if (typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
+  const isPasswordResetRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.replace(/\/+$/, '') === '/reset-password' ||
+      new URLSearchParams(window.location.search).has('token') ||
+      new URLSearchParams(window.location.search).has('resetToken'));
+
+  if (!authState.user || isPasswordResetRoute) {
+    if (!authState.user && typeof window !== 'undefined' && window.location.pathname === '/activate-account') {
       return (
         <ActivateAccountPage
           onBackToLogin={(activated) => {

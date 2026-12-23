@@ -5,7 +5,7 @@ import { requireAuth, requireRole, requireCsrf } from '../middleware/auth.js';
 import { intIdParamSchema, validateBody, validateParams } from '../middleware/validate.js';
 import { recordAudit } from '../utils/audit.js';
 import { ensureDemoTables, resolveEffectiveTrainerId } from '../utils/demoTables.js';
-import { createNotification } from '../notificationHelper.js';
+import { createNotification, notifyStudent } from '../notificationHelper.js';
 import { sendDemoLifecycleEmail, sendTrainerDemoScheduledEmail, isDeliverableEmail } from '../services/emailService.js';
 
 async function notifyTrainerAboutDemo({ demoClass, eventType = 'assigned', endTime12h = '' }) {
@@ -930,6 +930,39 @@ demoClassesRouter.put(
         req.user,
         `Student attendance marked as "${attendanceStatus}".`
       );
+
+      // Notify matching student record if enrolled/registered
+      try {
+        const stuEmail = String(existing.student_email || '').trim().toLowerCase();
+        const stuPhone = String(existing.student_phone || '').replace(/\D/g, '').slice(-10);
+        if (stuEmail || stuPhone) {
+          const stuMatch = await pool.query(
+            `SELECT id FROM students
+             WHERE ($1 <> '' AND LOWER(email) = $1)
+                OR ($2 <> '' AND RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '\\D', '', 'g'), 10) = $2)
+             ORDER BY id DESC LIMIT 1`,
+            [stuEmail, stuPhone]
+          );
+          if (stuMatch.rows[0]?.id) {
+            const isAbsent = String(attendanceStatus).toLowerCase() === 'absent';
+            await notifyStudent({
+              studentId: stuMatch.rows[0].id,
+              type: isAbsent ? 'attendance_warning' : 'attendance',
+              title: isAbsent
+                ? `Attendance Alert: Marked Absent`
+                : `Attendance Updated: ${attendanceStatus}`,
+              description: `Your attendance for ${existing.course_name || 'class'} (${existing.topic || 'Session'}) was marked as ${attendanceStatus} by ${req.user?.name || 'Trainer'}.`,
+              category: 'Attendance',
+              related_id: id,
+              entity_type: 'attendance',
+              event_key: `stu_attendance:${id}:${attendanceStatus}:${Date.now()}`,
+              metadata: { attendanceStatus, courseName: existing.course_name || '' },
+            });
+          }
+        }
+      } catch (attNotifErr) {
+        console.warn('Student attendance notification warning:', attNotifErr.message);
+      }
 
       return res.json({ success: true, demoClass });
     } catch (err) {
