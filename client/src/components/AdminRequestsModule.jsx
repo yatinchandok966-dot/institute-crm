@@ -249,7 +249,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Review student batch transfer requests and trainer profile update requests.
+            Review student batch transfer requests, trainer profile update requests, and student panel requests.
           </p>
         </div>
         <button
@@ -269,7 +269,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase text-slate-400">Pending Batch Transfers</p>
@@ -284,6 +284,20 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
           </div>
           <UserCog className="w-6 h-6 text-indigo-500" />
         </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Pending Certificates</p>
+            <p className="text-2xl font-black text-emerald-600 mt-1">{pendingCertificateCount}</p>
+          </div>
+          <Award className="w-6 h-6 text-emerald-500" />
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Open Student Requests</p>
+            <p className="text-2xl font-black text-blue-600 mt-1">{pendingStudentReqCount}</p>
+          </div>
+          <MessageSquareText className="w-6 h-6 text-blue-500" />
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
@@ -291,6 +305,8 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
           {[
             { id: 'transfer', label: `Batch Transfer (${transferRequests.length})` },
             { id: 'profile', label: `Profile Updates (${profileRequests.length})` },
+            { id: 'certificate', label: `Certificates (${certificateRequests.length})` },
+            { id: 'student', label: `Student Requests (${studentRequests.length})` },
           ].map((t) => (
             <button
               key={t.id}

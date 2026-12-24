@@ -326,6 +326,7 @@ export default function StudentProfile({
     { name: "Enrolments", icon: BookOpen },
     ...(!isTrainer ? [{ name: "Financial", icon: Wallet }] : []),
     ...(isDirector ? [{ name: "Activity", icon: MessageSquare }] : []),
+    ...(!isTrainer ? [{ name: "Certificates", icon: Award }] : []),
   ];
 
   const DetailItem = ({ label, value, icon: Icon }) => (
