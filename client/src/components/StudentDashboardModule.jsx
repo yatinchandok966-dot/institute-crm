@@ -139,6 +139,8 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
     feeStatus: Number(profile?.feeDue || 0) <= 0 ? 'Paid' : 'Pending',
   };
   const recentTransactions = (feesData?.transactions || []).slice(0, 4);
+  const courseBreakdown = feesData?.courseBreakdown || [];
+  const dueCoursesCount = courseBreakdown.filter((c) => Number(c.remainingBalance || 0) > 0).length;
   const netFeeDenominator = Math.max(1, Number(feeSummary.netFees ?? feeSummary.totalFees ?? 0));
   const feePaidPct =
     Number(feeSummary.totalFees || 0) > 0
@@ -215,7 +217,11 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
       badgeClass: hasDue
         ? 'text-amber-700 bg-amber-100/80 border border-amber-200/70'
         : 'text-emerald-700 bg-emerald-100/80 border border-emerald-200/70',
-      meta: hasDue ? 'Click to view installment details' : 'All tuition dues cleared',
+      meta: hasDue
+        ? dueCoursesCount > 1
+          ? `Across ${dueCoursesCount} courses • Click for breakdown`
+          : 'Click to view installment details'
+        : 'All tuition dues cleared',
       icon: CreditCard,
       cardClass: hasDue
         ? 'bg-gradient-to-br from-white via-white to-amber-50/50 shadow-[0_8px_24px_-6px_rgba(245,158,11,0.14)] hover:shadow-[0_12px_28px_-6px_rgba(245,158,11,0.22)]'
@@ -507,6 +513,39 @@ export default function StudentDashboardModule({ currentUser, onNavigate }) {
                     className="h-full rounded-full bg-[#4F46E5] transition-all duration-500"
                     style={{ width: `${feePaidPct}%` }}
                   />
+                </div>
+              </div>
+            )}
+
+            {!loading && courseBreakdown.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Course-wise Balance
+                </p>
+                <div className="space-y-1.5">
+                  {courseBreakdown.map((item) => (
+                    <div
+                      key={item.id}
+                      onClick={() => onNavigate && onNavigate('student-fees')}
+                      className="px-3 py-2 rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-indigo-200 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 truncate">{item.course}</p>
+                        {item.batch && (
+                          <p className="text-[10px] text-slate-400 truncate">{item.batch}</p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        {item.remainingBalance > 0 ? (
+                          <span className="text-xs font-bold text-amber-700">
+                            {formatCurrency(item.remainingBalance)} due
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold text-emerald-700">Cleared</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
