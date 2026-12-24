@@ -106,6 +106,7 @@ export default function EmailCampaignsModule({
   trainers = [],
   courses = [],
   userRole = 'director',
+  focusedRecord = null,
 }) {
   const isDirector = userRole === 'director' || userRole === 'superadmin';
   const [subTab, setSubTab] = useState('compose'); // 'compose' | 'inbox' | 'templates' | 'history'
@@ -131,6 +132,13 @@ export default function EmailCampaignsModule({
   // Compose State
   const [liveLeads, setLiveLeads] = useState(null);
   const [sendMode, setSendMode] = useState('bulk'); // 'bulk' | 'individual'
+
+  useEffect(() => {
+    if (!focusedRecord?.ts) return;
+    if (focusedRecord.subTab) {
+      setSubTab(focusedRecord.subTab);
+    }
+  }, [focusedRecord]);
   const [campaignName, setCampaignName] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [activeQuickTplId, setActiveQuickTplId] = useState('');

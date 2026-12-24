@@ -35,7 +35,7 @@ function formatDate(d) {
     : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-export default function AdminRequestsModule({ currentUser, onRefresh }) {
+export default function AdminRequestsModule({ currentUser, onRefresh, focusedRecord = null }) {
   const [activeTab, setActiveTab] = useState('transfer'); // transfer | profile
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -96,6 +96,14 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
   useEffect(() => {
     loadRequests();
   }, [loadRequests]);
+
+  useEffect(() => {
+    if (!focusedRecord?.ts) return;
+    if (focusedRecord.tab === 'transfer' || focusedRecord.tab === 'profile') {
+      setActiveTab(focusedRecord.tab);
+    }
+    loadRequests();
+  }, [focusedRecord, loadRequests]);
 
   const pendingLeaveCount = useMemo(
     () => leaveRequests.filter((r) => r.status === 'Pending').length,
