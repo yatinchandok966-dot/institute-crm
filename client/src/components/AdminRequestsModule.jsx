@@ -36,7 +36,7 @@ function formatDate(d) {
 }
 
 export default function AdminRequestsModule({ currentUser, onRefresh }) {
-  const [activeTab, setActiveTab] = useState('leave'); // leave | transfer | profile | certificate | student
+  const [activeTab, setActiveTab] = useState('transfer'); // transfer | profile
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [leaveRequests, setLeaveRequests] = useState([]);
@@ -249,7 +249,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Review trainer leave requests, student batch transfer requests, and trainer profile update requests.
+            Review student batch transfer requests and trainer profile update requests.
           </p>
         </div>
         <button
@@ -269,14 +269,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-bold uppercase text-slate-400">Pending Leave Requests</p>
-            <p className="text-2xl font-black text-amber-600 mt-1">{pendingLeaveCount}</p>
-          </div>
-          <CalendarDays className="w-6 h-6 text-amber-500" />
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase text-slate-400">Pending Batch Transfers</p>
@@ -296,7 +289,6 @@ export default function AdminRequestsModule({ currentUser, onRefresh }) {
       <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1">
           {[
-            { id: 'leave', label: `Leave Requests (${leaveRequests.length})` },
             { id: 'transfer', label: `Batch Transfer (${transferRequests.length})` },
             { id: 'profile', label: `Profile Updates (${profileRequests.length})` },
           ].map((t) => (
