@@ -214,13 +214,14 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
     }
   };
 
-  const handleStudentRequestStatusUpdate = async (id) => {
-    setProcessingId(`student-${id}`);
+  const handleStudentRequestStatusUpdate = async (id, targetStatus) => {
+    const nextStatus = targetStatus || studentNextStatus;
+    setProcessingId(`student-${id}-${nextStatus}`);
     try {
       const res = await apiFetch(`/api/admin-student-requests/${id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({
-          status: studentNextStatus,
+          status: nextStatus,
           adminResponse: adminNote.trim(),
           adminRemarks: studentRemarks.trim(),
         }),
@@ -230,7 +231,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
         showToast(json?.error || 'Failed to update student request', 'error');
         return;
       }
-      showToast(`Student request updated to ${studentNextStatus}`, 'success');
+      showToast(`Student request ${nextStatus.toLowerCase()} & student notified`, 'success');
       setViewing(null);
       setAdminNote('');
       setStudentRemarks('');
@@ -611,6 +612,10 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                   ? 'Leave Request Details'
                   : viewing.type === 'transfer'
                   ? 'Batch Transfer Request Details'
+                  : viewing.type === 'certificate'
+                  ? 'Certificate Request Details'
+                  : viewing.type === 'student'
+                  ? 'Student Request Details'
                   : 'Profile Update Request Details'}
               </h3>
               <button onClick={() => setViewing(null)} className="p-1.5 rounded-lg hover:bg-slate-100">
@@ -710,16 +715,16 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
               )}
               {viewing.type === 'student' && (
                 <>
-                  <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                    <p><b>Request ID:</b> <span className="font-mono text-[#4F46E5]">{viewing.data.requestCode}</span></p>
-                    <p><b>Category:</b> {viewing.data.category}</p>
-                    <p><b>Student:</b> {viewing.data.studentName} {viewing.data.studentCode ? `(${viewing.data.studentCode})` : ''}</p>
-                    <p><b>Submitted:</b> {formatDate(viewing.data.createdAt)}</p>
-                  </div>
+                  <p><b>Request ID:</b> <span className="font-mono text-[#4F46E5]">{viewing.data.requestCode}</span></p>
+                  <p><b>Student:</b> {viewing.data.studentName} {viewing.data.studentCode ? `(${viewing.data.studentCode})` : ''}</p>
+                  <p><b>Category:</b> {viewing.data.category}</p>
                   <p><b>Subject:</b> {viewing.data.subject}</p>
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 whitespace-pre-wrap">
-                    {viewing.data.description}
-                  </div>
+                  <p><b>Description:</b> {viewing.data.description}</p>
+                  <p><b>Submitted:</b> {formatDate(viewing.data.createdAt)}</p>
+                  <p><b>Status:</b> {viewing.data.status}</p>
+                  {viewing.data.adminResponse && (
+                    <p><b>Admin Note:</b> {viewing.data.adminResponse}</p>
+                  )}
                   {Array.isArray(viewing.data.attachments) && viewing.data.attachments.length > 0 && (
                     <div>
                       <p className="font-bold text-slate-700 mb-1">Attachments</p>
@@ -737,58 +742,12 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                       </div>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-slate-100 space-y-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Update Status</label>
-                      <select
-                        value={studentNextStatus}
-                        onChange={(e) => setStudentNextStatus(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                      >
-                        {['Pending', 'Under Review', 'Approved', 'Rejected', 'Resolved'].map((st) => (
-                          <option key={st} value={st}>{st}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Admin Response (sent to student)</label>
-                      <textarea
-                        rows={2}
-                        value={adminNote}
-                        onChange={(e) => setAdminNote(e.target.value)}
-                        placeholder="Write your official response to the student..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Remarks (optional)</label>
-                      <input
-                        value={studentRemarks}
-                        onChange={(e) => setStudentRemarks(e.target.value)}
-                        placeholder="Additional remarks..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div className="flex justify-end gap-2 pt-2">
-                      <button
-                        type="button"
-                        disabled={Boolean(processingId)}
-                        onClick={() => handleStudentRequestStatusUpdate(viewing.data.id)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white font-bold"
-                      >
-                        {processingId === `student-${viewing.data.id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4" />
-                        )}
-                        Save Status & Notify Student
-                      </button>
-                    </div>
-                  </div>
                 </>
               )}
 
-              {viewing.type !== 'student' && (viewing.data.status === 'Pending' || viewing.data.approvalStatus === 'Pending') && (
+              {(viewing.data.status === 'Pending' ||
+                viewing.data.approvalStatus === 'Pending' ||
+                (viewing.type === 'student' && viewing.data.status === 'Under Review')) && (
                 <>
                   <div className="pt-2">
                     <label className="block font-bold text-slate-700 mb-1">Admin Note (optional)</label>
@@ -796,7 +755,11 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                       rows={2}
                       value={adminNote}
                       onChange={(e) => setAdminNote(e.target.value)}
-                      placeholder="Optional note sent to trainer..."
+                      placeholder={
+                        viewing.type === 'student'
+                          ? 'Optional response sent to student...'
+                          : 'Optional note sent to trainer...'
+                      }
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -804,10 +767,15 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                     <button
                       type="button"
                       disabled={Boolean(processingId)}
-                      onClick={() => handleAction(viewing.type, viewing.data.id, 'reject')}
+                      onClick={() =>
+                        viewing.type === 'student'
+                          ? handleStudentRequestStatusUpdate(viewing.data.id, 'Rejected')
+                          : handleAction(viewing.type, viewing.data.id, 'reject')
+                      }
                       className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold"
                     >
-                      {processingId === `${viewing.type}-${viewing.data.id}-reject` ? (
+                      {(processingId === `${viewing.type}-${viewing.data.id}-reject` ||
+                        processingId === `student-${viewing.data.id}-Rejected`) ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
                         <XCircle className="w-4 h-4" />
@@ -817,10 +785,15 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                     <button
                       type="button"
                       disabled={Boolean(processingId)}
-                      onClick={() => handleAction(viewing.type, viewing.data.id, 'approve')}
+                      onClick={() =>
+                        viewing.type === 'student'
+                          ? handleStudentRequestStatusUpdate(viewing.data.id, 'Approved')
+                          : handleAction(viewing.type, viewing.data.id, 'approve')
+                      }
                       className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white font-bold"
                     >
-                      {processingId === `${viewing.type}-${viewing.data.id}-approve` ? (
+                      {(processingId === `${viewing.type}-${viewing.data.id}-approve` ||
+                        processingId === `student-${viewing.data.id}-Approved`) ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
                         <CheckCircle2 className="w-4 h-4" />
