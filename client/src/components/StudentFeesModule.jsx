@@ -298,8 +298,10 @@ export default function StudentFeesModule() {
               <Wallet className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-3">{formatCurrency(summary.totalFees)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">Net Payable: {formatCurrency(summary.netFees)}</p>
+          <p className="text-2xl font-bold text-slate-900 mt-3 tabular-nums">{formatCurrency(summary.totalFees)}</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {courseBreakdown.length} enrolled {courseBreakdown.length === 1 ? 'course' : 'courses'}
+          </p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
@@ -309,8 +311,8 @@ export default function StudentFeesModule() {
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-bold text-emerald-700 mt-3">{formatCurrency(summary.totalPaid)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">{paymentPct}% of net fee cleared</p>
+          <p className="text-2xl font-bold text-emerald-700 mt-3 tabular-nums">{formatCurrency(summary.totalPaid)}</p>
+          <p className="text-[11px] text-slate-400 mt-1">{paymentPct}% of tuition cleared</p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs">
@@ -340,19 +342,26 @@ export default function StudentFeesModule() {
 
       {/* Course-wise Fee Breakdown */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-indigo-600" />
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-white to-slate-50/70">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4" />
+            </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900">Course-wise Fee Breakdown</h2>
               <p className="text-[11px] text-slate-500">
-                Dedicated fee summary, paid progress, and remaining balance for each enrolled course &amp; batch.
+                Fee structure, paid progress, and remaining balance per enrolled course &amp; batch.
               </p>
             </div>
           </div>
-          <span className="text-[11px] font-semibold text-slate-500 shrink-0">
-            {courseBreakdown.length} {courseBreakdown.length === 1 ? 'course' : 'courses'}
-          </span>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+              {courseBreakdown.length} {courseBreakdown.length === 1 ? 'Course' : 'Courses'}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold tabular-nums">
+              {paymentPct}% Paid
+            </span>
+          </div>
         </div>
 
         {courseBreakdown.length === 0 ? (
@@ -361,21 +370,21 @@ export default function StudentFeesModule() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
-              <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+            <table className="w-full min-w-[700px] text-left text-xs">
+              <thead className="bg-slate-50/90 text-slate-500 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
                 <tr>
-                  <th className="px-5 py-3">Course &amp; Batch</th>
+                  <th className="px-6 py-3">Course &amp; Batch</th>
                   <th className="px-4 py-3 text-right">Total Fee</th>
                   <th className="px-4 py-3 text-right">Discount</th>
-                  <th className="px-4 py-3 text-right">Net Payable</th>
                   <th className="px-4 py-3 text-right">Paid Amount</th>
                   <th className="px-4 py-3 text-right">Remaining Balance</th>
-                  <th className="px-5 py-3 text-center">Status</th>
+                  <th className="px-6 py-3 text-center">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {courseBreakdown.map((item) => {
-                  const pct = item.netFee > 0 ? Math.min(100, Math.round((item.paidAmount / item.netFee) * 100)) : 0;
+                  const denom = item.netFee > 0 ? item.netFee : item.totalFee;
+                  const pct = denom > 0 ? Math.min(100, Math.round((item.paidAmount / denom) * 100)) : 0;
                   const statusBadge =
                     item.feeStatus === 'Paid'
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -386,9 +395,9 @@ export default function StudentFeesModule() {
                           : 'bg-rose-50 text-rose-700 border-rose-200';
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-5 py-3.5">
+                      <td className="px-6 py-4">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-slate-900">{item.course}</span>
+                          <span className="font-bold text-slate-900 text-[13px]">{item.course}</span>
                           {item.courseCode && (
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
                               {item.courseCode}
@@ -397,7 +406,7 @@ export default function StudentFeesModule() {
                         </div>
                         <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
                           {item.batch ? (
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1 font-medium text-slate-600">
                               <Layers className="w-3 h-3 text-indigo-500" />
                               {item.batch}
                             </span>
@@ -408,37 +417,36 @@ export default function StudentFeesModule() {
                           <span>{item.paymentPlan}</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 text-right font-medium text-slate-700">
+                      <td className="px-4 py-4 text-right font-semibold text-slate-800 tabular-nums">
                         {formatCurrency(item.totalFee)}
                       </td>
-                      <td className="px-4 py-3.5 text-right text-violet-700 font-medium">
+                      <td className="px-4 py-4 text-right text-violet-700 font-medium tabular-nums">
                         {item.discount > 0 ? `-${formatCurrency(item.discount)}` : '₹0'}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-semibold text-slate-900">
-                        {formatCurrency(item.netFee)}
-                      </td>
-                      <td className="px-4 py-3.5 text-right">
+                      <td className="px-4 py-4 text-right tabular-nums">
                         <div className="font-bold text-emerald-700">{formatCurrency(item.paidAmount)}</div>
-                        <div className="flex items-center justify-end gap-1.5 mt-1">
-                          <div className="w-16 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div className="flex items-center justify-end gap-1.5 mt-1.5">
+                          <div className="w-20 h-1.5 rounded-full bg-slate-100 overflow-hidden">
                             <div
-                              className="h-full rounded-full bg-emerald-500"
+                              className="h-full rounded-full bg-emerald-500 transition-all duration-300"
                               style={{ width: `${pct}%` }}
                             />
                           </div>
-                          <span className="text-[10px] text-slate-400">{pct}%</span>
+                          <span className="text-[10px] font-medium text-slate-500">{pct}%</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 text-right">
+                      <td className="px-4 py-4 text-right tabular-nums">
                         <span
-                          className={`text-sm font-bold ${
-                            item.remainingBalance > 0 ? 'text-amber-700' : 'text-emerald-700'
+                          className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold ${
+                            item.remainingBalance > 0
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200/80'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
                           }`}
                         >
                           {formatCurrency(item.remainingBalance)}
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 text-center">
+                      <td className="px-6 py-4 text-center">
                         <span
                           className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadge}`}
                         >
@@ -449,6 +457,32 @@ export default function StudentFeesModule() {
                   );
                 })}
               </tbody>
+              {courseBreakdown.length > 1 && (
+                <tfoot className="bg-slate-50/90 border-t border-slate-200 text-xs font-bold text-slate-900">
+                  <tr>
+                    <td className="px-6 py-3.5 text-slate-600 uppercase tracking-wider text-[10px]">
+                      Total Across {courseBreakdown.length} Courses
+                    </td>
+                    <td className="px-4 py-3.5 text-right tabular-nums">
+                      {formatCurrency(summary.totalFees)}
+                    </td>
+                    <td className="px-4 py-3.5 text-right text-violet-700 tabular-nums">
+                      {summary.totalDiscount > 0 ? `-${formatCurrency(summary.totalDiscount)}` : '₹0'}
+                    </td>
+                    <td className="px-4 py-3.5 text-right text-emerald-700 tabular-nums">
+                      {formatCurrency(summary.totalPaid)}
+                    </td>
+                    <td className="px-4 py-3.5 text-right text-amber-700 tabular-nums">
+                      {formatCurrency(summary.pendingBalance)}
+                    </td>
+                    <td className="px-6 py-3.5 text-center">
+                      <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/70 text-slate-700">
+                        {summary.feeStatus || 'Active'}
+                      </span>
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
