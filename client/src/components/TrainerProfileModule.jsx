@@ -112,6 +112,7 @@ export default function TrainerProfileModule({
   });
   const [newTag, setNewTag] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
+  const [profileRequestReason, setProfileRequestReason] = useState('');
   const [photoError, setPhotoError] = useState('');
   const fileInputRef = useRef(null);
 
@@ -194,6 +195,7 @@ export default function TrainerProfileModule({
     }
     if (profile) populateFormFromProfile(profile);
     setFieldErrors({});
+    setProfileRequestReason('');
     setPhotoError('');
     setActiveTab('personal');
     setIsEditing(true);
@@ -202,6 +204,7 @@ export default function TrainerProfileModule({
   const handleCancelEdit = () => {
     if (profile) populateFormFromProfile(profile);
     setFieldErrors({});
+    setProfileRequestReason('');
     setPhotoError('');
     setNewTag('');
     setIsEditing(false);
@@ -277,6 +280,9 @@ export default function TrainerProfileModule({
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       errs.email = 'Please enter a valid email address.';
     }
+    if (profileRequestReason.trim().length < 3) {
+      errs.requestReason = 'Please explain why you are requesting these profile changes.';
+    }
     if (form.address.length > 500) {
       errs.address = 'Address must be 500 characters or fewer.';
     }
@@ -302,9 +308,10 @@ export default function TrainerProfileModule({
         bio: form.bio.trim(),
         skills: form.skills,
         photoUrl: form.photoUrl || '',
+        reason: profileRequestReason.trim(),
       };
 
-            const res = await apiFetch('/api/trainer/profile-request', {
+      const res = await apiFetch('/api/trainer/profile-request', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -925,6 +932,29 @@ export default function TrainerProfileModule({
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   {fieldErrors.bio && <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.bio}</p>}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Reason for Profile Change Request <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={1000}
+                    required
+                    value={profileRequestReason}
+                    onChange={(e) => setProfileRequestReason(e.target.value)}
+                    placeholder="Explain what you changed and why you are requesting this update."
+                    className={`w-full px-3 py-2 bg-white border rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                      fieldErrors.requestReason ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {fieldErrors.requestReason && (
+                    <p className="text-[11px] text-rose-600 mt-1">{fieldErrors.requestReason}</p>
+                  )}
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Admin will see this reason along with the requested profile changes.
+                  </p>
                 </div>
 
                 {/* Expertise Tags */}

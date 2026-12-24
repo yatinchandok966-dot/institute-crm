@@ -35,6 +35,23 @@ function formatDate(d) {
     : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+const PROFILE_CHANGE_LABELS = {
+  name: 'Name',
+  phone: 'Phone',
+  alternatePhone: 'Alternate Phone',
+  email: 'Email',
+  address: 'Address',
+  bio: 'Bio',
+  skills: 'Expertise',
+  photoUrl: 'Profile Photo',
+};
+
+function formatProfileChangeValue(field, value) {
+  if (field === 'photoUrl') return value ? 'Updated' : 'Removed';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : 'Cleared';
+  return String(value || 'Cleared');
+}
+
 export default function AdminRequestsModule({ currentUser, onRefresh, focusedRecord = null }) {
   const [activeTab, setActiveTab] = useState('transfer'); // transfer | profile
   const [loading, setLoading] = useState(true);
@@ -527,7 +544,23 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                 {filterList(profileRequests, ['trainerName', 'trainerEmail', 'status']).map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 font-bold">{r.trainerName} <span className="text-slate-400 font-normal">({r.trainerEmail})</span></td>
-                    <td className="px-4 py-3">{Object.keys(r.payload || {}).join(', ') || '—'}</td>
+                    <td className="px-4 py-3">
+                      <div>
+                        {Object.keys(r.payload || {})
+                          .filter((field) => field !== 'reason')
+                          .map((field) => PROFILE_CHANGE_LABELS[field] || field)
+                          .join(', ') || '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        <span>Reason: </span>
+                        <span
+                          className="inline-block max-w-[220px] truncate align-bottom"
+                          title={r.payload?.reason || 'Not provided'}
+                        >
+                          {r.payload?.reason || 'Not provided'}
+                        </span>
+                      </div>
+                    </td>
                     <td className="px-4 py-3">{formatDate(r.createdAt)}</td>
                     <td className="px-4 py-3">
                       <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_STYLES[r.status] || STATUS_STYLES.Pending}`}>
@@ -622,12 +655,20 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
               {viewing.type === 'profile' && (
                 <>
                   <p><b>Trainer:</b> {viewing.data.trainerName} ({viewing.data.trainerEmail})</p>
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
+                    <p className="font-bold text-amber-900 mb-1">Reason for request</p>
+                    <p className="text-amber-900 whitespace-pre-wrap">
+                      {viewing.data.payload?.reason || 'No reason provided.'}
+                    </p>
+                  </div>
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                    {Object.entries(viewing.data.payload || {}).map(([k, v]) => (
+                    {Object.entries(viewing.data.payload || {})
+                      .filter(([field]) => field !== 'reason')
+                      .map(([k, v]) => (
                       <div key={k} className="flex justify-between gap-3">
-                        <span className="font-bold text-slate-500">{k}</span>
+                        <span className="font-bold text-slate-500">{PROFILE_CHANGE_LABELS[k] || k}</span>
                         <span className="text-slate-800 break-all text-right">
-                          {Array.isArray(v) ? v.join(', ') : String(v ?? '')}
+                          {formatProfileChangeValue(k, v)}
                         </span>
                       </div>
                     ))}
