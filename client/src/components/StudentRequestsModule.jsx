@@ -7,13 +7,11 @@ import {
   CheckCircle2,
   Clock,
   XCircle,
-  Paperclip,
   Eye,
   X,
   Search,
   Loader2,
   FileText,
-  Trash2,
   Download,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
@@ -63,21 +61,6 @@ function formatDateTime(d) {
       });
 }
 
-function readFileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve({
-        name: file.name,
-        type: file.type || 'application/octet-stream',
-        size: file.size || 0,
-        dataUrl: String(reader.result || ''),
-      });
-    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
-    reader.readAsDataURL(file);
-  });
-}
-
 export default function StudentRequestsModule({ initialDraft = null, onClearDraft }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -88,7 +71,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
   const [category, setCategory] = useState('General Query');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
-  const [attachments, setAttachments] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [selectedRequest, setSelectedRequest] = useState(null);
@@ -128,28 +110,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
     if (onClearDraft) onClearDraft();
   }, [initialDraft, onClearDraft]);
 
-  const handleFileChange = async (e) => {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
-    if (attachments.length + files.length > 3) {
-      setFeedback({ type: 'error', message: 'You can attach at most 3 files per request.' });
-      return;
-    }
-    const oversized = files.find((f) => f.size > 1.5 * 1024 * 1024);
-    if (oversized) {
-      setFeedback({ type: 'error', message: `"${oversized.name}" exceeds the 1.5 MB file limit.` });
-      return;
-    }
-    try {
-      const encoded = await Promise.all(files.map(readFileAsDataUrl));
-      setAttachments((prev) => [...prev, ...encoded].slice(0, 3));
-      setFeedback(null);
-    } catch (err) {
-      setFeedback({ type: 'error', message: err.message });
-    }
-    e.target.value = '';
-  };
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFeedback(null);
@@ -161,7 +121,7 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
           category,
           subject: subject.trim(),
           description: description.trim(),
-          attachments,
+          attachments: [],
         }),
       });
       const json = await res.json().catch(() => null);
@@ -174,7 +134,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
       });
       setSubject('');
       setDescription('');
-      setAttachments([]);
       await loadRequests();
     } catch (err) {
       setFeedback({ type: 'error', message: err.message || 'Failed to submit request.' });
@@ -321,42 +280,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                 required
                 className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Attachments <span className="text-slate-400 font-normal">(optional, max 3 files, 1.5 MB each)</span>
-              </label>
-              <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 cursor-pointer text-xs font-semibold text-slate-600">
-                <Paperclip className="w-3.5 h-3.5 text-[#4F46E5]" />
-                <span>Attach supporting document or screenshot</span>
-                <input
-                  type="file"
-                  multiple
-                  onChange={handleFileChange}
-                  className="hidden"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.txt"
-                />
-              </label>
-              {attachments.length > 0 && (
-                <div className="mt-2 space-y-1.5">
-                  {attachments.map((att, idx) => (
-                    <div
-                      key={`${att.name}-${idx}`}
-                      className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-indigo-50/60 border border-indigo-100 text-[11px]"
-                    >
-                      <span className="truncate font-semibold text-slate-700">{att.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-rose-600 hover:text-rose-800 ml-2"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
 
             <button
