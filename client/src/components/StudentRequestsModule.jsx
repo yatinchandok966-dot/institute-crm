@@ -386,7 +386,7 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search ID, category..."
+                  placeholder="Search category, subject..."
                   className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
                 />
               </div>
@@ -397,7 +397,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">Request ID</th>
                   <th className="px-4 py-3">Category</th>
                   <th className="px-4 py-3">Subject</th>
                   <th className="px-4 py-3">Submitted</th>
@@ -409,9 +408,6 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
               <tbody className="divide-y divide-slate-100">
                 {filteredRequests.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-mono text-[11px] font-bold text-[#4F46E5]">
-                      {r.requestCode}
-                    </td>
                     <td className="px-4 py-3 font-semibold text-slate-700">{r.category}</td>
                     <td className="px-4 py-3 max-w-[200px] truncate text-slate-900">{r.subject}</td>
                     <td className="px-4 py-3 text-slate-600">{formatDate(r.createdAt)}</td>
@@ -444,7 +440,7 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                 ))}
                 {!loading && filteredRequests.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                       No requests found.
                     </td>
                   </tr>
