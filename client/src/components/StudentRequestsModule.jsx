@@ -30,11 +30,16 @@ const CATEGORIES = [
 
 const STATUS_BADGES = {
   Pending: 'bg-amber-50 text-amber-700 border-amber-200',
-  'Under Review': 'bg-blue-50 text-blue-700 border-blue-200',
   Approved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  Resolved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Rejected: 'bg-rose-50 text-rose-700 border-rose-200',
 };
+
+function normalizeStatus(status) {
+  const s = String(status || '').trim();
+  if (s === 'Approved' || s === 'Resolved') return 'Approved';
+  if (s === 'Rejected') return 'Rejected';
+  return 'Pending';
+}
 
 function formatDate(d) {
   if (!d) return '—';
@@ -181,15 +186,16 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
   const filteredRequests = useMemo(() => {
     const q = search.trim().toLowerCase();
     return requests.filter((r) => {
-      if (statusFilter !== 'All' && r.status !== statusFilter) return false;
+      const displayStatus = normalizeStatus(r.status);
+      if (statusFilter !== 'All' && displayStatus !== statusFilter) return false;
       if (!q) return true;
-      return [r.requestCode, r.category, r.subject, r.status, r.adminResponse]
+      return [r.category, r.subject, displayStatus, r.adminResponse]
         .some((v) => String(v || '').toLowerCase().includes(q));
     });
   }, [requests, search, statusFilter]);
 
-  const activeCount = requests.filter((r) => ['Pending', 'Under Review'].includes(r.status)).length;
-  const resolvedCount = requests.filter((r) => ['Approved', 'Resolved'].includes(r.status)).length;
+  const activeCount = requests.filter((r) => normalizeStatus(r.status) === 'Pending').length;
+  const resolvedCount = requests.filter((r) => normalizeStatus(r.status) === 'Approved').length;
 
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
@@ -377,7 +383,7 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
               >
-                {['All', 'Pending', 'Under Review', 'Approved', 'Rejected', 'Resolved'].map((st) => (
+                {['All', 'Pending', 'Approved', 'Rejected'].map((st) => (
                   <option key={st} value={st}>{st}</option>
                 ))}
               </select>
@@ -394,8 +400,8 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
           </div>
 
           <div className="overflow-x-auto flex-1">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+            <table className="w-full min-w-[700px] text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 whitespace-nowrap">
                 <tr>
                   <th className="px-4 py-3">Category</th>
                   <th className="px-4 py-3">Subject</th>
@@ -406,38 +412,41 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredRequests.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-semibold text-slate-700">{r.category}</td>
-                    <td className="px-4 py-3 max-w-[200px] truncate text-slate-900">{r.subject}</td>
-                    <td className="px-4 py-3 text-slate-600">{formatDate(r.createdAt)}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                          STATUS_BADGES[r.status] || STATUS_BADGES.Pending
-                        }`}
-                      >
-                        {['Approved', 'Resolved'].includes(r.status) && <CheckCircle2 className="w-3 h-3" />}
-                        {r.status === 'Rejected' && <XCircle className="w-3 h-3" />}
-                        {['Pending', 'Under Review'].includes(r.status) && <Clock className="w-3 h-3" />}
-                        {r.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {r.resolvedAt ? formatDate(r.resolvedAt) : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedRequest(r)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Track
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredRequests.map((r) => {
+                  const displayStatus = normalizeStatus(r.status);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-semibold text-slate-700 whitespace-nowrap">{r.category}</td>
+                      <td className="px-4 py-3 max-w-[220px] truncate text-slate-900 whitespace-nowrap">{r.subject}</td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{formatDate(r.createdAt)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+                            STATUS_BADGES[displayStatus] || STATUS_BADGES.Pending
+                          }`}
+                        >
+                          {displayStatus === 'Approved' && <CheckCircle2 className="w-3 h-3" />}
+                          {displayStatus === 'Rejected' && <XCircle className="w-3 h-3" />}
+                          {displayStatus === 'Pending' && <Clock className="w-3 h-3" />}
+                          {displayStatus}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {r.resolvedAt ? formatDate(r.resolvedAt) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRequest(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 font-bold text-slate-700"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Track
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {!loading && filteredRequests.length === 0 && (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
@@ -480,10 +489,10 @@ export default function StudentRequestsModule({ initialDraft = null, onClearDraf
                   <div className="mt-0.5">
                     <span
                       className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                        STATUS_BADGES[selectedRequest.status] || STATUS_BADGES.Pending
+                        STATUS_BADGES[normalizeStatus(selectedRequest.status)] || STATUS_BADGES.Pending
                       }`}
                     >
-                      {selectedRequest.status}
+                      {normalizeStatus(selectedRequest.status)}
                     </span>
                   </div>
                 </div>
