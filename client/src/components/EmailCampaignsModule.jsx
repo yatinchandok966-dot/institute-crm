@@ -121,7 +121,6 @@ export default function EmailCampaignsModule({
   const [replyFeedback, setReplyFeedback] = useState('');
   const [showWebhookHelp, setShowWebhookHelp] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
-  const [imapConfigured, setImapConfigured] = useState(false);
   const [syncingInbox, setSyncingInbox] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState('');
   const [loading, setLoading] = useState(true);
@@ -193,7 +192,6 @@ export default function EmailCampaignsModule({
         const msgs = Array.isArray(inJson.messages) ? inJson.messages : [];
         setInboxMessages(msgs);
         setInboxUnreadCount(Number(inJson.unreadCount || 0));
-        setImapConfigured(Boolean(inJson.imapConfigured));
         if (msgs.length > 0 && !selectedInbound) {
           setSelectedInbound(msgs[0]);
         }
@@ -733,8 +731,6 @@ export default function EmailCampaignsModule({
             badge: inboxUnreadCount > 0 ? inboxUnreadCount : null,
             icon: Inbox,
           },
-          { id: 'templates', label: `Templates (${templates.length})`, icon: FileText },
-          { id: 'history', label: `Campaign & Delivery Logs (${history.length})`, icon: Clock },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.id;
@@ -1496,12 +1492,6 @@ export default function EmailCampaignsModule({
           {syncStatusMsg && (
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
               {syncStatusMsg}
-            </div>
-          )}
-
-          {!imapConfigured && (
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-              <strong>Gmail IMAP Sync not configured yet:</strong> Add <code className="px-1 bg-amber-100 rounded">IMAP_HOST=imap.gmail.com</code>, <code className="px-1 bg-amber-100 rounded">IMAP_USER</code>, and <code className="px-1 bg-amber-100 rounded">IMAP_PASS</code> (16-char Gmail App Password) in <code className="px-1 bg-amber-100 rounded">server/.env</code> to pull real Gmail replies with <strong>Sync Replies</strong>.
             </div>
           )}
 

@@ -51,7 +51,7 @@ function calculateDays(start, end) {
 }
 
 export default function TrainerRequestsModule({ currentUser }) {
-  const [activeTab, setActiveTab] = useState('leave'); // 'leave' | 'transfer'
+  const [activeTab, setActiveTab] = useState('transfer'); // 'transfer'
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -436,19 +436,11 @@ export default function TrainerRequestsModule({ currentUser }) {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Apply for leave and raise batch transfer requests for your assigned students.
+            Raise and track batch transfer requests for your assigned students.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleOpenLeaveModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold shadow-2xs transition-colors"
-          >
-            <Plus className="w-4 h-4 text-[#4F46E5]" />
-            <span>Apply for Leave</span>
-          </button>
           <button
             type="button"
             onClick={handleOpenTransferModal}
@@ -467,28 +459,14 @@ export default function TrainerRequestsModule({ currentUser }) {
         </div>
       )}
 
-      {/* Top Summary Cards (4) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Top Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Leave Balance
+              Pending Batch Transfers
             </p>
-            <p className="text-2xl font-black text-slate-900 mt-1">
-              {leaveBalance} <span className="text-xs font-bold text-slate-500">Days Available</span>
-            </p>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-[#4F46E5] flex items-center justify-center">
-            <CalendarDays className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Pending Requests
-            </p>
-            <p className="text-2xl font-black text-amber-600 mt-1">{totalPending}</p>
+            <p className="text-2xl font-black text-amber-600 mt-1">{pendingTransfers}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
             <Clock className="w-5 h-5" />
@@ -498,24 +476,9 @@ export default function TrainerRequestsModule({ currentUser }) {
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Approved This Year
+              Total Batch Transfer Requests
             </p>
-            <p className="text-2xl font-black text-emerald-600 mt-1">{approvedThisYear}</p>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Batch Transfer Requests
-            </p>
-            <p className="text-2xl font-black text-[#4F46E5] mt-1">
-              {pendingTransfers}{' '}
-              <span className="text-xs font-bold text-slate-500">Pending</span>
-            </p>
+            <p className="text-2xl font-black text-[#4F46E5] mt-1">{transferRequests.length}</p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-[#4F46E5] flex items-center justify-center">
             <ArrowLeftRight className="w-5 h-5" />
@@ -525,18 +488,6 @@ export default function TrainerRequestsModule({ currentUser }) {
 
       {/* Tabs */}
       <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-2xs flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          onClick={() => setActiveTab('leave')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
-            activeTab === 'leave'
-              ? 'bg-[#4F46E5] text-white shadow-2xs'
-              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-          }`}
-        >
-          <CalendarDays className="w-3.5 h-3.5" />
-          <span>Leave Requests ({leaveRequests.length})</span>
-        </button>
         <button
           type="button"
           onClick={() => setActiveTab('transfer')}

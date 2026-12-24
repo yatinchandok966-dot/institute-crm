@@ -15,10 +15,8 @@ import {
   Check,
   Award,
   AlertTriangle,
-  Layers,
-  Users
+  Layers
 } from 'lucide-react';
-import { apiFetch } from '../utils/api';
 import {
   findBatchOverlapConflict,
   deriveScheduleSlotsFromBatches,
@@ -92,29 +90,6 @@ export default function NewTrainerModal({
 
   const [newSkillInput, setNewSkillInput] = useState('');
   const [error, setError] = useState(null);
-  const [staffUsers, setStaffUsers] = useState([]);
-  const [selectedStaffUserId, setSelectedStaffUserId] = useState('');
-
-  // Load existing staff accounts from Staff Access & Roles so directors can pick them
-  useEffect(() => {
-    if (!isOpen || isEditMode) return;
-    let active = true;
-    (async () => {
-      try {
-        const res = await apiFetch('/api/admin/users');
-        if (!res.ok) return;
-        const data = await res.json().catch(() => []);
-        if (active && Array.isArray(data)) {
-          setStaffUsers(data);
-        }
-      } catch {
-        // Non-director users or network errors simply hide the prefill options
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [isOpen, isEditMode]);
 
   // Auto-generate next Employee ID when creating new trainer/counsellor
   useEffect(() => {
@@ -165,74 +140,8 @@ export default function NewTrainerModal({
       }
       setError(null);
       setNewSkillInput('');
-      setSelectedStaffUserId('');
     }
   }, [isOpen, trainerToEdit, existingTrainers, defaultRole, defaultDepartment]);
-
-  const staffUserOptions = React.useMemo(() => {
-    const existingIds = new Set((existingTrainers || []).map((t) => Number(t.id)).filter(Boolean));
-    const existingEmails = new Set(
-      (existingTrainers || [])
-        .map((t) => String(t.email || '').trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const existingNames = new Set(
-      (existingTrainers || [])
-        .map((t) => String(t.name || '').trim().toLowerCase())
-        .filter(Boolean)
-    );
-
-    return (staffUsers || []).map((u) => {
-      const emailLower = String(u.email || '').trim().toLowerCase();
-      const nameLower = String(u.name || '').trim().toLowerCase();
-      const roleRaw = String(u.role || '').toLowerCase();
-      const roleLabel = roleRaw === 'director' ? 'Director' : 'Trainer';
-      const hasProfile =
-        (u.trainer_id && existingIds.has(Number(u.trainer_id))) ||
-        (emailLower && existingEmails.has(emailLower)) ||
-        (nameLower && existingNames.has(nameLower));
-
-      return {
-        ...u,
-        roleLabel,
-        mappedRole: 'Technical Trainer',
-        mappedDept: 'Academic Faculty',
-        hasProfile
-      };
-    });
-  }, [staffUsers, existingTrainers]);
-
-  const selectedStaffUser = React.useMemo(() => {
-    if (!selectedStaffUserId || selectedStaffUserId === '__manual__') return null;
-    return staffUserOptions.find((u) => String(u.id) === String(selectedStaffUserId)) || null;
-  }, [selectedStaffUserId, staffUserOptions]);
-
-  const handleExistingStaffSelect = (value) => {
-    setSelectedStaffUserId(value);
-    setError(null);
-
-    if (!value || value === '__manual__') {
-      setFormData((prev) => ({
-        ...prev,
-        name: '',
-        email: '',
-        role: defaultRole === 'Admission Counsellor' ? 'Admission Counsellor' : 'Technical Trainer',
-        department: defaultRole === 'Admission Counsellor' ? 'Counseling & Admissions' : 'Academic Faculty'
-      }));
-      return;
-    }
-
-    const picked = staffUserOptions.find((u) => String(u.id) === String(value));
-    if (!picked) return;
-
-    setFormData((prev) => ({
-      ...prev,
-      name: picked.name || '',
-      email: picked.email || '',
-      role: picked.mappedRole,
-      department: picked.mappedDept
-    }));
-  };
 
   if (!isOpen) return null;
 
@@ -395,36 +304,6 @@ export default function NewTrainerModal({
               <User className="w-3.5 h-3.5 text-slate-400" />
               <span>1. Basic Profile & Credentials</span>
             </h4>
-
-            {!isEditMode && staffUserOptions.length > 0 && (
-              <div className="p-3 bg-indigo-50/60 border border-indigo-100 rounded-xl space-y-1.5">
-                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-900">
-                  <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                  <span>Select Existing Staff Account (auto-fills Name, Email &amp; Role)</span>
-                </label>
-                <select
-                  value={selectedStaffUserId}
-                  onChange={(e) => handleExistingStaffSelect(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                >
-                  <option value="">-- Choose an existing Trainer / Staff account --</option>
-                  {staffUserOptions.map((u) => (
-                    <option key={u.id} value={String(u.id)}>
-                      {u.name} — {u.roleLabel}
-                      {u.email ? ` • ${u.email}` : ''}
-                      {u.is_active === false ? ' [Inactive]' : ''}
-                      {u.hasProfile ? ' [Profile Exists]' : ''}
-                    </option>
-                  ))}
-                  <option value="__manual__">+ Custom / Manual Entry (New Person)</option>
-                </select>
-                {selectedStaffUser && selectedStaffUser.hasProfile && (
-                  <p className="text-[11px] text-amber-700 font-medium">
-                    Note: A faculty / staff profile already exists for {selectedStaffUser.name}.
-                  </p>
-                )}
-              </div>
-            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               <div>
