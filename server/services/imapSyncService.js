@@ -27,7 +27,7 @@ export async function syncImapInbox({ limit = 30 } = {}) {
       configured: false,
       syncedCount: 0,
       skippedCount: 0,
-      error: 'IMAP is not configured. Set IMAP_HOST, IMAP_USER, and IMAP_PASS in server/.env.',
+      error: 'IMAP is not configured on this server. Add IMAP_HOST, IMAP_USER, and IMAP_PASS to Vercel Environment Variables (or server/.env locally) and redeploy.',
     };
   }
 
