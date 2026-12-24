@@ -465,7 +465,7 @@ async function resolveInboundSenderIdentity(senderEmail) {
   }
 
   const leadRes = await pool
-    .query('SELECT id, full_name FROM leads WHERE LOWER(TRIM(email)) = $1 AND deleted_at IS NULL LIMIT 1', [clean])
+    .query('SELECT id, full_name FROM leads WHERE LOWER(TRIM(email)) = $1 LIMIT 1', [clean])
     .catch(() => ({ rows: [] }));
   if (leadRes.rows[0]) {
     return {

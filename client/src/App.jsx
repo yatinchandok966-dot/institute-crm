@@ -3,7 +3,6 @@ import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import Dashboard from './components/Dashboard';
 import LeadsModule from './components/LeadsModule';
-import LeadsRecycleBin from './components/LeadsRecycleBin';
 import LeadTimelinePage from './components/LeadTimelinePage';
 import AdmissionsModule from './components/AdmissionsModule';
 import CoursesModule from './components/CoursesModule';
@@ -124,9 +123,6 @@ const getInitialTab = () => {
   if (typeof window === 'undefined') return 'dashboard';
   try {
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (normalizedPath === '/leads/recycle-bin') {
-      return 'leads';
-    }
     if (TRAINER_PATH_TO_TAB[normalizedPath]) {
       return TRAINER_PATH_TO_TAB[normalizedPath];
     }
@@ -311,7 +307,6 @@ export default function App() {
         const normalizedPath = window.location.pathname.replace(/\/+$/, '');
         const currentParams = new URLSearchParams(window.location.search);
         if (
-          normalizedPath === '/leads/recycle-bin' ||
           normalizedPath === '/reset-password' ||
           currentParams.has('token') ||
           currentParams.has('resetToken')
@@ -397,46 +392,6 @@ export default function App() {
   const [selectedStudentID, setSelectedStudentID] = useState(null);
   const [selectedStudentForProfile, setSelectedStudentForProfile] = useState(null);
   const [selectedLeadForTimeline, setSelectedLeadForTimeline] = useState(null);
-  const [isLeadsRecycleBin, setIsLeadsRecycleBin] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return window.location.pathname === '/leads/recycle-bin';
-  });
-
-  const openLeadsRecycleBin = () => {
-    setSelectedLeadForTimeline(null);
-    setSelectedLeadForTimelineId(null);
-    setIsLeadsRecycleBin(true);
-    setActiveTab('leads');
-    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
-      window.history.pushState({ tab: 'leads', recycleBin: true }, '', '/leads/recycle-bin');
-    }
-  };
-
-  const closeLeadsRecycleBin = () => {
-    setIsLeadsRecycleBin(false);
-    setActiveTab('leads');
-    if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
-      window.history.pushState({ tab: 'leads' }, '', '/?tab=leads');
-    }
-  };
-
-  const handleLeadRestored = (restoredLead) => {
-    if (!restoredLead) return;
-    setInstituteData((prev) => {
-      const exists = (prev.recentLeads || []).some((l) => String(l.id) === String(restoredLead.id));
-      const updatedLeads = exists
-        ? prev.recentLeads
-        : [restoredLead, ...(prev.recentLeads || [])];
-      return {
-        ...prev,
-        recentLeads: updatedLeads,
-        stats: {
-          ...prev.stats,
-          newLeadsThisMonth: updatedLeads.length,
-        },
-      };
-    });
-  };
   const [selectedLeadForTimelineId, setSelectedLeadForTimelineId] = useState(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -472,6 +427,8 @@ export default function App() {
   const [focusedLeadRecord, setFocusedLeadRecord] = useState(null);
   const [focusedAdmissionRecord, setFocusedAdmissionRecord] = useState(null);
   const [focusedFeeRecord, setFocusedFeeRecord] = useState(null);
+  const [focusedRequestRecord, setFocusedRequestRecord] = useState(null);
+  const [focusedEmailRecord, setFocusedEmailRecord] = useState(null);
 
   const triggerNotificationsRefresh = () => {
     if (typeof window !== 'undefined') {
@@ -689,45 +646,6 @@ export default function App() {
         triggerNotificationsRefresh();
       })
       .catch(() => null);
-  };
-
-  const handleLeadDeleted = (leadId) => {
-    setInstituteData(prev => {
-      const updatedLeads = prev.recentLeads.filter(l => String(l.id) !== String(leadId));
-      return {
-        ...prev,
-        recentLeads: updatedLeads,
-        stats: {
-          ...prev.stats,
-          newLeadsThisMonth: updatedLeads.length
-        }
-      };
-    });
-    apiFetch(`/api/leads/${leadId}`, {
-      method: 'DELETE'
-    }).catch(() => null);
-  };
-
-  const handleLeadPermanentlyDeleted = (deletedLead) => {
-    if (!deletedLead) return;
-    const delPhone = String(deletedLead.phone || '').replace(/\D/g, '').slice(-10);
-    setInstituteData(prev => {
-      const updatedLeads = (prev.recentLeads || []).filter(l => {
-        if (!l) return false;
-        if (String(l.id) === String(deletedLead.id)) return false;
-        const lPhone = String(l.phone || '').replace(/\D/g, '').slice(-10);
-        if (delPhone && lPhone && lPhone === delPhone) return false;
-        return true;
-      });
-      return {
-        ...prev,
-        recentLeads: updatedLeads,
-        stats: {
-          ...prev.stats,
-          newLeadsThisMonth: updatedLeads.length
-        }
-      };
-    });
   };
 
   const handleBatchLeadsImported = async (newLeads) => {
@@ -1899,6 +1817,38 @@ export default function App() {
       return;
     }
 
+    if (
+      entityType === 'trainer_batch_transfer_request' ||
+      entityType === 'trainer_profile_request' ||
+      entityType === 'trainer_leave_request' ||
+      ['trainer_batch_transfer_request', 'trainer_profile_request', 'trainer_leave_request', 'batch_transfer_status'].includes(nType)
+    ) {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      if (isTrainerUser) {
+        handleTabChange('leave-management');
+      } else {
+        const reqTab = (entityType === 'trainer_profile_request' || nType === 'trainer_profile_request') ? 'profile' : 'transfer';
+        setFocusedRequestRecord({ tab: reqTab, ts: Date.now() });
+        handleTabChange('requests');
+      }
+      return;
+    }
+
+    if (
+      entityType === 'inbound_email' ||
+      entityType === 'email_campaigns' ||
+      entityType === 'email' ||
+      ['email_reply', 'email_campaign', 'email', 'inbound_email'].includes(nType)
+    ) {
+      setFocusedEmailRecord({
+        subTab: (entityType === 'inbound_email' || nType === 'email_reply') ? 'inbox' : 'compose',
+        inboundEmailId: meta.inboundEmailId || notification.related_id || null,
+        ts: Date.now(),
+      });
+      handleTabChange('email-campaigns');
+      return;
+    }
+
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
       handleTabChange(isTrainerUser ? 'batches' : 'courses');
@@ -2088,17 +2038,6 @@ export default function App() {
           />
         );
       case "leads": {
-        if (isLeadsRecycleBin) {
-          return (
-            <LeadsRecycleBin
-              userRole={authState.user?.role}
-              onBack={closeLeadsRecycleBin}
-              onLeadRestored={handleLeadRestored}
-              onLeadPermanentlyDeleted={handleLeadPermanentlyDeleted}
-            />
-          );
-        }
-
         const targetTimelineId = selectedLeadForTimeline?.id ?? selectedLeadForTimelineId;
         const activeTimelineLead = targetTimelineId
           ? (instituteData.recentLeads || []).find(l => String(l.id) === String(targetTimelineId)) || selectedLeadForTimeline
@@ -2128,14 +2067,12 @@ export default function App() {
             onConvertToAdmission={handleConvertToAdmission}
             onLeadCreated={handleLeadCreated}
             onLeadUpdated={handleLeadUpdated}
-            onLeadDeleted={handleLeadDeleted}
             onBatchLeadsImported={handleBatchLeadsImported}
             onAssignCounsellor={handleAssignCounsellor}
             onUpdateLeadPriority={handleUpdateLeadPriority}
             onAddLeadNote={handleAddLeadNote}
             onLogLeadCall={handleLogLeadCall}
             onOpenLeadTimeline={openLeadTimeline}
-            onOpenRecycleBin={openLeadsRecycleBin}
             focusedRecord={focusedLeadRecord}
           />
         );
@@ -2190,6 +2127,7 @@ export default function App() {
             trainers={instituteData.trainers}
             courses={instituteData.courses}
             userRole={authState.user?.role}
+            focusedRecord={focusedEmailRecord}
           />
         );
       case "batches":
@@ -2352,6 +2290,7 @@ export default function App() {
           <AdminRequestsModule
             currentUser={authState.user}
             onRefresh={fetchDashboardData}
+            focusedRecord={focusedRequestRecord}
           />
         );
       
@@ -2466,7 +2405,6 @@ export default function App() {
 
   const handleTabChange = (tab) => {
     if (!VALID_TABS.includes(tab)) return;
-    setIsLeadsRecycleBin(false);
     if (typeof window !== 'undefined' && window.location.hash !== '#inquire') {
       const url = new URL(window.location.href);
       if (authState.user?.role === 'student' && STUDENT_TAB_PATHS[tab]) {

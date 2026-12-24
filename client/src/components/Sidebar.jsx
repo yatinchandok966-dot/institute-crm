@@ -48,7 +48,7 @@ export default function Sidebar({ activeTab, setActiveTab, currentUser, onLogout
             { id: 'students', label: 'My Students', icon: GraduationCap },
             { id: 'schedule', label: 'My Schedule', icon: CalendarDays },
             { id: 'demo-classes', label: 'Demo Classes', icon: Presentation },
-            { id: 'leave-management', label: 'Leave & Requests', icon: CalendarClock },
+            { id: 'leave-management', label: 'Requests', icon: CalendarClock },
           ],
         },
       ]

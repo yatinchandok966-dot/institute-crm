@@ -625,7 +625,7 @@ demoClassesRouter.post(
       for (const entry of rawEntries) {
         let resolvedLead = null;
         if (entry.leadId) {
-          const lRes = await pool.query('SELECT * FROM leads WHERE id = $1 AND deleted_at IS NULL LIMIT 1', [entry.leadId]);
+          const lRes = await pool.query('SELECT * FROM leads WHERE id = $1 LIMIT 1', [entry.leadId]);
           resolvedLead = lRes.rows[0] || null;
         }
         const sName = (resolvedLead?.full_name || entry.leadName || '').trim();
@@ -1342,7 +1342,7 @@ demoClassesRouter.put(
                 : null;
         if (mappedLeadStatus) {
           await pool
-            .query(`UPDATE leads SET lead_status = $2 WHERE id = $1 AND deleted_at IS NULL`, [
+            .query(`UPDATE leads SET lead_status = $2 WHERE id = $1`, [
               demoClass.leadId,
               mappedLeadStatus,
             ])

@@ -247,8 +247,7 @@ collegesRouter.get('/', async (_req, res) => {
         .query(
           `SELECT id, college_university, lead_source, created_date, created_at
            FROM leads
-           WHERE deleted_at IS NULL
-             AND college_university IS NOT NULL
+           WHERE college_university IS NOT NULL
              AND TRIM(college_university) <> ''`
         )
         .catch(() => ({ rows: [] })),
@@ -284,8 +283,7 @@ collegesRouter.get('/visits', async (_req, res) => {
         .query(
           `SELECT id, college_university, lead_source, created_date, created_at
            FROM leads
-           WHERE deleted_at IS NULL
-             AND college_university IS NOT NULL
+           WHERE college_university IS NOT NULL
              AND TRIM(college_university) <> ''`
         )
         .catch(() => ({ rows: [] })),
