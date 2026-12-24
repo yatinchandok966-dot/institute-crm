@@ -488,97 +488,57 @@ export default function StudentFeesModule() {
         )}
       </div>
 
-      {/* Upcoming Installments & Scholarship Details */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Upcoming Installments */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-indigo-600" />
-              <h2 className="text-sm font-bold text-slate-900">Upcoming Installments &amp; Due Dates</h2>
-            </div>
-          </div>
-          <div className="p-5">
-            {installments.length === 0 ? (
-              <div className="py-8 text-center">
-                <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                <p className="text-xs font-bold text-slate-700">No Pending Installments</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">All scheduled fee dues are cleared.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {installments.map((inst) => (
-                  <div
-                    key={inst.id}
-                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-bold text-slate-900 truncate">{inst.course}</span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
-                          Installment {inst.installmentNumber}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500">
-                        Due Date: <strong className="text-slate-800">{formatDate(inst.dueDate)}</strong> &bull; {inst.paymentPlan}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold text-slate-900">{formatCurrency(inst.amount)}</p>
-                      <span
-                        className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                          inst.status === 'Overdue'
-                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : inst.status === 'Due Today'
-                              ? 'bg-amber-50 text-amber-700 border-amber-200'
-                              : 'bg-sky-50 text-sky-700 border-sky-200'
-                        }`}
-                      >
-                        {inst.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+      {/* Upcoming Installments */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-indigo-600" />
+            <h2 className="text-sm font-bold text-slate-900">Upcoming Installments &amp; Due Dates</h2>
           </div>
         </div>
-
-        {/* Scholarship & Discount Details */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Tag className="w-4 h-4 text-violet-600" />
-              <h2 className="text-sm font-bold text-slate-900">Scholarship &amp; Discount Details</h2>
+        <div className="p-5">
+          {installments.length === 0 ? (
+            <div className="py-8 text-center">
+              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+              <p className="text-xs font-bold text-slate-700">No Pending Installments</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">All scheduled fee dues are cleared.</p>
             </div>
-          </div>
-          <div className="p-5">
-            {discounts.length === 0 ? (
-              <div className="py-8 text-center">
-                <Tag className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                <p className="text-xs font-bold text-slate-700">No Scholarships or Discounts</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Standard course tuition fee applies.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {discounts.map((d) => (
-                  <div
-                    key={d.id}
-                    className="p-4 rounded-xl border border-violet-200/70 bg-violet-50/40 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 truncate">{d.course}</p>
-                      <p className="text-[11px] text-slate-600 mt-0.5">{d.reason}</p>
-                      <p className="text-[10px] text-slate-400 mt-1">Net Fee: {formatCurrency(d.netFee)}</p>
+          ) : (
+            <div className="space-y-3">
+              {installments.map((inst) => (
+                <div
+                  key={inst.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 truncate">{inst.course}</span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
+                        Installment {inst.installmentNumber}
+                      </span>
                     </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-sm font-bold text-violet-700">-{formatCurrency(d.amount)}</span>
-                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Due Date: <strong className="text-slate-800">{formatDate(inst.dueDate)}</strong> &bull; {inst.paymentPlan}
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-sm font-bold text-slate-900">{formatCurrency(inst.amount)}</p>
+                    <span
+                      className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        inst.status === 'Overdue'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : inst.status === 'Due Today'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-sky-50 text-sky-700 border-sky-200'
+                      }`}
+                    >
+                      {inst.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
