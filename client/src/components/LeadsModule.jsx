@@ -65,14 +65,12 @@ export default function LeadsModule({
   onConvertToAdmission,
   onLeadCreated,
   onLeadUpdated,
-  onLeadDeleted,
   onBatchLeadsImported,
   onAssignCounsellor,
   onUpdateLeadPriority,
   onAddLeadNote,
   onLogLeadCall,
   onOpenLeadTimeline,
-  onOpenRecycleBin,
   focusedRecord = null
 }) {
   // Filters & Search
@@ -92,8 +90,6 @@ export default function LeadsModule({
   const [selectedLeadForNotes, setSelectedLeadForNotes] = useState(null);
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-
-  const [deleteConfirmationLead, setDeleteConfirmationLead] = useState(null);
 
   useEffect(() => {
     if (!focusedRecord || !focusedRecord.ts) return;
@@ -442,14 +438,6 @@ export default function LeadsModule({
     setIsNotesModalOpen(true);
   };
 
-  // Delete Lead
-  const handleConfirmDelete = () => {
-    if (deleteConfirmationLead && onLeadDeleted) {
-      onLeadDeleted(deleteConfirmationLead.id);
-    }
-    setDeleteConfirmationLead(null);
-  };
-
   return (
     <div className="p-4 sm:p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
       {/* 1. Header Toolbar */}
@@ -470,19 +458,6 @@ export default function LeadsModule({
 
         {/* Action Buttons (Single Aligned Row on Desktop) */}
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
-          {/* Recycle Bin */}
-          {onOpenRecycleBin && (
-            <button
-              type="button"
-              onClick={onOpenRecycleBin}
-              className="h-9 inline-flex items-center gap-1.5 px-3 bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-700 border border-slate-300 hover:border-amber-300 text-xs font-bold rounded-lg shadow-2xs transition-all whitespace-nowrap shrink-0"
-              title="Open Soft-Deleted Leads Recycle Bin"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="hidden sm:inline">Recycle Bin</span>
-            </button>
-          )}
-
           {/* Import CSV */}
           <button
             onClick={() => setIsImportModalOpen(true)}
@@ -1062,7 +1037,7 @@ export default function LeadsModule({
                         )}
                       </td>
 
-                      {/* 9. Actions: Timeline, Convert to Admission, Edit, Delete */}
+                      {/* 9. Actions: Timeline, Convert to Admission, Edit */}
                       <td className="pl-3 pr-5 py-3.5 align-middle text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5 justify-center w-full">
                           {/* Timeline */}
@@ -1102,16 +1077,6 @@ export default function LeadsModule({
                             title="Edit Lead"
                           >
                             <Edit3 className="w-3 h-3" />
-                          </button>
-
-                          {/* Delete */}
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmationLead(lead)}
-                            className="p-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors shadow-2xs shrink-0 cursor-pointer"
-                            title="Delete Lead"
-                          >
-                            <Trash2 className="w-3 h-3" />
                           </button>
                         </div>
                       </td>
@@ -1177,45 +1142,6 @@ export default function LeadsModule({
           if (onBatchLeadsImported) return await onBatchLeadsImported(newLeads);
         }}
       />
-
-      {/* 9. Delete Confirmation Dialog */}
-      {deleteConfirmationLead && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4 text-xs">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
-                <Trash2 className="w-4 h-4 text-indigo-600" />
-              </div>
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">Move Lead to Recycle Bin?</h3>
-                <p className="text-[11px] text-slate-500">Soft-delete &bull; Restorable anytime</p>
-              </div>
-            </div>
-            <p className="text-slate-600 leading-relaxed">
-              Are you sure you want to move prospective lead{' '}
-              <strong className="text-slate-900">{deleteConfirmationLead.name}</strong> (
-              {deleteConfirmationLead.phone}) to the Recycle Bin? You can restore it anytime from Recycle Bin.
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setDeleteConfirmationLead(null)}
-                className="px-3.5 py-2 font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg transition-colors shadow-xs"
-              >
-                Move to Recycle Bin
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
     </div>
   );
 }

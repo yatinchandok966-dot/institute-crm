@@ -573,7 +573,7 @@ export async function syncEnrollmentFeeNotificationsById(enrollmentId) {
  */
 export async function checkLeadFollowUpNotification(leadRow, todayYmd = getTodayISTDateStr()) {
   if (!leadRow || !leadRow.id) return null;
-  if (leadRow.deleted_at || leadRow.converted_at) return null;
+  if (leadRow.converted_at) return null;
   if (isTerminalLeadStatus(leadRow.lead_status)) return null;
 
   const followUpYmd = toISTDateStr(leadRow.next_follow_up_date);
@@ -666,8 +666,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
       await pool.query(
         `UPDATE leads
          SET lead_status = 'Follow-up Required'
-         WHERE deleted_at IS NULL
-           AND converted_at IS NULL
+         WHERE converted_at IS NULL
            AND next_follow_up_date IS NOT NULL
            AND TO_CHAR(next_follow_up_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') <= $1
            AND LOWER(TRIM(COALESCE(lead_status, ''))) NOT IN (
@@ -680,8 +679,7 @@ export async function syncDueAndOverdueNotifications(force = false) {
       const leadsRes = await pool.query(`
         SELECT l.*
         FROM leads l
-        WHERE l.deleted_at IS NULL
-          AND l.converted_at IS NULL
+        WHERE l.converted_at IS NULL
           AND l.next_follow_up_date IS NOT NULL
           AND LOWER(COALESCE(l.lead_status, '')) NOT IN (
             'converted', 'admitted', 'lead confirmed (admitted)', 'converted / lost', 'lost', 'closed', 'not interested', 'junk', 'dead'
@@ -829,7 +827,7 @@ export function getAutoFollowUpDateTime(priority = 'Warm', now = new Date()) {
 }
 
 export function evaluateLeadPriorityCourseEligibility(leadRow, nowMs = Date.now()) {
-  if (!leadRow || leadRow.deleted_at || leadRow.converted_at) {
+  if (!leadRow || leadRow.converted_at) {
     return { eligible: false };
   }
   if (isTerminalLeadStatus(leadRow.lead_status)) {
@@ -892,8 +890,7 @@ export async function syncLeadPriorityCourseFollowUps(nowMs = Date.now()) {
         ORDER BY c.id DESC
         LIMIT 1
       ) crs ON TRUE
-      WHERE l.deleted_at IS NULL
-        AND l.converted_at IS NULL
+      WHERE l.converted_at IS NULL
         AND l.email IS NOT NULL
         AND TRIM(l.email) <> ''
         AND LOWER(TRIM(COALESCE(l.priority, ''))) IN ('hot', 'warm', 'cold')
