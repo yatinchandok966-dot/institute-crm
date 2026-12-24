@@ -624,6 +624,10 @@ const updateTrainerProfileSchema = z.object({
     .optional(),
 });
 
+const trainerProfileRequestSchema = updateTrainerProfileSchema.extend({
+  reason: z.string().trim().min(3, 'Please explain the reason for this profile change').max(1000),
+});
+
 let requestsTablesEnsured = false;
 let requestsTablesPromise = null;
 
@@ -812,7 +816,7 @@ const createTransferRequestSchema = z.object({
   requestedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
-trainerScheduleRouter.post('/profile-request', validateBody(updateTrainerProfileSchema), async (req, res) => {
+trainerScheduleRouter.post('/profile-request', validateBody(trainerProfileRequestSchema), async (req, res) => {
   try {
     await ensureTrainerProfileColumns();
     const effectiveTrainerId = await resolveEffectiveTrainerId(req.user);
@@ -820,7 +824,50 @@ trainerScheduleRouter.post('/profile-request', validateBody(updateTrainerProfile
       return res.status(404).json({ success: false, error: 'No linked trainer profile found' });
     }
 
-    const updates = req.validatedBody;
+    const submittedUpdates = req.validatedBody;
+    const trainerProfileRes = await dbQuery(
+      req,
+      `SELECT name, phone, alternate_phone, email, address, bio, skills, photo_url
+       FROM trainers WHERE id = $1 LIMIT 1`,
+      [effectiveTrainerId]
+    );
+    const currentProfile = trainerProfileRes.rows[0];
+    if (!currentProfile) {
+      return res.status(404).json({ success: false, error: 'No linked trainer profile found' });
+    }
+
+    const normalizeProfileValue = (field, value) => {
+      if (field === 'phone' || field === 'alternatePhone') {
+        return String(value || '').replace(/\D/g, '').slice(-10);
+      }
+      if (field === 'email') return String(value || '').trim().toLowerCase();
+      if (field === 'skills') return JSON.stringify(Array.isArray(value) ? value : []);
+      return String(value || '').trim();
+    };
+    const profileFieldColumns = {
+      name: 'name',
+      phone: 'phone',
+      alternatePhone: 'alternate_phone',
+      email: 'email',
+      address: 'address',
+      bio: 'bio',
+      skills: 'skills',
+      photoUrl: 'photo_url',
+    };
+    const updates = Object.fromEntries(
+      Object.entries(profileFieldColumns)
+        .filter(([field]) => submittedUpdates[field] !== undefined)
+        .filter(
+          ([field, column]) =>
+            normalizeProfileValue(field, submittedUpdates[field]) !==
+            normalizeProfileValue(field, currentProfile[column])
+        )
+        .map(([field]) => [field, submittedUpdates[field]])
+    );
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ success: false, error: 'No profile changes were made to request' });
+    }
+    updates.reason = submittedUpdates.reason;
 
     // Ensure table exists
     await pool.query(`
@@ -860,11 +907,34 @@ trainerScheduleRouter.post('/profile-request', validateBody(updateTrainerProfile
     );
 
     const row = insertRes.rows[0];
+    const fieldLabels = {
+      name: 'Name',
+      phone: 'Phone',
+      alternatePhone: 'Alternate phone',
+      email: 'Email',
+      address: 'Address',
+      bio: 'Bio',
+      skills: 'Expertise',
+      photoUrl: 'Profile photo',
+    };
+    const requestedChanges = Object.entries(updates)
+      .filter(([field]) => field !== 'reason')
+      .map(([field, value]) => {
+        let displayValue;
+        if (field === 'photoUrl') {
+          displayValue = value ? 'Updated' : 'Removed';
+        } else if (Array.isArray(value)) {
+          displayValue = value.length ? value.join(', ') : 'Cleared';
+        } else {
+          displayValue = String(value || 'Cleared').replace(/\s+/g, ' ').slice(0, 120);
+        }
+        return `${fieldLabels[field] || field}: ${displayValue}`;
+      });
 
     await createNotification({
       type: 'trainer_profile_request',
-      title: `Profile update request: ${req.user?.name || 'Trainer'}`,
-      description: 'A trainer has requested changes to their profile details. Review and approve in Admin.',
+      title: `Profile Change Request: ${req.user?.name || 'Trainer'}`,
+      description: `Requested changes: ${requestedChanges.join('; ') || 'Profile update'}. Reason: ${updates.reason}`,
       category: 'Requests',
       related_id: row.id,
       entity_type: 'trainer_profile_request',
@@ -872,7 +942,8 @@ trainerScheduleRouter.post('/profile-request', validateBody(updateTrainerProfile
       metadata: {
         trainerId: effectiveTrainerId,
         requestedByUserId: req.user?.id || null,
-        fields: Object.keys(updates),
+        fields: Object.keys(updates).filter((field) => field !== 'reason'),
+        reason: updates.reason,
       },
     }).catch(() => {});
 

@@ -210,6 +210,11 @@ export default function ImportLeadsModal({
           if (!phone || normPhone.length < 8) {
             errors.push(`Row ${i + 1}: Missing or invalid Phone Number.`);
           }
+          if (!normEmail) {
+            errors.push(`Row ${i + 1}: Missing Email Address.`);
+          } else if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(normEmail)) {
+            errors.push(`Row ${i + 1}: Invalid Email Address.`);
+          }
 
           // Duplicate checks
           if (normPhone && (existingPhones.has(normPhone) || seenPhonesInCSV.has(normPhone))) {
@@ -242,7 +247,12 @@ export default function ImportLeadsModal({
             createdAt: new Date().toISOString().split('T')[0],
             isDuplicate,
             dupReason,
-            isValid: Boolean(name && phone && normPhone.length >= 8)
+            isValid: Boolean(
+              name &&
+              phone &&
+              normPhone.length >= 8 &&
+              /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(normEmail)
+            )
           });
         }
 

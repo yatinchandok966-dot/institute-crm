@@ -427,6 +427,8 @@ export default function App() {
   const [focusedLeadRecord, setFocusedLeadRecord] = useState(null);
   const [focusedAdmissionRecord, setFocusedAdmissionRecord] = useState(null);
   const [focusedFeeRecord, setFocusedFeeRecord] = useState(null);
+  const [focusedRequestRecord, setFocusedRequestRecord] = useState(null);
+  const [focusedEmailRecord, setFocusedEmailRecord] = useState(null);
 
   const triggerNotificationsRefresh = () => {
     if (typeof window !== 'undefined') {
@@ -1815,6 +1817,38 @@ export default function App() {
       return;
     }
 
+    if (
+      entityType === 'trainer_batch_transfer_request' ||
+      entityType === 'trainer_profile_request' ||
+      entityType === 'trainer_leave_request' ||
+      ['trainer_batch_transfer_request', 'trainer_profile_request', 'trainer_leave_request', 'batch_transfer_status'].includes(nType)
+    ) {
+      const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
+      if (isTrainerUser) {
+        handleTabChange('leave-management');
+      } else {
+        const reqTab = (entityType === 'trainer_profile_request' || nType === 'trainer_profile_request') ? 'profile' : 'transfer';
+        setFocusedRequestRecord({ tab: reqTab, ts: Date.now() });
+        handleTabChange('requests');
+      }
+      return;
+    }
+
+    if (
+      entityType === 'inbound_email' ||
+      entityType === 'email_campaigns' ||
+      entityType === 'email' ||
+      ['email_reply', 'email_campaign', 'email', 'inbound_email'].includes(nType)
+    ) {
+      setFocusedEmailRecord({
+        subTab: (entityType === 'inbound_email' || nType === 'email_reply') ? 'inbox' : 'compose',
+        inboundEmailId: meta.inboundEmailId || notification.related_id || null,
+        ts: Date.now(),
+      });
+      handleTabChange('email-campaigns');
+      return;
+    }
+
     if (entityType === 'course' || nType === 'course_assigned') {
       const isTrainerUser = String(authState.user?.role || '').toLowerCase() === 'trainer';
       handleTabChange(isTrainerUser ? 'batches' : 'courses');
@@ -2093,6 +2127,7 @@ export default function App() {
             trainers={instituteData.trainers}
             courses={instituteData.courses}
             userRole={authState.user?.role}
+            focusedRecord={focusedEmailRecord}
           />
         );
       case "batches":
@@ -2255,6 +2290,7 @@ export default function App() {
           <AdminRequestsModule
             currentUser={authState.user}
             onRefresh={fetchDashboardData}
+            focusedRecord={focusedRequestRecord}
           />
         );
       
