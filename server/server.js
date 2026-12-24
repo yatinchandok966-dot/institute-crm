@@ -1345,7 +1345,7 @@ app.post('/api/leads', async (req, res) => {
 
   const name = String(req.body?.name || '').trim().slice(0, 120);
   const phone = String(req.body?.phone || '').trim().slice(0, 25);
-  const email = String(req.body?.email || '').trim().slice(0, 150);
+  const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 150);
   const city = String(req.body?.city || '').trim().slice(0, 100);
   const qualification = String(req.body?.qualification || '').trim().slice(0, 100);
   const college = String(req.body?.college || '').trim().slice(0, 150);
@@ -1367,8 +1367,11 @@ app.post('/api/leads', async (req, res) => {
     ? 'Follow-up Required'
     : rawStatus;
 
-  if (!name || !phone) {
-    return res.status(400).json({ success: false, error: 'Name and Phone are required' });
+  if (!name || !phone || !email) {
+    return res.status(400).json({ success: false, error: 'Name, Phone, and Email are required' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid email address' });
   }
 
   try {
@@ -1758,9 +1761,13 @@ app.post('/api/leads/bulk', async (req, res) => {
     const errors = [];
     for (const lead of incomingLeads) {
       if (!lead || !lead.name || !lead.phone) continue;
+      const cleanEmail = String(lead.email || '').trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        errors.push({ name: lead.name, error: 'A valid email address is required' });
+        continue;
+      }
       try {
         const cleanPhone = String(lead.phone).replace(/\D/g, '').slice(-10);
-        const cleanEmail = String(lead.email || '').trim().toLowerCase();
         if (cleanPhone.length >= 10 || cleanEmail) {
           let existing;
           if (cleanPhone.length >= 10 && cleanEmail) {
@@ -1822,7 +1829,7 @@ app.post('/api/leads/bulk', async (req, res) => {
           [
             String(lead.name).trim(),
             String(lead.phone).trim().slice(0, 25),
-            String(lead.email || '').trim().slice(0, 150),
+            cleanEmail.slice(0, 150),
             String(lead.city || '').trim().slice(0, 100),
             String(lead.qualification || '').trim().slice(0, 100),
             String(lead.college || '').trim().slice(0, 150),
@@ -3061,7 +3068,7 @@ app.post('/api/admissions', async (req, res) => {
     const studentName = req.body.studentName || req.body.student_name || req.body.name;
     const phone = req.body.phone || req.body.contact || '';
     const course = req.body.course || req.body.courseName || 'Full Stack Web Development (MERN)';
-    const email = req.body.email || '';
+    const email = String(req.body.email || '').trim().toLowerCase();
     const guardianName = req.body.guardianName || req.body.guardian || '';
     const guardianPhone = req.body.guardianPhone || '';
     const address = req.body.address || '';
@@ -3077,8 +3084,11 @@ app.post('/api/admissions', async (req, res) => {
     const notes = req.body.notes || '';
     const status = req.body.status || 'Admission Confirmed';
 
-    if (!studentName || !phone) {
-      return res.status(400).json({ success: false, message: 'Student Name and Phone are required' });
+    if (!studentName || !phone || !email) {
+      return res.status(400).json({ success: false, message: 'Student Name, Phone, and Email are required' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid email address' });
     }
 
     const cleanLast10 = String(phone).replace(/\D/g, '').slice(-10);
@@ -4611,7 +4621,13 @@ app.post('/api/trainers', async (req, res) => {
       name, phone, email, role, department, qualification, experience, bio,
       status, skills, assignedCourses, assignedBatches, schedule, joiningDate, employeeId
     } = req.body;
-    if (!name || !phone) return res.status(400).json({ success: false, message: 'Name and Phone required' });
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!name || !phone || !cleanEmail) {
+      return res.status(400).json({ success: false, message: 'Name, Phone, and Email are required' });
+    }
+    if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid email address' });
+    }
 
     const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
     const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
@@ -4645,7 +4661,7 @@ app.post('/api/trainers', async (req, res) => {
        RETURNING *`,
       [
         empId, name, role || 'Technical Trainer', department || 'Academic Faculty',
-        phone, email || '', qualification || '', experience || '', bio || '',
+        phone, cleanEmail, qualification || '', experience || '', bio || '',
         status || 'Active', safeSkills, safeCourses, safeBatches, safeSchedule,
         joiningDate || new Date().toISOString().split('T')[0]
       ]
@@ -4698,6 +4714,10 @@ app.put('/api/trainers/:id', async (req, res) => {
       name, phone, email, role, department, qualification, experience, bio,
       status, skills, assignedCourses, assignedBatches, schedule, employeeId
     } = req.body;
+    const cleanEmail = email == null ? email : String(email).trim().toLowerCase();
+    if (email != null && (!cleanEmail || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanEmail))) {
+      return res.status(400).json({ success: false, message: 'A valid email address is required' });
+    }
 
     const safeSkills = JSON.stringify(Array.isArray(skills) ? skills : []);
     const safeCourses = JSON.stringify(Array.isArray(assignedCourses) ? assignedCourses : []);
@@ -4724,7 +4744,7 @@ app.put('/api/trainers/:id', async (req, res) => {
          WHERE id = $14 OR employee_id = $15 OR employee_id = $16
          RETURNING *`,
         [
-          name, phone, email, role, department, qualification, experience, bio,
+          name, phone, cleanEmail, role, department, qualification, experience, bio,
           status, safeSkills, safeCourses, safeBatches, safeSchedule,
           numId, String(rawId), employeeId || String(rawId)
         ]
@@ -4748,7 +4768,7 @@ app.put('/api/trainers/:id', async (req, res) => {
          WHERE employee_id = $14 OR employee_id = $15 OR phone = $2
          RETURNING *`,
         [
-          name, phone, email, role, department, qualification, experience, bio,
+          name, phone, cleanEmail, role, department, qualification, experience, bio,
           status, safeSkills, safeCourses, safeBatches, safeSchedule,
           String(rawId), employeeId || String(rawId)
         ]
@@ -4756,6 +4776,9 @@ app.put('/api/trainers/:id', async (req, res) => {
     }
 
     if (result.rows.length === 0) {
+      if (!cleanEmail || !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanEmail)) {
+        return res.status(400).json({ success: false, message: 'Name, Phone, and a valid Email are required to create a trainer' });
+      }
       const countRes = await dbQuery(req, 'SELECT COUNT(*) FROM trainers');
       const nextSeq = String(Number(countRes.rows[0].count) + 1).padStart(3, '0');
       const empId = employeeId || (String(rawId).startsWith('EMP-') ? rawId : `EMP-2026-${nextSeq}`);
@@ -4769,7 +4792,7 @@ app.put('/api/trainers/:id', async (req, res) => {
          RETURNING *`,
         [
           empId, name || 'Trainer', role || 'Technical Trainer', department || 'Academic Faculty',
-          phone || '0000000000', email || '', qualification || '', experience || '', bio || '',
+          phone || '0000000000', cleanEmail, qualification || '', experience || '', bio || '',
           status || 'Active', safeSkills, safeCourses, safeBatches, safeSchedule
         ]
       );

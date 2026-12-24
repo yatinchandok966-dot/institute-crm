@@ -35,6 +35,23 @@ function formatDate(d) {
     : dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+const PROFILE_CHANGE_LABELS = {
+  name: 'Name',
+  phone: 'Phone',
+  alternatePhone: 'Alternate Phone',
+  email: 'Email',
+  address: 'Address',
+  bio: 'Bio',
+  skills: 'Expertise',
+  photoUrl: 'Profile Photo',
+};
+
+function formatProfileChangeValue(field, value) {
+  if (field === 'photoUrl') return value ? 'Updated' : 'Removed';
+  if (Array.isArray(value)) return value.length ? value.join(', ') : 'Cleared';
+  return String(value || 'Cleared');
+}
+
 export default function AdminRequestsModule({ currentUser, onRefresh, focusedRecord = null }) {
   const [activeTab, setActiveTab] = useState('transfer'); // transfer | profile
   const [loading, setLoading] = useState(true);
@@ -257,7 +274,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Review student batch transfer requests and trainer profile update requests.
+            Review student batch transfer requests, trainer profile update requests, and student panel requests.
           </p>
         </div>
         <button
@@ -277,7 +294,7 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
           <div>
             <p className="text-[11px] font-bold uppercase text-slate-400">Pending Batch Transfers</p>
@@ -292,6 +309,20 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
           </div>
           <UserCog className="w-6 h-6 text-indigo-500" />
         </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Pending Certificates</p>
+            <p className="text-2xl font-black text-emerald-600 mt-1">{pendingCertificateCount}</p>
+          </div>
+          <Award className="w-6 h-6 text-emerald-500" />
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase text-slate-400">Open Student Requests</p>
+            <p className="text-2xl font-black text-blue-600 mt-1">{pendingStudentReqCount}</p>
+          </div>
+          <MessageSquareText className="w-6 h-6 text-blue-500" />
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
@@ -299,6 +330,8 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
           {[
             { id: 'transfer', label: `Batch Transfer (${transferRequests.length})` },
             { id: 'profile', label: `Profile Updates (${profileRequests.length})` },
+            { id: 'certificate', label: `Certificates (${certificateRequests.length})` },
+            { id: 'student', label: `Student Requests (${studentRequests.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -527,7 +560,23 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
                 {filterList(profileRequests, ['trainerName', 'trainerEmail', 'status']).map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 font-bold">{r.trainerName} <span className="text-slate-400 font-normal">({r.trainerEmail})</span></td>
-                    <td className="px-4 py-3">{Object.keys(r.payload || {}).join(', ') || '—'}</td>
+                    <td className="px-4 py-3">
+                      <div>
+                        {Object.keys(r.payload || {})
+                          .filter((field) => field !== 'reason')
+                          .map((field) => PROFILE_CHANGE_LABELS[field] || field)
+                          .join(', ') || '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        <span>Reason: </span>
+                        <span
+                          className="inline-block max-w-[220px] truncate align-bottom"
+                          title={r.payload?.reason || 'Not provided'}
+                        >
+                          {r.payload?.reason || 'Not provided'}
+                        </span>
+                      </div>
+                    </td>
                     <td className="px-4 py-3">{formatDate(r.createdAt)}</td>
                     <td className="px-4 py-3">
                       <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${STATUS_STYLES[r.status] || STATUS_STYLES.Pending}`}>
@@ -622,12 +671,20 @@ export default function AdminRequestsModule({ currentUser, onRefresh, focusedRec
               {viewing.type === 'profile' && (
                 <>
                   <p><b>Trainer:</b> {viewing.data.trainerName} ({viewing.data.trainerEmail})</p>
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
+                    <p className="font-bold text-amber-900 mb-1">Reason for request</p>
+                    <p className="text-amber-900 whitespace-pre-wrap">
+                      {viewing.data.payload?.reason || 'No reason provided.'}
+                    </p>
+                  </div>
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                    {Object.entries(viewing.data.payload || {}).map(([k, v]) => (
+                    {Object.entries(viewing.data.payload || {})
+                      .filter(([field]) => field !== 'reason')
+                      .map(([k, v]) => (
                       <div key={k} className="flex justify-between gap-3">
-                        <span className="font-bold text-slate-500">{k}</span>
+                        <span className="font-bold text-slate-500">{PROFILE_CHANGE_LABELS[k] || k}</span>
                         <span className="text-slate-800 break-all text-right">
-                          {Array.isArray(v) ? v.join(', ') : String(v ?? '')}
+                          {formatProfileChangeValue(k, v)}
                         </span>
                       </div>
                     ))}

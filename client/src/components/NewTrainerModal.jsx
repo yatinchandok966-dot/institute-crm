@@ -226,12 +226,14 @@ export default function NewTrainerModal({
     }
 
     const cleanEmail = (formData.email || '').trim().toLowerCase();
-    if (cleanEmail) {
-      const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
-      if (!emailPattern.test(cleanEmail)) {
-        setError('Please enter a valid lowercase email address (e.g. trainer@gmail.com).');
-        return;
-      }
+    if (!cleanEmail) {
+      setError('Email Address is required.');
+      return;
+    }
+    const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+    if (!emailPattern.test(cleanEmail)) {
+      setError('Please enter a valid lowercase email address (e.g. trainer@gmail.com).');
+      return;
     }
 
     const autoSyncedSchedule = isTrainer
@@ -432,7 +434,7 @@ export default function NewTrainerModal({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block font-semibold text-slate-700">
-                    Email Address
+                    Email Address <span className="text-rose-500">*</span>
                   </label>
                   <span className="text-[10px] text-slate-400">
                     lowercase (e.g. @gmail.com)
@@ -442,6 +444,7 @@ export default function NewTrainerModal({
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="email"
+                    required
                     value={formData.email}
                     onChange={(e) => {
                       const lower = e.target.value.toLowerCase().replace(/[A-Z\s]/g, '').trim();
