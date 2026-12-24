@@ -260,3 +260,27 @@ test('Public inquiry endpoint fails closed or enforces Turnstile CAPTCHA when EN
     process.env.ENABLE_CAPTCHA = prev;
   }
 });
+
+test('Lead inquiries require a valid student email address', async () => {
+  const prev = process.env.ENABLE_CAPTCHA;
+  process.env.ENABLE_CAPTCHA = 'false';
+  try {
+    const leadWithoutEmail = await invokeExpress({
+      method: 'POST',
+      url: '/api/leads',
+      body: { name: 'Test Student', phone: '9876543210' },
+    });
+    assert.equal(leadWithoutEmail.status, 400);
+    assert.match(leadWithoutEmail.json.error, /Email are required/);
+
+    const leadWithInvalidEmail = await invokeExpress({
+      method: 'POST',
+      url: '/api/leads',
+      body: { name: 'Test Student', phone: '9876543210', email: 'not-an-email' },
+    });
+    assert.equal(leadWithInvalidEmail.status, 400);
+    assert.match(leadWithInvalidEmail.json.error, /valid email address/);
+  } finally {
+    process.env.ENABLE_CAPTCHA = prev;
+  }
+});

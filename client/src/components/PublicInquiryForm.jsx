@@ -186,12 +186,14 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
     }
 
     const cleanEmail = (formData.email || '').trim().toLowerCase();
-    if (cleanEmail) {
-      const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
-      if (!emailPattern.test(cleanEmail)) {
-        alert('Please enter a valid lowercase email address (e.g. name@gmail.com).');
-        return;
-      }
+    if (!cleanEmail) {
+      alert('Please provide your email address.');
+      return;
+    }
+    const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+    if (!emailPattern.test(cleanEmail)) {
+      alert('Please enter a valid lowercase email address (e.g. name@gmail.com).');
+      return;
     }
 
     if (!formData.course || !formData.course.trim()) {
@@ -429,7 +431,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="block font-bold text-slate-800 text-xs">
-                  Email Address
+                  Email Address <span className="text-rose-500">*</span>
                 </label>
                 <span className="text-[10px] text-slate-400">
                   lowercase only
@@ -437,6 +439,7 @@ export default function PublicInquiryForm({ courses, onLeadSubmitted, onBackToCR
               </div>
               <input
                 type="email"
+                required
                 value={formData.email}
                 onChange={(e) => {
                   const lower = e.target.value.toLowerCase().replace(/[A-Z\s]/g, '').trim();

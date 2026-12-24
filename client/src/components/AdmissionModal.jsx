@@ -694,12 +694,14 @@ export default function AdmissionModal({
     }
 
     const cleanEmail = (formData.email || '').trim().toLowerCase();
-    if (cleanEmail) {
-      const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
-      if (!emailPattern.test(cleanEmail)) {
-        alert('Please enter a valid lowercase email address (e.g. name@gmail.com).');
-        return;
-      }
+    if (!cleanEmail) {
+      alert('Please provide the student email address.');
+      return;
+    }
+    const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+    if (!emailPattern.test(cleanEmail)) {
+      alert('Please enter a valid lowercase email address (e.g. name@gmail.com).');
+      return;
     }
 
     const cleanGuardianPhone = (formData.guardianPhone || '').replace(/\D/g, '');
@@ -941,11 +943,14 @@ export default function AdmissionModal({
 
             <div>
               <div className="flex items-center justify-between h-5 mb-1.5">
-                <label className="text-xs font-semibold text-slate-700 truncate">Email Address</label>
+                <label className="text-xs font-semibold text-slate-700 truncate">
+                  Email Address <span className="text-rose-500">*</span>
+                </label>
                 <span className="text-[10px] text-slate-400 shrink-0 ml-2 font-medium">lowercase only</span>
               </div>
               <input
                 type="email"
+                required
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value.toLowerCase() })}
                 placeholder="student@example.com"
