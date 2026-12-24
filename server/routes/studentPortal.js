@@ -591,18 +591,45 @@ router.get('/fees', async (req, res) => {
       let pendingBalance = 0;
       const discounts = [];
       const installments = [];
+      const courseBreakdown = [];
 
       for (const enr of enrollments) {
         const isDropped = String(enr.lifecycle_status || '').toLowerCase() === 'dropped';
         const tf = Number(enr.total_fee || 0);
         const disc = Number(enr.discount || 0);
         const pf = Number(enr.paid_fee || 0);
-        const df = isDropped ? 0 : Math.max(0, Number(enr.due_fee ?? tf - disc - pf));
+        const net = Math.max(0, tf - disc);
+        const df = isDropped ? 0 : Math.max(0, Number(enr.due_fee ?? net - pf));
 
         totalFees += tf;
         totalDiscount += disc;
         totalPaid += pf;
         pendingBalance += df;
+
+        courseBreakdown.push({
+          id: enr.enrollment_id ? `enr-${enr.enrollment_id}` : `adm-${courseBreakdown.length}`,
+          enrollmentId: enr.enrollment_id || null,
+          course: enr.course_name || student.course || 'Course',
+          courseCode: enr.course_code || '',
+          batch: enr.batch_name || '',
+          lifecycleStatus: enr.lifecycle_status || 'Active',
+          paymentPlan: enr.payment_plan || 'Full Payment',
+          enrollmentDate: enr.enrollment_date || null,
+          totalFee: tf,
+          discount: disc,
+          netFee: net,
+          paidAmount: pf,
+          remainingBalance: df,
+          feeStatus: isDropped
+            ? 'Dropped'
+            : tf === 0
+              ? 'Not Enrolled'
+              : df === 0
+                ? 'Paid'
+                : pf > 0
+                  ? 'Partial'
+                  : 'Pending',
+        });
 
         if (disc > 0 || enr.discount_reason) {
           discounts.push({
@@ -686,6 +713,7 @@ router.get('/fees', async (req, res) => {
           pendingBalance,
           feeStatus,
         },
+        courseBreakdown,
         installments,
         discounts,
         transactions,

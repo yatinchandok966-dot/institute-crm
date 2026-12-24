@@ -11,6 +11,8 @@ import {
   AlertCircle,
   Loader2,
   Lock,
+  BookOpen,
+  Layers,
 } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 
@@ -147,7 +149,33 @@ export default function StudentFeesModule() {
     if (!feeData) return;
     const stu = feeData.student || {};
     const sum = feeData.summary || {};
+    const breakdown = feeData.courseBreakdown || [];
     const txs = feeData.transactions || [];
+    const breakdownHtml = breakdown.length
+      ? `
+      <h3 style="margin:12px 0 6px;">Course-wise Fee Breakdown</h3>
+      <table>
+        <thead>
+          <tr><th>Course</th><th>Batch</th><th>Total Fee</th><th>Discount</th><th>Paid</th><th>Remaining</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          ${breakdown
+            .map(
+              (c) => `
+            <tr>
+              <td><strong>${escapeHtml(c.course)}</strong></td>
+              <td>${escapeHtml(c.batch || '—')}</td>
+              <td>${escapeHtml(formatCurrency(c.totalFee))}</td>
+              <td>${escapeHtml(formatCurrency(c.discount))}</td>
+              <td style="color:#047857">${escapeHtml(formatCurrency(c.paidAmount))}</td>
+              <td style="color:${c.remainingBalance > 0 ? '#b45309' : '#047857'}"><strong>${escapeHtml(formatCurrency(c.remainingBalance))}</strong></td>
+              <td>${escapeHtml(c.feeStatus)}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>`
+      : '';
     const rowsHtml = txs.length
       ? txs
           .map(
@@ -187,6 +215,7 @@ export default function StudentFeesModule() {
         <div class="kpi"><div class="kpi-label">Total Paid</div><div class="kpi-val" style="color:#047857">${escapeHtml(formatCurrency(sum.totalPaid))}</div></div>
         <div class="kpi"><div class="kpi-label">Pending Balance</div><div class="kpi-val" style="color:#b45309">${escapeHtml(formatCurrency(sum.pendingBalance))}</div></div>
       </div>
+      ${breakdownHtml}
       <h3 style="margin:12px 0 6px;">Payment Transaction History</h3>
       <table>
         <thead>
@@ -225,6 +254,7 @@ export default function StudentFeesModule() {
   }
 
   const summary = feeData?.summary || {};
+  const courseBreakdown = feeData?.courseBreakdown || [];
   const installments = feeData?.installments || [];
   const discounts = feeData?.discounts || [];
   const transactions = feeData?.transactions || [];
@@ -306,6 +336,122 @@ export default function StudentFeesModule() {
             {discounts.length > 0 ? `${discounts.length} applied` : 'No discount applied'}
           </p>
         </div>
+      </div>
+
+      {/* Course-wise Fee Breakdown */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-indigo-600" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Course-wise Fee Breakdown</h2>
+              <p className="text-[11px] text-slate-500">
+                Dedicated fee summary, paid progress, and remaining balance for each enrolled course &amp; batch.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+            {courseBreakdown.length} {courseBreakdown.length === 1 ? 'course' : 'courses'}
+          </span>
+        </div>
+
+        {courseBreakdown.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400">
+            No course fee records found.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                <tr>
+                  <th className="px-5 py-3">Course &amp; Batch</th>
+                  <th className="px-4 py-3 text-right">Total Fee</th>
+                  <th className="px-4 py-3 text-right">Discount</th>
+                  <th className="px-4 py-3 text-right">Net Payable</th>
+                  <th className="px-4 py-3 text-right">Paid Amount</th>
+                  <th className="px-4 py-3 text-right">Remaining Balance</th>
+                  <th className="px-5 py-3 text-center">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {courseBreakdown.map((item) => {
+                  const pct = item.netFee > 0 ? Math.min(100, Math.round((item.paidAmount / item.netFee) * 100)) : 0;
+                  const statusBadge =
+                    item.feeStatus === 'Paid'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : item.feeStatus === 'Partial'
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : item.feeStatus === 'Dropped'
+                          ? 'bg-slate-100 text-slate-500 border-slate-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200';
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900">{item.course}</span>
+                          {item.courseCode && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              {item.courseCode}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
+                          {item.batch ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Layers className="w-3 h-3 text-indigo-500" />
+                              {item.batch}
+                            </span>
+                          ) : (
+                            <span>Batch not assigned</span>
+                          )}
+                          <span>&bull;</span>
+                          <span>{item.paymentPlan}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-medium text-slate-700">
+                        {formatCurrency(item.totalFee)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right text-violet-700 font-medium">
+                        {item.discount > 0 ? `-${formatCurrency(item.discount)}` : '₹0'}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-semibold text-slate-900">
+                        {formatCurrency(item.netFee)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="font-bold text-emerald-700">{formatCurrency(item.paidAmount)}</div>
+                        <div className="flex items-center justify-end gap-1.5 mt-1">
+                          <div className="w-16 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-500"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-[10px] text-slate-400">{pct}%</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <span
+                          className={`text-sm font-bold ${
+                            item.remainingBalance > 0 ? 'text-amber-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatCurrency(item.remainingBalance)}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-center">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${statusBadge}`}
+                        >
+                          {item.feeStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Upcoming Installments & Scholarship Details */}
